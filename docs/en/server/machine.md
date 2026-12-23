@@ -41,11 +41,11 @@ The script is given to a new server as its cloud-init user data, and runs once, 
 
 If a step fails, or if the services are not healthy at the end, the machine turns itself off instead of staying half locked. During the first start, the provider's SSH server and accounts still work until the script stops the first, then locks the second.
 
-The firewall does not filter what goes out. A hosted machine contacts the two addresses it reports to, Debian's package servers, time servers, DNS resolvers, and nakocorp.com for the [moderation bulletin](configuration.md#moderation). During the installation, it also downloads the three programs from GitHub. As any node does, its node also contacts the [push relays](push.md) and the gates that apps ask it to reach.
+The firewall does not filter what goes out. A hosted machine contacts the address it reports to, Debian's package servers, time servers, DNS resolvers, and nakocorp.com for the [moderation bulletin](configuration.md#moderation). During the installation, it also downloads the three programs from GitHub. As any node does, its node also contacts the [push relays](push.md) and the gates that apps ask it to reach.
 
 ## What a report holds
 
-Every 60 seconds, the agent sends the same report to two servers of the machine's operator, called the API and the watcher: if one is down, the other still gets it. The report goes over HTTPS, signed with a key made on the machine. A figure that cannot be read stops the whole report: a missing report is noticed, a wrong figure would not be.
+Every 60 seconds, the agent sends a report to one server of the machine's operator, called the API. If that server is down, the reports of that time are lost: the agent keeps none to send later. The report goes over HTTPS, signed with a key made on the machine. A figure that cannot be read stops the whole report: a missing report is noticed, a wrong figure would not be.
 
 These are all the fields. A test compares this table with the code, and the format refuses a field it does not know.
 
@@ -77,7 +77,7 @@ The other value of a check is `alert`, which is also the answer when the check c
 
 ## What the inventory holds
 
-Once a day, and within the hour when it changes, the agent sends the list of installed Debian packages to the API only. Its operator can then compare it with the public lists of known flaws.
+Once a day, and within the hour when it changes, the agent sends the list of installed Debian packages to the API. Its operator can then compare it with the public lists of known flaws.
 
 | Field | What it holds |
 |---|---|
@@ -144,7 +144,7 @@ gh attestation verify barking-machine-install-<version>.sh -R NaKoCorp/Barking \
   --source-ref refs/tags/v<version> --deny-self-hosted-runners
 ```
 
-The published script holds three placeholders, `@ENROL_TOKEN@`, `@API_URL@` and `@WATCHER_URL@`, all on one line. The operator replaces them for each machine. A script ready for use must therefore differ from the published one by that line only:
+The published script holds two placeholders, `@ENROL_TOKEN@` and `@API_URL@`, both on one line. The operator replaces them for each machine. A script ready for use must therefore differ from the published one by that line only:
 
 ```sh
 diff barking-machine-install-<version>.sh <script-given-to-the-server>

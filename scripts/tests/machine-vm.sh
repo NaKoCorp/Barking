@@ -4,8 +4,9 @@
 # Usage: sudo scripts/tests/machine-vm.sh
 #
 # Linux, as root: it makes a tap device and firewall rules, and removes them.
-# Needs KVM, qemu (system and utils), xorriso, dnsmasq, nmap, iptables,
-# openssl, ssh-keygen, python3, sfdisk, and UEFI firmware on arm64.
+# Needs KVM, qemu (system and utils), its network card's boot ROM (ipxe-qemu),
+# xorriso, dnsmasq, nmap, ping, iptables, openssl, ssh-keygen, python3, sfdisk,
+# and UEFI firmware on arm64.
 # Variables:
 #   MACHINE_PROGRAMS    directory with barking, barking-node, barking-gate and
 #                       barking-agent, static, for this machine; without it
@@ -49,9 +50,14 @@ else
   qemu+=(-accel kvm -cpu host)
   limit="${MACHINE_VM_TIMEOUT:-600}"
 fi
-for tool in "${qemu[0]}" qemu-img xorriso dnsmasq nmap iptables openssl ssh-keygen python3 curl sfdisk; do
+for tool in "${qemu[0]}" qemu-img xorriso dnsmasq nmap ping iptables openssl ssh-keygen python3 curl sfdisk; do
   command -v "$tool" >/dev/null 2>&1 || erreur "$tool is required for this test"
 done
+rom=""
+while IFS= read -r dir; do
+  [ ! -e "$dir/efi-virtio.rom" ] || rom="$dir/efi-virtio.rom"
+done < <("${qemu[0]}" -L help)
+[ -n "$rom" ] || erreur "efi-virtio.rom (ipxe-qemu) is required for this test"
 
 host=203.0.113.1
 guest=203.0.113.2
@@ -119,8 +125,7 @@ done
 token="vm-test-$(openssl rand -hex 16)"
 "$racine/scripts/build-installer.sh" --version "$version" --sums "$www/SHA256SUMS" \
   --out "$tmp/install.sh" --base-url "http://$host:8000"
-sed -i -e "s|@ENROL_TOKEN@|$token|" -e 's|@API_URL@|http://127.0.0.1:8080/api|' \
-  -e 's|@WATCHER_URL@|http://127.0.0.1:8080/watcher|' "$tmp/install.sh"
+sed -i -e "s|@ENROL_TOKEN@|$token|" -e 's|@API_URL@|http://127.0.0.1:8080/api|' "$tmp/install.sh"
 
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/ssh"
 python3 "$racine/scripts/tests/machine-vm.py" user-data "$tmp/user-data" "$tmp/install.sh" "$(cat "$tmp/ssh.pub")"

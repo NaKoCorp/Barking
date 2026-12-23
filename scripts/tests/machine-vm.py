@@ -1,8 +1,8 @@
 """Helpers of scripts/tests/machine-vm.sh. Python's standard library only.
 
   handle             in the VM: opens a file by its handle, as PROBE asks
-  receive            in the VM: stands for the API and the watcher on the
-                     VM's own loopback, and writes what it receives, whole, on
+  receive            in the VM: stands for the API on the VM's own
+                     loopback, and writes what it receives, whole, on
                      the serial console
   user-data OUT INSTALLER KEY
                      the VM's user data: a provider's user, this receiver, then
@@ -388,21 +388,18 @@ def check(console, out, seconds, version, token, address, *old_boots):
             sys.exit("the enrolment's signature does not verify")
         # The enrolment may come before the restart or after it.
         after = [r for r in received if not r["installing"] and r["boot"] not in old_boots]
-        reports = [r for r in after if r["path"].endswith("/report")]
+        reports = [r for r in after if r["path"] == "/api/machines/v1/report"]
         machines = {r["boot"]: r["machine"] for r in after if r["path"] == "machine"}
         last = "enrolled, no report after a restart"
         for record in reports:
             if not verifies("report", MACHINE, record, public_key):
                 sys.exit("a report's signature does not verify")
             record["report"] = json.loads(base64.b64decode(record["body"]))
-        watched = any(r["path"] == "/watcher/machines/v1/report" for r in reports)
         for record in reports:
             machine = machines.get(record["boot"])
             if machine is None:
                 continue
             wrong = problems(enrolment, record, machine, version, token, address)
-            if not watched:
-                wrong.append("the watcher received nothing")
             if not wrong:
                 facts = {
                     "enrolment": enrolment,

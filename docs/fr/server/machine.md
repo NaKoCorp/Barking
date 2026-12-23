@@ -41,11 +41,11 @@ Le script est donné à un serveur neuf comme données utilisateur de cloud-init
 
 Si une étape échoue, ou si les services ne sont pas en bon état à la fin, la machine s'éteint plutôt que de rester à moitié verrouillée. Pendant le premier démarrage, le serveur SSH et les comptes de l'hébergeur fonctionnent encore, jusqu'à ce que le script arrête le premier, puis verrouille les seconds.
 
-Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte les deux adresses auxquelles elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, des résolveurs DNS, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation). Pendant l'installation, elle télécharge aussi les trois programmes depuis GitHub. Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
+Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte l'adresse à laquelle elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, des résolveurs DNS, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation). Pendant l'installation, elle télécharge aussi les trois programmes depuis GitHub. Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
 
 ## Ce que contient un rapport
 
-Toutes les 60 secondes, l'agent envoie le même rapport à deux serveurs de l'exploitant de la machine, appelés l'API et le veilleur (*watcher*) : si l'un est en panne, l'autre le reçoit quand même. Le rapport passe en HTTPS, signé par une clé créée sur la machine. Une seule mesure illisible suffit à retenir tout le rapport : un rapport manquant se remarque, un chiffre faux non.
+Toutes les 60 secondes, l'agent envoie un rapport à un seul serveur de l'exploitant de la machine, appelé l'API. Si ce serveur est en panne, les rapports de ce moment-là sont perdus : l'agent n'en garde aucun pour l'envoyer plus tard. Le rapport passe en HTTPS, signé par une clé créée sur la machine. Une seule mesure illisible suffit à retenir tout le rapport : un rapport manquant se remarque, un chiffre faux non.
 
 Voici tous les champs. Un test compare ce tableau au code, et le format refuse un champ qu'il ne connaît pas.
 
@@ -77,7 +77,7 @@ L'autre valeur d'un contrôle est `alert`. C'est aussi la réponse quand le cont
 
 ## Ce que contient l'inventaire
 
-Une fois par jour, et dans l'heure quand elle change, l'agent envoie la liste des paquets Debian installés, à l'API seulement. L'exploitant peut ainsi la comparer aux listes publiques de failles connues.
+Une fois par jour, et dans l'heure quand elle change, l'agent envoie la liste des paquets Debian installés à l'API. L'exploitant peut ainsi la comparer aux listes publiques de failles connues.
 
 | Champ | Contenu |
 |---|---|
@@ -144,7 +144,7 @@ gh attestation verify barking-machine-install-<version>.sh -R NaKoCorp/Barking \
   --source-ref refs/tags/v<version> --deny-self-hosted-runners
 ```
 
-Le script publié contient trois emplacements à remplir, `@ENROL_TOKEN@`, `@API_URL@` et `@WATCHER_URL@`, tous sur une même ligne. L'exploitant les remplace pour chaque machine. Un script prêt à l'emploi ne doit donc différer du script publié que par cette ligne :
+Le script publié contient deux emplacements à remplir, `@ENROL_TOKEN@` et `@API_URL@`, tous deux sur une même ligne. L'exploitant les remplace pour chaque machine. Un script prêt à l'emploi ne doit donc différer du script publié que par cette ligne :
 
 ```sh
 diff barking-machine-install-<version>.sh <script-donné-au-serveur>

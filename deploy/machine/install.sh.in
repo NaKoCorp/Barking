@@ -90,7 +90,7 @@ main() {
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none
   exec </dev/null
   umask 022
-  local token='@ENROL_TOKEN@' api_url='@API_URL@' watcher_url='@WATCHER_URL@'
+  local token='@ENROL_TOKEN@' api_url='@API_URL@'
 
   # The first is written last, after the checks passed.
   if [ -e /etc/cloud/cloud-init.disabled ] && [ -e /etc/barking/files.sha256 ]; then
@@ -132,10 +132,9 @@ EOF
   arch="$(uname -m)"
   [ "$arch" = x86_64 ] || [ "$arch" = aarch64 ]
 
-  step="checking the token and the addresses"
+  step="checking the token and the address"
   [[ $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || exit 1
   address "$api_url"
-  address "$watcher_url"
 
   step="stopping the SSH server"
   # A pattern that matches nothing is not an error. Open sessions do not stop
@@ -266,8 +265,8 @@ EOF
   rm -f /etc/barking/agent.json
   (
     umask 077
-    printf '{"api_url": "%s", "watcher_url": "%s", "token": "%s", "barking": "%s"}\n' \
-      "$api_url" "$watcher_url" "$token" "$version" >/etc/barking/agent.json
+    printf '{"api_url": "%s", "token": "%s", "barking": "%s"}\n' \
+      "$api_url" "$token" "$version" >/etc/barking/agent.json
   )
   chown barking-agent: /etc/barking/agent.json
   chgrp barking-agent /etc/barking

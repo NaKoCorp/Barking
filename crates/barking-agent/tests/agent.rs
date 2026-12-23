@@ -212,12 +212,10 @@ impl Machine {
         out
     }
 
-    fn configure(&self, api: &str, watcher: &str) {
+    fn configure(&self, api: &str) {
         self.write(
             CONFIG,
-            &format!(
-                r#"{{"api_url":"{api}","watcher_url":"{watcher}","token":"one-use-token","barking":"0.18.0"}}"#
-            ),
+            &format!(r#"{{"api_url":"{api}","token":"one-use-token","barking":"0.18.0"}}"#),
         );
     }
 }
@@ -659,6 +657,8 @@ enum Answer {
     Http(u16, String, Vec<u8>),
     /// The connection closes without an answer.
     Dropped,
+    /// A success whose body never comes.
+    Unfinished,
 }
 
 fn empty(status: u16) -> Answer {
@@ -701,11 +701,18 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
 impl Server {
     /// `answer` gets each request and its number on its path, from 0.
     fn start(answer: impl Fn(&Request, usize) -> Answer + Send + 'static) -> Server {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Server::start_on(TcpListener::bind("127.0.0.1:0").unwrap(), answer)
+    }
+
+    fn start_on(
+        listener: TcpListener,
+        answer: impl Fn(&Request, usize) -> Answer + Send + 'static,
+    ) -> Server {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, requests) = mpsc::channel();
         thread::spawn(move || {
             let mut seen = BTreeMap::<String, usize>::new();
+            let mut unfinished = Vec::new();
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let Some(request) = read_request(&stream) else {
@@ -717,14 +724,21 @@ impl Server {
                 if tx.send(request).is_err() {
                     return;
                 }
-                if let Answer::Http(status, headers, body) = answer {
-                    // The agent may hang up before the end of a long body.
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\n{headers}\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(&body);
+                match answer {
+                    Answer::Http(status, headers, body) => {
+                        // The agent may hang up before the end of a long body.
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\n{headers}\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(&body);
+                    }
+                    Answer::Dropped => {}
+                    Answer::Unfinished => {
+                        let _ = stream.write_all(b"HTTP/1.1 200 X\r\ncontent-length: 9\r\n\r\n");
+                        unfinished.push(stream);
+                    }
                 }
             }
         });
@@ -754,6 +768,31 @@ impl Server {
     /// Requests that arrived and were not read yet.
     fn waiting(&self) -> Vec<Request> {
         self.requests.try_iter().collect()
+    }
+}
+
+/// A port that refuses connections. The connection kept open on it holds it:
+/// the system gives it to nobody else, and if a process still took it by its
+/// number, `open` would fail.
+struct ClosedPort {
+    address: std::net::SocketAddr,
+    _held: [TcpStream; 2],
+}
+
+impl ClosedPort {
+    fn new() -> ClosedPort {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = TcpStream::connect(address).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        ClosedPort {
+            address,
+            _held: [client, server],
+        }
+    }
+
+    fn open(self) -> TcpListener {
+        TcpListener::bind(self.address).unwrap()
     }
 }
 
@@ -894,8 +933,7 @@ fn enrols_once_then_forgets_the_token() {
         ("/machines/v1/enrol", _) => enrolled(),
         _ => empty(204),
     });
-    let watcher = accept_all();
-    m.configure(&api.url, &watcher.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     let first = api.next().enrolment();
     assert_eq!(api.next().enrolment(), first);
@@ -952,7 +990,7 @@ fn a_bad_answer_to_an_enrolment_is_not_an_identifier() {
         ("/machines/v1/enrol", _) => enrolled(),
         _ => empty(204),
     });
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     for _ in 0..5 {
         api.next().enrolment();
@@ -970,7 +1008,7 @@ fn no_public_address_no_enrolment() {
             {"family":"inet6","local":"fe80::1","scope":"link"}]}]"#;
     });
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     until("the log says why", || agent.logs().contains("address"));
     assert!(api.waiting().is_empty());
@@ -982,7 +1020,7 @@ fn no_public_address_no_enrolment() {
 fn a_malformed_key_is_never_replaced() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     m.write("/var/lib/barking-agent/key", "half a k");
     let error = Agent::start(&m).error();
     assert!(error.contains("/var/lib/barking-agent/key"), "{error}");
@@ -992,10 +1030,22 @@ fn a_malformed_key_is_never_replaced() {
 }
 
 #[test]
+fn a_setting_that_is_not_known_is_refused() {
+    let m = Machine::new();
+    m.write(
+        CONFIG,
+        r#"{"api_url":"https://api.example.org","watcher_url":"https://watcher.example.org","token":"one-use-token","barking":"0.18.0"}"#,
+    );
+    let error = Agent::start(&m).error();
+    assert!(error.contains(CONFIG), "{error}");
+    assert!(!error.contains("one-use-token"), "{error}");
+}
+
+#[test]
 fn a_missing_key_is_not_made_again_on_an_enrolled_machine() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     m.write("/var/lib/barking-agent/machine", "machine-1\n");
     let error = Agent::start(&m).error();
     assert!(error.contains("/var/lib/barking-agent/key"), "{error}");
@@ -1008,7 +1058,7 @@ fn the_identifier_is_stored_at_once() {
     // Neither the first count of updates nor the first report comes in time.
     m.set(|c| c.apt_takes = 2 * WAIT);
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let periods = Periods {
         report: HOUR,
         ..PERIODS
@@ -1050,8 +1100,7 @@ fn the_inventory_is_sent_once_until_it_changes() {
         ("/machines/v1/inventory", 0) => empty(500),
         _ => empty(204),
     });
-    let watcher = accept_all();
-    m.configure(&api.url, &watcher.url);
+    m.configure(&api.url);
     let _agent = Agent::start(&m);
     let key = api.next().enrolment().public_key;
     let package = |name: &str, version: &str, source: &str, source_version: &str| Package {
@@ -1082,16 +1131,13 @@ fn the_inventory_is_sent_once_until_it_changes() {
     m.write("/proc/sys/kernel/osrelease", "6.12.60+deb13-amd64\n");
     let changed = api.next_on("/machines/v1/inventory").inventory(&key);
     assert_eq!(changed.running_kernel, "6.12.60+deb13-amd64");
-    let seen = watcher.waiting();
-    assert!(!seen.is_empty());
-    assert!(seen.iter().all(|r| r.path == "/machines/v1/report"));
 }
 
 #[test]
 fn the_inventory_is_sent_again_every_day() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let periods = Periods {
         inventory: 10 * MINUTE,
         ..PERIODS
@@ -1110,54 +1156,74 @@ fn the_inventory_is_sent_again_every_day() {
 }
 
 #[test]
-fn reports_go_to_both_even_if_one_is_down() {
-    // A port nobody listens on.
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let down = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
-
+fn reports_made_while_the_api_is_down_are_lost() {
+    // Enrolled before the outage.
     let m = Machine::new();
-    let api = accept_all();
-    m.configure(&api.url, &down);
+    let key = data_encoding::BASE64URL_NOPAD.encode(&[7; 32]);
+    m.write("/var/lib/barking-agent/key", &format!("{key}\n"));
+    m.write("/var/lib/barking-agent/machine", "machine-1\n");
+    let port = ClosedPort::new();
+    m.configure(&format!("http://{}", port.address));
     let agent = Agent::start(&m);
-    let key = api.next().enrolment().public_key;
-    for _ in 0..3 {
-        api.next_report().report(&key);
-    }
-    until_enrolment_is_kept(&m);
-    drop(agent);
+    let lost = |refused: bool| {
+        let logs = agent.logs();
+        let lost = logs.lines().filter(|l| l.contains("report not received"));
+        lost.filter(|l| l.contains("Connection refused") == refused)
+            .count()
+    };
+    // Reports made from now on have a later date than those made before.
+    let jump = |days: i64| {
+        m.clock_error.store(2 * days * DAY, Ordering::SeqCst);
+        barking_agent::unix_now() + (2 * days - 1) * DAY
+    };
+    let made_after = |api: &Server, date: i64| {
+        let report: Report = serde_json::from_slice(&api.next_report().body).unwrap();
+        assert!(report.sent_at >= date, "{} < {date}", report.sent_at);
+    };
 
-    let watcher = accept_all();
-    m.configure(&down, &watcher.url);
-    let _agent = Agent::start(&m);
-    for _ in 0..3 {
-        watcher.next_report().report(&key);
-    }
-}
+    // First the port is closed. The second refusal after the jump is that of
+    // a report made after it.
+    until("a report is refused", || lost(true) > 0);
+    let date = jump(1);
+    let before = lost(true);
+    until("later reports are refused", || lost(true) > before + 1);
 
-#[test]
-fn the_same_report_goes_to_both() {
-    let m = Machine::new();
-    let api = accept_all();
-    let watcher = accept_all();
-    m.configure(&api.url, &watcher.url);
-    let _agent = Agent::start(&m);
-    assert_eq!(api.next_report().body, watcher.next_report().body);
-}
-
-#[test]
-fn a_long_answer_does_not_hold_the_other_report() {
-    let m = Machine::new();
-    // One server for both, one request at a time: it answers the second only
-    // when the agent has let go of the first.
-    let api = Server::start(|r, _| match r.path.as_str() {
-        "/machines/v1/report" => Answer::Http(200, String::new(), vec![0; 64 << 20]),
-        "/machines/v1/enrol" => enrolled(),
-        _ => empty(204),
+    // Then the server hangs up without an answer.
+    let down = Arc::new(AtomicBool::new(true));
+    let api_down = down.clone();
+    let api = Server::start_on(port.open(), move |_, _| {
+        if api_down.load(Ordering::SeqCst) {
+            Answer::Dropped
+        } else {
+            empty(204)
+        }
     });
-    m.configure(&api.url, &api.url);
+    for _ in 0..3 {
+        made_after(&api, date);
+    }
+    until("a report has no answer", || lost(false) > 0);
+    let date = jump(2);
+    next_after(&api, date);
+
+    // The API is back.
+    down.store(false, Ordering::SeqCst);
+    for _ in 0..4 {
+        made_after(&api, date);
+    }
+}
+
+#[test]
+fn the_body_of_an_answer_is_not_waited_for() {
+    let m = Machine::new();
+    let api = Server::start(|r, _| match r.path.as_str() {
+        "/machines/v1/enrol" => enrolled(),
+        _ => Answer::Unfinished,
+    });
+    m.configure(&api.url);
     let _agent = Agent::start(&m);
-    assert_eq!(api.next_report().body, api.next_report().body);
+    for _ in 0..3 {
+        api.next_report();
+    }
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -1168,7 +1234,7 @@ fn set_mode(path: &Path, mode: u32) {
 fn reports_when_nothing_can_be_written() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let state = m.path("/var/lib/barking-agent");
     let etc = m.path("/etc/barking");
     // Only the key could be written before the disk was full. Root writes in
@@ -1179,7 +1245,7 @@ fn reports_when_nothing_can_be_written() {
     // The last write: none is left to land after the agent stops.
     until("the date is stored", || m.path(SINCE).exists());
     drop(agent);
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     fs::remove_file(state.join("machine")).unwrap();
     fs::remove_file(m.path(SINCE)).unwrap();
     set_mode(&state, 0o500);
@@ -1225,7 +1291,7 @@ fn reports_when_nothing_can_be_written() {
 fn a_disk_that_hangs_does_not_stop_the_reports() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     // The key is there: the first write is the identifier.
     let key = data_encoding::BASE64URL_NOPAD.encode(&[7; 32]);
     m.write("/var/lib/barking-agent/key", &format!("{key}\n"));
@@ -1261,7 +1327,7 @@ fn an_answer_changes_nothing() {
         "/machines/v1/enrol" => enrolled(),
         _ => Answer::Http(200, String::new(), body.clone().into()),
     });
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let _agent = Agent::start(&m);
     let key = api.next().enrolment().public_key;
     let before = api.next_report().report(&key);
@@ -1283,7 +1349,7 @@ fn an_answer_changes_nothing() {
 fn a_stuck_apt_does_not_delay_the_reports() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     api.next_report();
     m.set(|c| {
@@ -1308,7 +1374,7 @@ fn a_failed_apt_is_tried_again_and_no_figure_is_made_up() {
     let m = Machine::new();
     m.set(|c| c.upgrades = None);
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     until("the log names the source", || {
         agent.logs().matches("apt-get").count() >= 3
@@ -1339,7 +1405,7 @@ fn next_since(api: &Server, accept: impl Fn(&System) -> bool) -> Option<i64> {
 fn the_date_of_waiting_updates_survives_a_restart() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let started = barking_agent::unix_now();
     let agent = Agent::start(&m);
     let since = next_since(&api, |_| true).unwrap();
@@ -1374,7 +1440,7 @@ fn updates_installed_while_the_agent_was_stopped_leave_no_date() {
     m.set(|c| c.upgrades = Some(""));
     m.write(SINCE, "1700000000\n");
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let _agent = Agent::start(&m);
     assert_eq!(next_since(&api, |_| true), None);
     until("the date is removed", || !m.path(SINCE).exists());
@@ -1403,7 +1469,7 @@ fn next_after(api: &Server, now: i64) -> Report {
 fn a_clock_that_jumps_forward_does_not_stop_the_reports() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let old = barking_agent::unix_now() - 8 * DAY;
     m.write(SINCE, &format!("{old}\n"));
     let agent = Agent::start_with(&m, ONE_COUNT);
@@ -1422,7 +1488,7 @@ fn a_clock_that_jumps_forward_does_not_stop_the_reports() {
 fn a_date_given_by_a_wrong_clock_is_corrected() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let started = barking_agent::unix_now();
     m.clock_error.store(-30 * DAY, Ordering::SeqCst);
     let _agent = Agent::start_with(&m, ONE_COUNT);
@@ -1445,7 +1511,7 @@ fn a_date_given_by_a_wrong_clock_is_corrected() {
 fn a_stored_date_survives_a_start_with_a_clock_in_the_past() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let started = barking_agent::unix_now();
     let stored = started - 8 * DAY;
     m.write(SINCE, &format!("{stored}\n"));
@@ -1468,7 +1534,7 @@ fn a_stored_date_survives_a_start_with_a_clock_in_the_past() {
 fn a_date_left_by_a_fast_clock_is_replaced() {
     let m = Machine::new();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let started = barking_agent::unix_now();
     m.write(SINCE, &format!("{}\n", started + 30 * DAY));
     let _agent = Agent::start(&m);
@@ -1484,7 +1550,7 @@ fn the_reason_of_a_failed_check_is_logged_once() {
     let m = Machine::new();
     fs::remove_file(m.path("/usr/local/bin/barking-gate")).unwrap();
     let api = accept_all();
-    m.configure(&api.url, &api.url);
+    m.configure(&api.url);
     let agent = Agent::start(&m);
     for _ in 0..8 {
         api.next_report();
@@ -1509,7 +1575,7 @@ fn a_stored_date_that_makes_no_sense_counts_as_none() {
         let m = Machine::new();
         m.write(SINCE, &stored);
         let api = accept_all();
-        m.configure(&api.url, &api.url);
+        m.configure(&api.url);
         let _agent = Agent::start(&m);
         let since = next_since(&api, |_| true).unwrap();
         assert!(
