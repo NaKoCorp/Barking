@@ -38,7 +38,7 @@ Once a day, the app asks the gate for 128 tokens through a node it already uses.
 
 | Who | Learns |
 |---|---|
-| The gate | Which identity and device ask for tokens, the day, and the number of batches: activity in steps of 128 packets. No IP address, no contact, no mailbox, not what the tokens are used for. It logs totals only. |
+| The gate | Which identity and device ask for tokens, the device's name, the day, and the number of batches: activity in steps of 128 packets. No IP address, no contact, no mailbox, not what the tokens are used for. It logs totals only. |
 | The node that relays a request | That an address asks for tokens. Not for which identity. |
 | A node that receives a message | That it comes from an identity admitted that day. Nothing that links two messages. |
 
