@@ -50,7 +50,10 @@ pub(crate) fn examine(host: &Host, now: i64) -> (Checks, Vec<String>) {
         no_open_account: check("no_open_account", no_open_account(host)),
         ports_as_expected: check("ports_as_expected", ports_as_expected(host)),
         files_unchanged: check("files_unchanged", files_unchanged(host)),
-        gate_seed_days: gate_seed_days(host, now),
+        gate_seed_days: gate_seed_days(host, now).unwrap_or_else(|e| {
+            failures.push(format!("gate_seed_days is not known: {e}"));
+            None
+        }),
     };
     (checks, failures)
 }
@@ -212,19 +215,28 @@ fn sha256(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Days since the seed in use started, from the names `<start day>.key`
-/// only. `None` if there is none or they cannot be read.
-fn gate_seed_days(host: &Host, now: i64) -> Option<u32> {
-    let today = u32::try_from(now.div_euclid(86_400)).ok()?;
+/// Days since the seed in use started, from the names only. `None` if none
+/// has started.
+fn gate_seed_days(host: &Host, now: i64) -> io::Result<Option<u32>> {
+    let today = u32::try_from(now.div_euclid(86_400)).map_err(io::Error::other)?;
     let mut latest = None;
-    for entry in fs::read_dir(host.path(SEEDS)).ok()? {
-        let name = entry.ok()?.file_name();
-        let start = name
-            .to_str()
-            .and_then(|n| n.strip_suffix(".key"))
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|start| *start <= today);
+    for entry in fs::read_dir(host.path(SEEDS)).map_err(|e| named(SEEDS, &e))? {
+        let name = entry.map_err(|e| named(SEEDS, &e))?.file_name();
+        let start = seed_start(&name.to_string_lossy())?.filter(|start| *start <= today);
         latest = latest.max(start);
     }
-    latest.map(|start| today - start)
+    Ok(latest.map(|start| today - start))
+}
+
+/// The start day of a file named `<start>.key`, in plain decimal, as
+/// `barking_gate::seeds` reads it: `None` for another file, an error for a
+/// `.key` with another name, since the gate refuses the folder.
+fn seed_start(name: &str) -> io::Result<Option<u32>> {
+    let Some(stem) = name.strip_suffix(".key") else {
+        return Ok(None);
+    };
+    match stem.parse::<u32>() {
+        Ok(start) if start.to_string() == stem => Ok(Some(start)),
+        _ => Err(unexpected(SEEDS)),
+    }
 }

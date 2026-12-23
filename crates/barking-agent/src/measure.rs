@@ -4,6 +4,7 @@
 //! A figure that cannot be read is an error that names its source, never a
 //! default: a missing report is an alert, a wrong figure is a lie.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::IpAddr;
 use std::thread;
@@ -42,7 +43,8 @@ pub struct Previous {
     /// Version of the Barking release, from `agent.json`.
     barking: String,
     cpu: Option<Cpu>,
-    network: Option<Traffic>,
+    /// Empty before the first report.
+    network: Network,
     node: Restarts,
     gate: Restarts,
     /// The last count, read apart since it is slow.
@@ -57,7 +59,7 @@ impl Previous {
         Previous {
             barking,
             cpu: None,
-            network: None,
+            network: Network::new(),
             node: Restarts::default(),
             gate: Restarts::default(),
             updates: None,
@@ -73,7 +75,7 @@ pub fn report(host: &Host, previous: &Previous, now: i64) -> (io::Result<Report>
     let report = measure(host, previous, &mut next, now);
     if report.is_err() {
         // The next report counts the traffic since the last one made.
-        next.network = previous.network;
+        next.network = previous.network.clone();
     }
     (report, next)
 }
@@ -84,9 +86,9 @@ fn measure(host: &Host, previous: &Previous, next: &mut Previous, now: i64) -> i
     let gate = next.gate.service(host, "barking-gate", now);
     let (cpu_percent, cpu) = Cpu::percent_since(host, previous.cpu)?;
     next.cpu = Some(cpu);
-    let traffic = Traffic::read(host)?;
-    let (received_bytes, sent_bytes) = traffic.since(previous.network);
-    next.network = Some(traffic);
+    let network = network(host)?;
+    let (received_bytes, sent_bytes) = traffic(&previous.network, &network);
+    next.network = network;
     let updates = previous
         .updates
         .filter(|updates| updates.age() <= UPDATES_MAX_AGE)
@@ -191,40 +193,47 @@ impl Cpu {
     }
 }
 
-/// Bytes in and out of every interface but `lo` since the start of the
-/// machine.
+/// Bytes in and out of an interface since it is there.
 #[derive(Debug, Clone, Copy)]
 struct Traffic {
     received: u64,
     sent: u64,
 }
 
-impl Traffic {
-    fn read(host: &Host) -> io::Result<Traffic> {
-        let mut traffic = Traffic {
-            received: 0,
-            sent: 0,
-        };
-        // Two lines of titles.
-        for line in host.read(NETWORK)?.lines().skip(2) {
-            let (name, received, sent) = interface(line).ok_or_else(|| unexpected(NETWORK))?;
-            if name != "lo" {
-                traffic.received = traffic.received.saturating_add(received);
-                traffic.sent = traffic.sent.saturating_add(sent);
-            }
-        }
-        Ok(traffic)
-    }
+/// Every interface but `lo`, by name.
+type Network = BTreeMap<String, Traffic>;
 
-    /// Received and sent since `last`: nothing without a `last` that can be
-    /// compared.
-    fn since(self, last: Option<Traffic>) -> (u64, u64) {
-        let last = last.unwrap_or(self);
-        (
-            self.received.saturating_sub(last.received),
-            self.sent.saturating_sub(last.sent),
-        )
+fn network(host: &Host) -> io::Result<Network> {
+    let text = host.read(NETWORK)?;
+    // Two lines of titles, then at least `lo`.
+    let mut lines = text.lines().skip(2).peekable();
+    if lines.peek().is_none() {
+        return Err(unexpected(NETWORK));
     }
+    let mut network = Network::new();
+    for line in lines {
+        let (name, received, sent) = interface(line).ok_or_else(|| unexpected(NETWORK))?;
+        if name != "lo" {
+            network.insert(name.to_owned(), Traffic { received, sent });
+        }
+    }
+    Ok(network)
+}
+
+/// Received and sent between two readings. An interface that is new, or whose
+/// counters went backwards, counts from now on only.
+fn traffic(last: &Network, now: &Network) -> (u64, u64) {
+    let mut sum = (0u64, 0u64);
+    for (name, now) in now {
+        let difference = last.get(name).and_then(|last| {
+            let received = now.received.checked_sub(last.received)?;
+            let sent = now.sent.checked_sub(last.sent)?;
+            Some((received, sent))
+        });
+        let (received, sent) = difference.unwrap_or_default();
+        sum = (sum.0.saturating_add(received), sum.1.saturating_add(sent));
+    }
+    sum
 }
 
 /// Name, bytes received, bytes sent.
@@ -351,7 +360,10 @@ impl Moment {
 /// The rule for the date, since the wall clock may be wrong: a date given by
 /// this run moves with a correction of the clock (more than
 /// [`CLOCK_JUMP`] between the two clocks); a date from the disk never moves,
-/// and is not used as long as it is in the future. The older one counts.
+/// and is not used as long as it is in the future. The older one counts. A
+/// clock has until the second count, an hour after the first, to be corrected:
+/// a date still in the future by then is the wrong one, and the date of this
+/// run takes its place on disk.
 #[derive(Debug, Clone, Copy)]
 pub struct Updates {
     pub count: u32,
@@ -359,6 +371,8 @@ pub struct Updates {
     dated: Option<i64>,
     /// The date from the disk, until no update waits.
     stored: Option<i64>,
+    /// This is not the first count of this run.
+    second: bool,
     /// When they were counted, by the clock as corrected since.
     read_at: Moment,
 }
@@ -398,6 +412,7 @@ impl Updates {
             count,
             dated,
             stored,
+            second: last.is_some(),
             read_at: now,
         }
     }
@@ -432,12 +447,11 @@ impl Updates {
         self.stored.filter(|date| *date <= now)
     }
 
-    /// The date to have on disk: none if no update waits. One in the future
-    /// stays, since the clock may be the wrong one.
+    /// The date to have on disk: none if no update waits.
     pub fn to_store(&self) -> Option<i64> {
         if self.count == 0 {
             None
-        } else if self.usable().is_none() && self.stored.is_some() {
+        } else if self.usable().is_none() && self.stored.is_some() && !self.second {
             self.stored
         } else {
             self.since()
@@ -600,6 +614,31 @@ mod tests {
         assert_eq!(none.to_store(), None);
         let new = Updates::counted(1, Some(none), None, at(start, 7200, 0));
         assert_eq!(new.since(), Some(1_800_007_200));
+    }
+
+    #[test]
+    fn a_date_still_in_the_future_after_an_hour_is_the_wrong_one() {
+        let start = Instant::now();
+        // Written by a fast clock, before a restart with the right one.
+        let wrong = Some(1_800_000_000 + 30 * DAY);
+        let date = Some(1_800_000_000);
+        let first = Updates::counted(1, None, wrong, at(start, 0, 0));
+        assert_eq!((first.since(), first.to_store()), (date, wrong));
+        let second = Updates::counted(1, Some(first), None, at(start, 3600, 0));
+        assert_eq!((second.since(), second.to_store()), (date, date));
+        // The next start finds the right one, and it stays when the wrong one
+        // would have passed.
+        let restarted = Updates::counted(1, None, second.to_store(), at(start, 7200, 0));
+        assert_eq!((restarted.since(), restarted.to_store()), (date, date));
+
+        // A clock in the past for more than an hour: the right date comes back
+        // with the clock.
+        let stored = Some(1_800_000_000 - 8 * DAY);
+        let first = Updates::counted(1, None, stored, at(start, 0, -30 * DAY));
+        let second = Updates::counted(1, Some(first), None, at(start, 3600, -30 * DAY));
+        assert_ne!(second.since(), stored);
+        let late = second.corrected(at(start, 3660, 0));
+        assert_eq!((late.since(), late.to_store()), (stored, stored));
     }
 
     #[test]

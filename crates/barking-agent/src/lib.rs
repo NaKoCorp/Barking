@@ -9,7 +9,7 @@ pub mod send;
 pub mod state;
 
 use std::convert::Infallible;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -32,6 +32,7 @@ use state::State;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 type Run = dyn Fn(&[&str]) -> io::Result<String> + Send + Sync;
+type Settle = dyn Fn(&File) -> io::Result<()> + Send + Sync;
 
 /// The machine: everything the agent reads goes through it, so that tests
 /// give a fake tree and fake command outputs.
@@ -42,6 +43,9 @@ pub struct Host {
     /// The wall clock, in Unix seconds. It may be wrong, and jump when it is
     /// corrected.
     pub clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// Puts a written file, or a directory, on the disk for good. It may take
+    /// as long as the disk wants.
+    pub sync: Box<Settle>,
 }
 
 impl Host {
@@ -58,6 +62,7 @@ impl Host {
                 run_command(args, limit)
             }),
             clock: Box::new(unix_now),
+            sync: Box::new(File::sync_all),
         }
     }
 
@@ -91,7 +96,12 @@ fn unexpected(source: &str) -> io::Error {
     )
 }
 
-/// Runs a command for at most `limit`, then kills it with its children.
+/// The most that is read of a command's output. `dpkg-query` prints a few
+/// hundred kilobytes.
+const MAX_OUTPUT: u64 = 16 << 20;
+
+/// Runs a command for at most `limit`. One that takes longer or prints more
+/// than [`MAX_OUTPUT`] is killed with its children.
 fn run_command(args: &[&str], limit: Duration) -> io::Result<String> {
     let (program, args) = args
         .split_first()
@@ -108,34 +118,49 @@ fn run_command(args: &[&str], limit: Duration) -> io::Result<String> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    let mut stdout = child.stdout.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut text = String::new();
-        let _ = tx.send(stdout.read_to_string(&mut text).map(|_| text));
+        let _ = tx.send(read_output(stdout));
     });
-    let output = rx.recv_timeout(limit);
-    let status = loop {
-        match child.try_wait()? {
-            Some(status) if output.is_ok() => break status,
-            None if output.is_ok() && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5));
-            }
-            _ => {
-                let group = rustix::process::Pid::from_child(&child);
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-                child.wait()?;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("no end after {} s", limit.as_secs()),
-                ));
+    let output = rx
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+    let ended = output.and_then(|output| {
+        loop {
+            match child.try_wait()? {
+                Some(status) => return Ok((output, status)),
+                None if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                None => return Err(io::ErrorKind::TimedOut.into()),
             }
         }
-    };
+    });
+    let (output, status) = ended.or_else(|e| {
+        let group = rustix::process::Pid::from_child(&child);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        child.wait()?;
+        Err(match e.kind() {
+            io::ErrorKind::TimedOut => {
+                io::Error::new(e.kind(), format!("no end after {} s", limit.as_secs()))
+            }
+            _ => e,
+        })
+    })?;
     if !status.success() {
         return Err(io::Error::other(status.to_string()));
     }
-    output.expect("checked above")
+    Ok(output)
+}
+
+/// All that a command prints, up to [`MAX_OUTPUT`].
+fn read_output(stdout: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_OUTPUT {
+        let mib = MAX_OUTPUT >> 20;
+        return Err(io::Error::other(format!("more than {mib} MiB of output")));
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::other("the output is not text"))
 }
 
 /// Unix seconds.
@@ -175,15 +200,13 @@ impl Default for Periods {
 /// used, or neither an identifier nor a token.
 pub async fn run(host: Host, config: &str, periods: Periods) -> io::Result<Infallible> {
     let host = Arc::new(host);
-    let mut state = State::open(&host, config)?;
+    let state = State::open(&host, config)?;
     let sender = Sender::new(&state.config, state.key.clone())?;
     let mut machine = state.machine.clone();
     while machine.is_none() {
         match enrol(&host, &state, &sender).await {
             Ok(id) => {
                 info!("enrolled");
-                // At once: the token is worth nothing an hour later.
-                keep(&mut state, &host, &id);
                 machine = Some(id);
             }
             Err(e) => {
@@ -194,19 +217,21 @@ pub async fn run(host: Host, config: &str, periods: Periods) -> io::Result<Infal
     }
     let machine = machine.expect("enrolled above");
     let (updates_tx, updates_rx) = watch::channel(None);
-    let (never, _, _) = tokio::join!(
-        report_loop(&host, &mut state, &sender, &machine, updates_rx, periods),
-        updates_loop(&host, updates_tx, periods),
+    let barking = state.config.barking.clone();
+    let (never, _, _, _) = tokio::join!(
+        report_loop(
+            &host,
+            barking,
+            &sender,
+            &machine,
+            updates_rx.clone(),
+            periods
+        ),
+        updates_loop(&host, updates_tx, state.updates_since, periods),
+        write_loop(&host, state, &machine, updates_rx, periods),
         inventory_loop(&host, &sender, &machine, periods),
     );
     match never {}
-}
-
-/// Writes the identifier, if it is not done.
-fn keep(state: &mut State, host: &Host, machine: &str) {
-    if let Err(e) = state.keep(host, machine) {
-        warn!("kept in memory only: {e}");
-    }
 }
 
 /// One try: the machine's identifier.
@@ -215,7 +240,7 @@ async fn enrol(host: &Arc<Host>, state: &State, sender: &Sender) -> io::Result<S
     if addresses.is_empty() {
         return Err(io::Error::other("no public address on any interface"));
     }
-    let identity = state::identity(host)?;
+    let identity = blocking(host, state::identity).await?;
     sender
         .enrol(&Enrolment {
             token: state.token().to_owned(),
@@ -243,21 +268,19 @@ async fn blocking<T: Send + 'static>(
 /// The report of every minute, to the API and to the watcher.
 async fn report_loop(
     host: &Arc<Host>,
-    state: &mut State,
+    barking: String,
     sender: &Sender,
     machine: &str,
     mut updates: watch::Receiver<Option<Updates>>,
     periods: Periods,
 ) -> Infallible {
-    let mut previous = Previous::new(state.config.barking.clone());
+    let mut previous = Previous::new(barking);
     // The first report holds the first count of updates: a few seconds.
     let _ = timeout(periods.report, updates.changed()).await;
     let mut ticks = interval(periods.report);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        // Done at the enrolment, unless nothing could be written.
-        keep(state, host, machine);
         previous.updates = *updates.borrow();
         let last = previous.clone();
         let measured = blocking(host, move |host| {
@@ -278,43 +301,58 @@ async fn report_loop(
 }
 
 /// Counts the waiting security updates every hour, and every minute after a
-/// failure. In between, follows the corrections of the wall clock. Since when
-/// updates wait is stored for the next start of the agent, at best: a failed
-/// write is tried again in a minute, and delays nothing.
+/// failure. `stored` is the date on disk at the agent's start.
 async fn updates_loop(
     host: &Arc<Host>,
     updates: watch::Sender<Option<Updates>>,
+    stored: Option<i64>,
     periods: Periods,
 ) -> Infallible {
-    let before = blocking(host, state::updates_since)
-        .await
-        .unwrap_or_else(|e| {
-            warn!("no date for the waiting updates: {e}");
-            None
-        });
-    let mut stored = before;
     loop {
         let last = *updates.borrow();
-        let known = match last {
-            Some(last) if last.age() < periods.hourly => Ok(last.corrected(Moment::now(host))),
-            _ => {
-                let count = move |host: &Host| Updates::read(host, last, before);
-                blocking(host, count).await
+        match blocking(host, move |host| Updates::read(host, last, stored)).await {
+            Ok(counted) => {
+                updates.send_replace(Some(counted));
+                sleep(periods.hourly).await;
             }
-        };
-        match known {
-            Ok(known) => {
-                updates.send_replace(Some(known));
-                let since = known.to_store();
-                if since != stored {
-                    match blocking(host, move |host| state::store_updates_since(host, since)).await
-                    {
-                        Ok(()) => stored = since,
-                        Err(e) => warn!("date of the waiting updates not stored: {e}"),
-                    }
-                }
+            Err(e) => {
+                warn!("waiting updates not counted: {e}");
+                sleep(periods.report).await;
             }
-            Err(e) => warn!("waiting updates not counted: {e}"),
+        }
+    }
+}
+
+/// The only writes once the machine is enrolled: the identifier (at once: the
+/// token is worth nothing an hour later), the end of the token, and since
+/// when updates wait. A write that fails is tried again in a minute. One that
+/// hangs holds this loop alone, and no other write starts behind it.
+async fn write_loop(
+    host: &Arc<Host>,
+    mut state: State,
+    machine: &str,
+    updates: watch::Receiver<Option<Updates>>,
+    periods: Periods,
+) -> Infallible {
+    loop {
+        let updates = *updates.borrow();
+        let (mut next, machine) = (state.clone(), machine.to_owned());
+        let written = blocking(host, move |host| {
+            let identity = next.keep_identity(host, &machine);
+            // Before the first count, nothing is known.
+            let date = updates.map_or(Ok(()), |updates| {
+                let date = updates.corrected(Moment::now(host)).to_store();
+                next.keep_updates_since(host, date)
+            });
+            for error in [identity, date].into_iter().filter_map(Result::err) {
+                warn!("kept in memory only: {error}");
+            }
+            Ok(next)
+        })
+        .await;
+        match written {
+            Ok(next) => state = next,
+            Err(e) => warn!("nothing written: {e}"),
         }
         sleep(periods.report).await;
     }
@@ -370,6 +408,27 @@ mod tests {
         assert!(run_command(&["sh", "-c", "echo x; exit 3"], LONG).is_err());
         assert!(run_command(&["/nonexistent"], LONG).is_err());
         assert!(run_command(&[], LONG).is_err());
+    }
+
+    #[test]
+    fn a_command_that_prints_too_much_is_killed() {
+        let bytes = format!("head -c {} /dev/zero", MAX_OUTPUT + 1);
+        let error = run_command(&["sh", "-c", &bytes], LONG).unwrap_err();
+        assert!(error.to_string().contains("MiB"), "{error}");
+        let bytes = format!("head -c {MAX_OUTPUT} /dev/zero");
+        let output = run_command(&["sh", "-c", &bytes], LONG).unwrap();
+        assert_eq!(output.len() as u64, MAX_OUTPUT);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pid");
+        let endless = format!("echo $$ > '{}'; exec yes", file.display());
+        let start = Instant::now();
+        let error = run_command(&["sh", "-c", &endless], LONG).unwrap_err();
+        assert!(error.to_string().contains("MiB"), "{error}");
+        assert!(start.elapsed() < LONG);
+        let pid = fs::read_to_string(file).unwrap().trim().parse().unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        assert!(rustix::process::test_kill_process(pid).is_err());
     }
 
     #[test]

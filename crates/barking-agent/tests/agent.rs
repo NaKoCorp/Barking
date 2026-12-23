@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -70,6 +70,10 @@ struct Machine {
     commands: Arc<Mutex<Commands>>,
     /// How wrong the wall clock is, in seconds.
     clock_error: Arc<AtomicI64>,
+    /// The disk no longer answers.
+    disk_hangs: Arc<AtomicBool>,
+    /// Writes that wait for the disk.
+    hanging: Arc<AtomicUsize>,
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -98,6 +102,8 @@ impl Machine {
                 addresses: ADDRESSES,
             })),
             clock_error: Arc::default(),
+            disk_hangs: Arc::default(),
+            hanging: Arc::default(),
         };
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/root");
         copy_tree(&fixture, machine.dir.path());
@@ -143,7 +149,18 @@ impl Machine {
     fn host(&self) -> Host {
         let commands = self.commands.clone();
         let clock_error = self.clock_error.clone();
+        let (disk_hangs, hanging) = (self.disk_hangs.clone(), self.hanging.clone());
         Host {
+            sync: Box::new(move |file| {
+                if disk_hangs.load(Ordering::SeqCst) {
+                    hanging.fetch_add(1, Ordering::SeqCst);
+                    while disk_hangs.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    hanging.fetch_sub(1, Ordering::SeqCst);
+                }
+                file.sync_all()
+            }),
             clock: Box::new(move || barking_agent::unix_now() + clock_error.load(Ordering::SeqCst)),
             root: self.dir.path().to_owned(),
             run: Box::new(move |args| {
@@ -282,6 +299,49 @@ fn measures_a_known_machine() {
             checks: ALL_OK,
         }
     );
+}
+
+#[test]
+fn each_interface_counts_for_itself() {
+    let m = Machine::new();
+    let host = m.host();
+    let titles = "Inter-| Receive | Transmit\n face |bytes |bytes\n";
+    let write = |interfaces: &[(&str, u64, u64)]| {
+        let mut text = titles.to_string();
+        for (name, received, sent) in interfaces {
+            text += &format!("  {name}: {received} 0 0 0 0 0 0 0 {sent} 0 0 0 0 0 0 0\n");
+        }
+        m.write("/proc/net/dev", &text);
+    };
+    write(&[
+        ("lo", 9, 9),
+        ("ens3", 1000, 2000),
+        ("ens4", 500_000, 500_000),
+    ]);
+    let mut previous = previous(&host);
+    let mut traffic = || {
+        let (report, next) = measure::report(&host, &previous, NOW + 60);
+        previous = next;
+        let report = report.unwrap();
+        (report.received_bytes, report.sent_bytes)
+    };
+    // One disappears.
+    write(&[("ens3", 1010, 2020)]);
+    assert_eq!(traffic(), (10, 20));
+    // It comes back: its traffic since the last report is unknown.
+    write(&[("ens3", 1020, 2040), ("ens4", 600_000, 600_000)]);
+    assert_eq!(traffic(), (10, 20));
+    // It starts again from 0.
+    write(&[("ens3", 1030, 2060), ("ens4", 5, 600_001)]);
+    assert_eq!(traffic(), (10, 20));
+    write(&[("ens3", 1040, 2080), ("ens4", 6, 600_002)]);
+    assert_eq!(traffic(), (11, 21));
+    // A list without any interface, not even `lo`, says nothing.
+    for text in ["", titles] {
+        m.write("/proc/net/dev", text);
+        let error = measure::report(&host, &previous, NOW + 60).0.unwrap_err();
+        assert!(error.to_string().contains("/proc/net/dev"), "{error}");
+    }
 }
 
 #[test]
@@ -534,6 +594,17 @@ fn the_seed_in_use_gives_its_age() {
     assert_eq!(m.checks().gate_seed_days, None);
     fs::remove_dir_all(m.path("/var/lib/barking-gate")).unwrap();
     assert_eq!(m.checks().gate_seed_days, None);
+}
+
+#[test]
+fn a_seed_name_is_read_as_the_gate_reads_it() {
+    // Not `<start day>.key` in plain decimal: the gate refuses the folder.
+    for name in ["+5.key", "0100.key", "x.key", ".key"] {
+        let m = Machine::new();
+        assert_eq!(m.checks().gate_seed_days, Some(30));
+        m.write(&format!("/var/lib/barking-gate/seeds/{name}"), "unread");
+        assert_eq!(m.checks().gate_seed_days, None, "{name}");
+    }
 }
 
 // ---- A real HTTP server ----
@@ -1130,6 +1201,35 @@ fn reports_when_nothing_can_be_written() {
 }
 
 #[test]
+fn a_disk_that_hangs_does_not_stop_the_reports() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    // The key is there: the first write is the identifier.
+    let key = data_encoding::BASE64URL_NOPAD.encode(&[7; 32]);
+    m.write("/var/lib/barking-agent/key", &format!("{key}\n"));
+    m.disk_hangs.store(true, Ordering::SeqCst);
+    let _agent = Agent::start(&m);
+    until("a write hangs", || m.hanging.load(Ordering::SeqCst) > 0);
+    let _ = api.waiting();
+    let counts = || {
+        let c = m.commands.lock().unwrap();
+        c.ran.iter().filter(|r| r.starts_with("apt-get")).count()
+    };
+    let before = counts();
+    for _ in 0..8 {
+        api.next_report();
+    }
+    until("the updates are still counted", || counts() > before + 2);
+    assert_eq!(m.hanging.load(Ordering::SeqCst), 1);
+    // The disk is back: all is written.
+    m.disk_hangs.store(false, Ordering::SeqCst);
+    until("the token is removed", || !has_token(&m));
+    until("the date is stored", || m.path(SINCE).exists());
+    assert_eq!(m.read("/var/lib/barking-agent/machine"), "machine-1\n");
+}
+
+#[test]
 fn an_answer_changes_nothing() {
     let m = Machine::new();
     let body = format!(
@@ -1329,8 +1429,7 @@ fn a_stored_date_survives_a_start_with_a_clock_in_the_past() {
     let stored = started - 8 * DAY;
     m.write(SINCE, &format!("{stored}\n"));
     m.clock_error.store(-30 * DAY, Ordering::SeqCst);
-    let _agent = Agent::start(&m);
-    // Over several counts.
+    let _agent = Agent::start_with(&m, ONE_COUNT);
     for _ in 0..8 {
         let since = next_since(&api, |_| true).unwrap();
         assert!(since < started - 29 * DAY, "{since}");
@@ -1342,6 +1441,21 @@ fn a_stored_date_survives_a_start_with_a_clock_in_the_past() {
         assert_eq!(since, Some(stored));
     }
     assert_eq!(m.read(SINCE), format!("{stored}\n"));
+}
+
+#[test]
+fn a_date_left_by_a_fast_clock_is_replaced() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let started = barking_agent::unix_now();
+    m.write(SINCE, &format!("{}\n", started + 30 * DAY));
+    let _agent = Agent::start(&m);
+    let since = next_since(&api, |_| true).unwrap();
+    assert!((started..=started + 10).contains(&since), "{since}");
+    until("the right date is stored", || {
+        m.read(SINCE) == format!("{since}\n")
+    });
 }
 
 #[test]
@@ -1360,6 +1474,11 @@ fn the_reason_of_a_failed_check_is_logged_once() {
     // Another failure is news.
     fs::remove_file(m.path("/etc/shadow")).unwrap();
     until("the log names it", || agent.logs().contains("/etc/shadow"));
+    // Not one of the four checks, but its reason is not lost either.
+    fs::remove_dir_all(m.path("/var/lib/barking-gate")).unwrap();
+    until("the log names it", || {
+        agent.logs().contains("/var/lib/barking-gate/seeds")
+    });
 }
 
 #[test]

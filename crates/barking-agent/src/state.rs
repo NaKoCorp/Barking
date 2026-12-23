@@ -10,6 +10,7 @@ use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::SigningKey;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use zeroize::Zeroizing;
 
 use crate::{Host, named, unexpected};
@@ -58,12 +59,15 @@ pub fn is_machine_id(id: &str) -> bool {
     (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// What the agent knows of itself.
+/// What the agent has on disk.
+#[derive(Clone)]
 pub struct State {
     pub config: Config,
     pub key: SigningKey,
     /// The machine's identifier on disk, `None` until it is written.
     pub machine: Option<String>,
+    /// Since when security updates wait (Unix seconds).
+    pub updates_since: Option<i64>,
     config_path: String,
 }
 
@@ -96,6 +100,10 @@ impl State {
             config,
             key: load_or_create_key(host, machine.is_some())?,
             machine,
+            updates_since: updates_since(host).unwrap_or_else(|e| {
+                warn!("no date for the waiting updates: {e}");
+                None
+            }),
             config_path: config_path.into(),
         })
     }
@@ -108,7 +116,7 @@ impl State {
     /// Writes the identifier, then forgets the token, unless it is done. In
     /// this order: with neither on disk, the machine could not come back
     /// after a restart.
-    pub fn keep(&mut self, host: &Host, machine: &str) -> io::Result<()> {
+    pub fn keep_identity(&mut self, host: &Host, machine: &str) -> io::Result<()> {
         if self.machine.is_none() {
             replace(host, MACHINE, format!("{machine}\n").as_bytes())?;
             self.machine = Some(machine.to_owned());
@@ -123,26 +131,33 @@ impl State {
         }
         Ok(())
     }
+
+    /// Writes since when security updates wait, or removes the date, unless it
+    /// is done.
+    pub fn keep_updates_since(&mut self, host: &Host, since: Option<i64>) -> io::Result<()> {
+        if since == self.updates_since {
+            return Ok(());
+        }
+        match since {
+            Some(since) => replace(host, UPDATES_SINCE, format!("{since}\n").as_bytes())?,
+            None => match fs::remove_file(host.path(UPDATES_SINCE)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(named(UPDATES_SINCE, &e));
+                }
+                _ => {}
+            },
+        }
+        self.updates_since = since;
+        Ok(())
+    }
 }
 
-/// Since when security updates wait (Unix seconds), as stored by
-/// [`store_updates_since`]. `None` if there is no date in the file.
-pub fn updates_since(host: &Host) -> io::Result<Option<i64>> {
+/// The stored date, `None` if there is none in the file.
+fn updates_since(host: &Host) -> io::Result<Option<i64>> {
     match host.read(UPDATES_SINCE) {
         Ok(text) => Ok(text.trim_end().parse().ok().filter(|since| *since > 0)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-/// Stores since when security updates wait, or removes the date.
-pub fn store_updates_since(host: &Host, since: Option<i64>) -> io::Result<()> {
-    match since {
-        Some(since) => replace(host, UPDATES_SINCE, format!("{since}\n").as_bytes()),
-        None => match fs::remove_file(host.path(UPDATES_SINCE)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(named(UPDATES_SINCE, &e)),
-            _ => Ok(()),
-        },
     }
 }
 
@@ -203,9 +218,9 @@ fn write_beside(
             .mode(0o600)
             .open(&tmp)?;
         file.write_all(data)?;
-        file.sync_all()?;
+        (host.sync)(&file)?;
         place(&tmp, &target)?;
-        File::open(dir)?.sync_all()
+        (host.sync)(&File::open(dir)?)
     };
     let result = write().map_err(|e| named(path, &e));
     let _ = fs::remove_file(&tmp);
