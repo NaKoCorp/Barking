@@ -117,6 +117,7 @@ Example files: [docs/deploy](docs/deploy).
 | [`barking-node`](crates/barking-node) | Relay node |
 | [`barking-push`](crates/barking-push) | Stateless APNs wake-up relay |
 | [`barking-machine`](crates/barking-machine) | Signed formats of a hosted machine's reports (no network) |
+| [`barking-agent`](crates/barking-agent) | The agent of a hosted machine: signed reports every minute, obeys nothing |
 | [`barking-ffi`](crates/barking-ffi) | UniFFI bindings of the core for the mobile apps |
 | [`apple/`](apple) | iOS app and its notification extension (XcodeGen project) |
 

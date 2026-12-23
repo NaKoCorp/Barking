@@ -1,0 +1,6 @@
+{
+  "api_url": "https://api.example.org",
+  "watcher_url": "https://watcher.example.org",
+  "token": "one-use-token",
+  "barking": "0.18.0"
+}

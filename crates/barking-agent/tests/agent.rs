@@ -1,0 +1,1194 @@
+//! The agent against fake machines (copies of `tests/root/`), fake command
+//! outputs and real local HTTP servers.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use barking_agent::measure::{self, Previous, Updates};
+use barking_agent::{Host, Periods, checks};
+use barking_machine::{
+    Check, Checks, Enrolment, Inventory, Kind, MACHINE_HEADER, Package, Report, SIGNATURE_HEADER,
+    Service, Services, System, verify,
+};
+use ed25519_dalek::VerifyingKey;
+
+/// Day 20833 since the Unix epoch.
+const NOW: i64 = 1_800_000_000;
+const CONFIG: &str = "/etc/barking/agent.json";
+/// Longer than anything here should take, and less than the 10 s after which a
+/// request that nobody answers ends.
+const WAIT: Duration = Duration::from_secs(8);
+
+const PACKAGES: &str = "\
+installed|libssl3t64|3.5.1-1|openssl|3.5.1-1
+config-files|old|1.0|old|1.0
+installed|bash|5.2.37-2+b10|bash|5.2.37-2
+";
+const UPGRADES: &str = "\
+Reading package lists...
+Inst bash [5.2.37-2] (5.2.37-3 Debian:13.7/stable [amd64])
+Inst libssl3t64 [3.5.1-1] (3.5.1-2 Debian-Security:13/stable-security [amd64])
+Inst openssl [3.5.1-1] (3.5.1-2 Debian:13.7/stable, Debian-Security:13/stable-security [amd64])
+Conf libssl3t64 (3.5.1-2 Debian-Security:13/stable-security [amd64])
+";
+const ADDRESSES: &str = r#"[{},
+ {"ifname":"ens4","addr_info":[
+  {"family":"inet","local":"10.0.0.5","scope":"global"},
+  {"family":"inet6","local":"fd00::5","scope":"global"}]},
+ {"ifname":"ens3","addr_info":[
+  {"family":"inet","local":"192.0.2.10","scope":"global","dynamic":true},
+  {"family":"inet","local":"192.0.2.11","scope":"global"},
+  {"family":"inet6","local":"2001:db8::bad","scope":"global","temporary":true},
+  {"family":"inet6","local":"2001:db8::10","scope":"global"}]}]"#;
+
+// ---- A fake machine ----
+
+/// What the commands of a fake machine answer, and which ones ran.
+struct Commands {
+    ran: Vec<String>,
+    node_restarts: u32,
+    upgrades: Option<&'static str>,
+    /// How long `apt-get` takes.
+    apt_takes: Duration,
+    packages: String,
+    addresses: &'static str,
+}
+
+struct Machine {
+    dir: tempfile::TempDir,
+    commands: Arc<Mutex<Commands>>,
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+impl Machine {
+    fn new() -> Machine {
+        let machine = Machine {
+            dir: tempfile::tempdir().unwrap(),
+            commands: Arc::new(Mutex::new(Commands {
+                ran: vec![],
+                node_restarts: 0,
+                upgrades: Some(UPGRADES),
+                apt_takes: Duration::ZERO,
+                packages: PACKAGES.into(),
+                addresses: ADDRESSES,
+            })),
+        };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/root");
+        copy_tree(&fixture, machine.dir.path());
+        // The gate's names (`barking_gate::seeds`): an older seed, the one in
+        // use for 30 days, a coming one, a temporary file. Made here because
+        // the repository ignores `*.key`.
+        for name in ["20700.key", "20803.key", "20848.key", "20810.key.12.tmp"] {
+            machine.write(&format!("/var/lib/barking-gate/seeds/{name}"), "unread");
+        }
+        machine
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path.trim_start_matches('/'))
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path(path)).unwrap()
+    }
+
+    fn append(&self, path: &str, line: &str) {
+        self.write(path, &format!("{}{line}\n", self.read(path)));
+    }
+
+    /// Removes the lines of `path` that contain `what`; there must be one.
+    fn remove_line(&self, path: &str, what: &str) {
+        let old = self.read(path);
+        let kept: Vec<&str> = old.lines().filter(|l| !l.contains(what)).collect();
+        assert!(kept.len() < old.lines().count(), "no {what} in {path}");
+        self.write(path, &format!("{}\n", kept.join("\n")));
+    }
+
+    fn set(&self, change: impl FnOnce(&mut Commands)) {
+        change(&mut self.commands.lock().unwrap());
+    }
+
+    fn host(&self) -> Host {
+        let commands = self.commands.clone();
+        Host {
+            root: self.dir.path().to_owned(),
+            run: Box::new(move |args| {
+                let mut c = commands.lock().unwrap();
+                c.ran.push(args.join(" "));
+                match args[0] {
+                    "systemctl" => {
+                        let restarts = match args[2] {
+                            "barking-node" => c.node_restarts,
+                            "barking-gate" => 2,
+                            other => panic!("unknown unit {other}"),
+                        };
+                        Ok(format!("NRestarts={restarts}\nActiveState=active\n"))
+                    }
+                    "apt-get" => {
+                        let (answer, takes) = (c.upgrades, c.apt_takes);
+                        drop(c);
+                        thread::sleep(takes);
+                        answer
+                            .map(String::from)
+                            .ok_or_else(|| io::Error::other("exit status 100"))
+                    }
+                    "dpkg-query" => Ok(c.packages.clone()),
+                    "ip" => Ok(c.addresses.into()),
+                    other => panic!("unknown command {other}"),
+                }
+            }),
+        }
+    }
+
+    fn checks(&self) -> Checks {
+        checks::checks(&self.host(), NOW)
+    }
+
+    /// Every file under the root with its content.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(self.dir.path(), &mut out);
+        out
+    }
+
+    fn configure(&self, api: &str, watcher: &str) {
+        self.write(
+            CONFIG,
+            &format!(
+                r#"{{"api_url":"{api}","watcher_url":"{watcher}","token":"one-use-token","barking":"0.18.0"}}"#
+            ),
+        );
+    }
+}
+
+const ALL_OK: Checks = Checks {
+    no_ssh_server: Check::Ok,
+    no_open_account: Check::Ok,
+    ports_as_expected: Check::Ok,
+    files_unchanged: Check::Ok,
+    gate_seed_days: Some(30),
+};
+
+/// What a first report leaves, with the updates read at `NOW`.
+fn previous(host: &Host) -> Previous {
+    let mut previous = Previous::new("0.18.0".into());
+    previous.updates = Some(Updates::read(host, None, NOW).unwrap());
+    let (report, previous) = measure::report(host, &previous, NOW);
+    report.unwrap();
+    previous
+}
+
+// ---- Measures ----
+
+#[test]
+fn measures_a_known_machine() {
+    let m = Machine::new();
+    let host = m.host();
+    let previous = previous(&host);
+    // A minute later: 40 busy ticks out of 200, and some traffic.
+    m.write("/proc/stat", "cpu  1020 0 510 8150 110 0 55 5 0 0\n");
+    m.write("/proc/uptime", "86460.99 170100.00\n");
+    let dev = m.read("/proc/net/dev");
+    m.write(
+        "/proc/net/dev",
+        &dev.replace(" 10000 ", " 15000 ")
+            .replace(" 20000 ", " 20700 ")
+            .replace("777777", "999999"),
+    );
+    m.write("/run/reboot-required", "");
+    let (report, _) = measure::report(&host, &previous, NOW + 60);
+    let report = report.unwrap();
+    // The disk is the one the test runs on.
+    let disk = report.disk_percent;
+    assert!((1..=100).contains(&disk), "{disk}");
+    assert_eq!(
+        report,
+        Report {
+            version: 1,
+            sent_at: NOW + 60,
+            cpu_percent: 20,
+            memory_percent: 40,
+            disk_percent: disk,
+            received_bytes: 5000,
+            sent_bytes: 700,
+            uptime_secs: 86_460,
+            system: System {
+                debian: "13.6".into(),
+                security_updates: 2,
+                security_updates_since: Some(NOW),
+                restart_needed: true,
+            },
+            services: Services {
+                barking: "0.18.0".into(),
+                agent: env!("CARGO_PKG_VERSION").into(),
+                node: Service {
+                    running: true,
+                    restarts: 0,
+                    recent_restarts: 0,
+                },
+                gate: Service {
+                    running: true,
+                    restarts: 2,
+                    recent_restarts: 0,
+                },
+            },
+            checks: ALL_OK,
+        }
+    );
+}
+
+#[test]
+fn counters_that_go_backwards_are_a_new_baseline() {
+    let m = Machine::new();
+    let host = m.host();
+    m.set(|c| c.node_restarts = 5);
+    let previous = previous(&host);
+    m.set(|c| c.node_restarts = 1);
+    m.write("/proc/stat", "cpu  10 0 10 80 0 0 0 0 0 0\n");
+    let dev = m.read("/proc/net/dev");
+    m.write(
+        "/proc/net/dev",
+        &dev.replace(" 10000 ", " 7 ").replace(" 20000 ", " 7 "),
+    );
+    let (report, previous) = measure::report(&host, &previous, NOW + 60);
+    let report = report.unwrap();
+    assert_eq!((report.received_bytes, report.sent_bytes), (0, 0));
+    assert_eq!(report.cpu_percent, 0);
+    assert_eq!(report.services.node.restarts, 1);
+    assert_eq!(report.services.node.recent_restarts, 0);
+    m.set(|c| c.node_restarts = 2);
+    let (report, _) = measure::report(&host, &previous, NOW + 120);
+    assert_eq!(report.unwrap().services.node.recent_restarts, 1);
+}
+
+#[test]
+fn a_load_without_a_baseline_is_measured_over_a_short_moment() {
+    let m = Machine::new();
+    let host = m.host();
+    let high = previous(&host);
+    let mut none = Previous::new("0.18.0".into());
+    none.updates = high.updates;
+    // Counters that move, half busy, below those of `high`.
+    let (stat, tmp) = (m.path("/proc/stat"), m.path("/proc/stat.tmp"));
+    let (stop, stopped) = mpsc::channel::<()>();
+    let write = move |tick: u32| {
+        fs::write(&tmp, format!("cpu  {tick} 0 0 {tick} 0 0 0 0 0 0\n")).unwrap();
+        fs::rename(&tmp, &stat).unwrap();
+    };
+    write(1);
+    let clock = thread::spawn(move || {
+        for tick in 2.. {
+            if stopped.recv_timeout(Duration::from_millis(5)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
+            write(tick);
+        }
+    });
+    for previous in [none, high] {
+        let (report, _) = measure::report(&host, &previous, NOW + 60);
+        assert_eq!(report.unwrap().cpu_percent, 50);
+    }
+    drop(stop);
+    clock.join().unwrap();
+}
+
+#[test]
+fn three_restarts_in_ten_minutes_are_recent() {
+    let m = Machine::new();
+    let host = m.host();
+    m.set(|c| c.node_restarts = 4);
+    // Restarts from before the agent's start have no date: not recent.
+    let mut previous = previous(&host);
+    let mut recent = |restarts: u32, minute: i64| {
+        m.set(|c| c.node_restarts = restarts);
+        let (report, next) = measure::report(&host, &previous, NOW + minute * 60);
+        previous = next;
+        report.unwrap().services.node.recent_restarts
+    };
+    assert_eq!(recent(5, 1), 1);
+    assert_eq!(recent(7, 5), 3);
+    assert_eq!(recent(7, 10), 3);
+    assert_eq!(recent(7, 11), 2);
+    assert_eq!(recent(7, 15), 0);
+}
+
+#[test]
+fn a_figure_that_cannot_be_read_stops_the_report_and_is_named() {
+    for (path, broken) in [
+        ("/proc/stat", "cpu 1 2\n"),
+        ("/proc/meminfo", "MemTotal: 0 kB\nMemAvailable: 0 kB\n"),
+        ("/proc/net/dev", "Inter-| Receive\n face |bytes\n ens3: x\n"),
+        ("/proc/uptime", "\n"),
+        ("/etc/debian_version", "\n"),
+    ] {
+        let m = Machine::new();
+        let host = m.host();
+        let previous = previous(&host);
+        m.write(path, broken);
+        let error = measure::report(&host, &previous, NOW + 60).0.unwrap_err();
+        assert!(error.to_string().contains(path), "{error}");
+        fs::remove_file(m.path(path)).unwrap();
+        let error = measure::report(&host, &previous, NOW + 60).0.unwrap_err();
+        assert!(error.to_string().contains(path), "{error}");
+    }
+}
+
+#[test]
+fn traffic_during_a_failed_report_is_in_the_next_one() {
+    let m = Machine::new();
+    let host = m.host();
+    let before = previous(&host);
+    let dev = m.read("/proc/net/dev");
+    m.write("/proc/net/dev", &dev.replace(" 10000 ", " 15000 "));
+    m.write("/etc/debian_version", "");
+    let (report, before) = measure::report(&host, &before, NOW + 60);
+    report.unwrap_err();
+    m.write("/etc/debian_version", "13.6\n");
+    let (report, _) = measure::report(&host, &before, NOW + 120);
+    assert_eq!(report.unwrap().received_bytes, 5000);
+}
+
+#[test]
+fn waiting_updates_are_dated_and_an_old_count_is_not_reported() {
+    let m = Machine::new();
+    let host = m.host();
+    m.set(|c| c.upgrades = Some("Reading package lists...\n"));
+    let none = Updates::read(&host, None, NOW).unwrap();
+    assert_eq!((none.count, none.since), (0, None));
+    m.set(|c| c.upgrades = Some(UPGRADES));
+    let two = Updates::read(&host, Some(none), NOW + 3600).unwrap();
+    assert_eq!((two.count, two.since), (2, Some(NOW + 3600)));
+    let still = Updates::read(&host, Some(two), NOW + 7200).unwrap();
+    assert_eq!((still.count, still.since), (2, Some(NOW + 3600)));
+
+    let mut previous = previous(&host);
+    previous.updates = Some(still);
+    let day = 24 * 3600;
+    let (report, _) = measure::report(&host, &previous, NOW + 7200 + day);
+    assert_eq!(report.unwrap().system.security_updates, 2);
+    let (report, _) = measure::report(&host, &previous, NOW + 7201 + day);
+    let error = report.unwrap_err().to_string();
+    assert!(error.contains("apt-get"), "{error}");
+    previous.updates = None;
+    let (report, _) = measure::report(&host, &previous, NOW);
+    assert!(report.unwrap_err().to_string().contains("apt-get"));
+}
+
+// ---- Checks ----
+
+#[test]
+fn a_locked_machine_has_no_alert() {
+    assert_eq!(Machine::new().checks(), ALL_OK);
+}
+
+#[test]
+fn an_ssh_server_is_an_alert() {
+    for path in ["/usr/sbin/sshd", "/usr/sbin/dropbear"] {
+        let m = Machine::new();
+        assert_eq!(m.checks().no_ssh_server, Check::Ok);
+        m.write(path, "");
+        assert_eq!(m.checks().no_ssh_server, Check::Alert, "{path}");
+    }
+}
+
+#[test]
+fn a_tcp_listener_is_an_alert() {
+    let tail = "00000000:00000000 00:00000000 00000000 0 0 1 1 0 100 0 0 10 0";
+    let zero = "0".repeat(32);
+    for (file, line) in [
+        ("tcp", format!("2: 00000000:0016 00000000:0000 0A {tail}")),
+        ("tcp", format!("2: 0A0200C0:9C41 00000000:0000 0A {tail}")),
+        ("tcp6", format!("2: {zero}:0016 {zero}:0000 0A {tail}")),
+        ("tcp6", "a line of another format".into()),
+    ] {
+        let m = Machine::new();
+        assert_eq!(m.checks().no_ssh_server, Check::Ok);
+        m.append(&format!("/proc/net/{file}"), &line);
+        assert_eq!(m.checks().no_ssh_server, Check::Alert, "{line}");
+    }
+    let m = Machine::new();
+    fs::remove_file(m.path("/proc/net/tcp")).unwrap();
+    assert_eq!(m.checks().no_ssh_server, Check::Alert);
+}
+
+#[test]
+fn an_account_with_a_password_is_an_alert() {
+    for line in [
+        "admin:$y$j9T$abc$def:20800:0:99999:7:::",
+        // No password at all: anyone enters.
+        "admin::20800:0:99999:7:::",
+        "a line of another format",
+    ] {
+        let m = Machine::new();
+        assert_eq!(m.checks().no_open_account, Check::Ok);
+        m.append("/etc/shadow", line);
+        assert_eq!(m.checks().no_open_account, Check::Alert, "{line}");
+    }
+    let m = Machine::new();
+    fs::remove_file(m.path("/etc/shadow")).unwrap();
+    assert_eq!(m.checks().no_open_account, Check::Alert);
+}
+
+#[test]
+fn an_authorized_key_is_an_alert() {
+    for path in [
+        "/root/.ssh/authorized_keys",
+        "/home/debian/.ssh/authorized_keys",
+    ] {
+        let m = Machine::new();
+        m.write("/root/.bashrc", "");
+        m.write("/home/debian/.ssh/known_hosts", "");
+        assert_eq!(m.checks().no_open_account, Check::Ok);
+        m.write(path, "");
+        assert_eq!(m.checks().no_open_account, Check::Alert, "{path}");
+    }
+}
+
+#[test]
+fn a_missing_gate_port_is_an_alert() {
+    for port in [":1151", ":1153"] {
+        let m = Machine::new();
+        assert_eq!(m.checks().ports_as_expected, Check::Ok);
+        m.remove_line("/proc/net/udp6", port);
+        assert_eq!(m.checks().ports_as_expected, Check::Alert, "{port}");
+        // On loopback only, nobody reaches it.
+        let hex = port.trim_start_matches(':');
+        m.append(
+            "/proc/net/udp",
+            &format!("9: 0100007F:{hex} 00000000:0000 07 0:0 0:0 0 0 0 1 2 0 0"),
+        );
+        assert_eq!(m.checks().ports_as_expected, Check::Alert, "{port}");
+    }
+}
+
+#[test]
+fn another_udp_port_is_an_alert() {
+    let m = Machine::new();
+    // 53 on every address.
+    m.append(
+        "/proc/net/udp",
+        "9: 00000000:0035 00000000:0000 07 0:0 0:0 0 0 0 1 2 0 0",
+    );
+    assert_eq!(m.checks().ports_as_expected, Check::Alert);
+}
+
+#[test]
+fn a_changed_file_is_an_alert() {
+    let m = Machine::new();
+    assert_eq!(m.checks().files_unchanged, Check::Ok);
+    m.append("/usr/local/bin/barking-gate", "and more");
+    assert_eq!(m.checks().files_unchanged, Check::Alert);
+
+    let m = Machine::new();
+    fs::remove_file(m.path("/usr/local/bin/barking-gate")).unwrap();
+    assert_eq!(m.checks().files_unchanged, Check::Alert);
+
+    // A list that is empty or cut short proves nothing.
+    for list in ["", "9e2edfaa  /usr/local/bin/barking-gate\n"] {
+        let m = Machine::new();
+        m.write("/etc/barking/files.sha256", list);
+        assert_eq!(m.checks().files_unchanged, Check::Alert, "{list:?}");
+    }
+}
+
+#[test]
+fn the_seed_in_use_gives_its_age() {
+    let m = Machine::new();
+    m.write("/var/lib/barking-gate/seeds/20833.key", "unread");
+    assert_eq!(m.checks().gate_seed_days, Some(0));
+    for name in ["20833.key", "20803.key", "20700.key"] {
+        fs::remove_file(m.path(&format!("/var/lib/barking-gate/seeds/{name}"))).unwrap();
+    }
+    assert_eq!(m.checks().gate_seed_days, None);
+    fs::remove_dir_all(m.path("/var/lib/barking-gate")).unwrap();
+    assert_eq!(m.checks().gate_seed_days, None);
+}
+
+// ---- A real HTTP server ----
+
+#[derive(Clone, Debug)]
+struct Request {
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn enrolment(&self) -> Enrolment {
+        assert_eq!(self.path, "/machines/v1/enrol");
+        let e: Enrolment = serde_json::from_slice(&self.body).unwrap();
+        self.verify(Kind::Enrolment, "", &e.public_key);
+        assert_eq!(self.headers.get(MACHINE_HEADER), None);
+        e
+    }
+
+    fn report(&self, public_key: &str) -> Report {
+        assert_eq!(self.path, "/machines/v1/report");
+        self.verify(Kind::Report, "machine-1", public_key);
+        assert_eq!(self.headers[MACHINE_HEADER], "machine-1");
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn inventory(&self, public_key: &str) -> Inventory {
+        assert_eq!(self.path, "/machines/v1/inventory");
+        self.verify(Kind::Inventory, "machine-1", public_key);
+        assert_eq!(self.headers[MACHINE_HEADER], "machine-1");
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    fn verify(&self, kind: Kind, machine: &str, public_key: &str) {
+        let raw = data_encoding::BASE64URL_NOPAD
+            .decode(public_key.as_bytes())
+            .unwrap();
+        let key = VerifyingKey::from_bytes(&raw.try_into().unwrap()).unwrap();
+        let signature = &self.headers[SIGNATURE_HEADER];
+        verify(kind, machine, &self.body, signature, &key).unwrap();
+    }
+}
+
+enum Answer {
+    /// Status, extra header lines, body.
+    Http(u16, String, Vec<u8>),
+    /// The connection closes without an answer.
+    Dropped,
+}
+
+fn empty(status: u16) -> Answer {
+    Answer::Http(status, String::new(), vec![])
+}
+
+fn enrolled() -> Answer {
+    Answer::Http(200, String::new(), br#"{"machine":"machine-1"}"#.to_vec())
+}
+
+struct Server {
+    url: String,
+    requests: mpsc::Receiver<Request>,
+}
+
+fn read_request(stream: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let path = line.split(' ').nth(1)?.to_string();
+    let mut headers = BTreeMap::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let Some((name, value)) = line.trim_end().split_once(": ") else {
+            break;
+        };
+        headers.insert(name.to_ascii_lowercase(), value.to_string());
+    }
+    let len = headers.get("content-length")?.parse().ok()?;
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).ok()?;
+    Some(Request {
+        path,
+        headers,
+        body,
+    })
+}
+
+impl Server {
+    /// `answer` gets each request and its number on its path, from 0.
+    fn start(answer: impl Fn(&Request, usize) -> Answer + Send + 'static) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, requests) = mpsc::channel();
+        thread::spawn(move || {
+            let mut seen = BTreeMap::<String, usize>::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let Some(request) = read_request(&stream) else {
+                    continue;
+                };
+                let n = seen.entry(request.path.clone()).or_default();
+                let answer = answer(&request, *n);
+                *n += 1;
+                if tx.send(request).is_err() {
+                    return;
+                }
+                if let Answer::Http(status, headers, body) = answer {
+                    // The agent may hang up before the end of a long body.
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\n{headers}\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+        Server { url, requests }
+    }
+
+    fn next(&self) -> Request {
+        self.requests.recv_timeout(WAIT).expect("a request")
+    }
+
+    /// The next request on `path`, skipping the others.
+    fn next_on(&self, path: &str) -> Request {
+        let start = Instant::now();
+        while start.elapsed() < WAIT {
+            let request = self.next();
+            if request.path == path {
+                return request;
+            }
+        }
+        panic!("no request on {path}");
+    }
+
+    fn next_report(&self) -> Request {
+        self.next_on("/machines/v1/report")
+    }
+
+    /// Requests that arrived and were not read yet.
+    fn waiting(&self) -> Vec<Request> {
+        self.requests.try_iter().collect()
+    }
+}
+
+/// Enrols, then accepts everything.
+fn accept_all() -> Server {
+    Server::start(|r, _| match r.path.as_str() {
+        "/machines/v1/enrol" => enrolled(),
+        _ => empty(204),
+    })
+}
+
+// ---- A running agent ----
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Agent {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<JoinHandle<Option<io::Error>>>,
+    logs: Logs,
+}
+
+const MINUTE: Duration = Duration::from_millis(50);
+
+impl Agent {
+    /// A minute lasts 50 ms and an hour 100 ms; the day never ends.
+    fn start(machine: &Machine) -> Agent {
+        Agent::start_with_day(machine, Duration::from_secs(3600))
+    }
+
+    fn start_with_day(machine: &Machine, day: Duration) -> Agent {
+        let host = machine.host();
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let thread = thread::spawn(move || {
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let periods = Periods {
+                report: MINUTE,
+                hourly: 2 * MINUTE,
+                inventory: day,
+            };
+            let error = runtime.block_on(async {
+                tokio::select! {
+                    end = barking_agent::run(host, CONFIG, periods) => match end {
+                        Err(e) => Some(e),
+                        Ok(never) => match never {},
+                    },
+                    _ = stopped => None,
+                }
+            });
+            // A fake command may still be running.
+            runtime.shutdown_background();
+            error
+        });
+        Agent {
+            stop: Some(stop),
+            thread: Some(thread),
+            logs,
+        }
+    }
+
+    fn logs(&self) -> String {
+        String::from_utf8(self.logs.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The error of an agent that ends by itself.
+    fn error(mut self) -> String {
+        let end = self.thread.take().unwrap().join().unwrap();
+        end.expect("an error").to_string()
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.stop.take().unwrap().send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < WAIT, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn has_token(m: &Machine) -> bool {
+    let config: serde_json::Value = serde_json::from_str(&m.read(CONFIG)).unwrap();
+    assert_eq!(config["barking"], "0.18.0");
+    config.get("token").is_some()
+}
+
+#[test]
+fn enrols_once_then_forgets_the_token() {
+    let m = Machine::new();
+    let api = Server::start(|r, n| match (r.path.as_str(), n) {
+        ("/machines/v1/enrol", 0) => Answer::Dropped,
+        ("/machines/v1/enrol", 1) => empty(503),
+        ("/machines/v1/enrol", _) => enrolled(),
+        _ => empty(204),
+    });
+    let watcher = accept_all();
+    m.configure(&api.url, &watcher.url);
+    let agent = Agent::start(&m);
+    let first = api.next().enrolment();
+    assert_eq!(api.next().enrolment(), first);
+    assert_eq!(api.next().enrolment(), first);
+    assert_eq!(first.token, "one-use-token");
+    assert_eq!((&*first.node_id, &*first.gate_id), ("node-id", "gate-id"));
+    let expected: Vec<std::net::IpAddr> = vec![
+        "192.0.2.10".parse().unwrap(),
+        "2001:db8::10".parse().unwrap(),
+    ];
+    assert_eq!(first.addresses, expected);
+    assert_eq!(first.barking, "0.18.0");
+    assert_eq!(first.agent, env!("CARGO_PKG_VERSION"));
+
+    let report = api.next_report().report(&first.public_key);
+    assert_eq!(report.checks.no_ssh_server, Check::Ok);
+    assert!(!has_token(&m));
+    let key_file = m.path("/var/lib/barking-agent/key");
+    let mode = fs::metadata(&key_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let mode = fs::metadata(m.path(CONFIG)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let logs = agent.logs();
+    assert!(logs.contains("enrol"), "{logs}");
+    assert!(!logs.contains("one-use-token"), "{logs}");
+    assert!(!logs.contains(m.read("/var/lib/barking-agent/key").trim()));
+    drop(agent);
+
+    // The next start keeps the key and the identifier.
+    let _ = api.waiting();
+    let _agent = Agent::start(&m);
+    for _ in 0..3 {
+        let request = api.next();
+        assert_ne!(request.path, "/machines/v1/enrol");
+    }
+    api.next_report().report(&first.public_key);
+}
+
+#[test]
+fn a_bad_answer_to_an_enrolment_is_not_an_identifier() {
+    let m = Machine::new();
+    let api = Server::start(|r, n| match (r.path.as_str(), n) {
+        ("/machines/v1/enrol", 0) => {
+            let long = format!(r#"{{"machine":"machine-1"{}}}"#, " ".repeat(5000));
+            Answer::Http(200, String::new(), long.into())
+        }
+        ("/machines/v1/enrol", 1) => {
+            Answer::Http(200, String::new(), br#"{"machine":"a\u0000b"}"#.to_vec())
+        }
+        ("/machines/v1/enrol", 2) => {
+            Answer::Http(200, String::new(), br#"{"secret-answer":1}"#.to_vec())
+        }
+        ("/machines/v1/enrol", 3) => Answer::Http(307, "location: /other\r\n".into(), vec![]),
+        ("/machines/v1/enrol", _) => enrolled(),
+        _ => empty(204),
+    });
+    m.configure(&api.url, &api.url);
+    let agent = Agent::start(&m);
+    for _ in 0..5 {
+        api.next().enrolment();
+    }
+    api.next_report();
+    assert!(!agent.logs().contains("secret-answer"));
+}
+
+#[test]
+fn no_public_address_no_enrolment() {
+    let m = Machine::new();
+    m.set(|c| {
+        c.addresses = r#"[{"addr_info":[
+            {"family":"inet","local":"10.0.0.5","scope":"global"},
+            {"family":"inet6","local":"fe80::1","scope":"link"}]}]"#;
+    });
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let agent = Agent::start(&m);
+    until("the log says why", || agent.logs().contains("address"));
+    assert!(api.waiting().is_empty());
+    m.set(|c| c.addresses = ADDRESSES);
+    api.next().enrolment();
+}
+
+#[test]
+fn a_malformed_key_is_never_replaced() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    m.write("/var/lib/barking-agent/key", "half a k");
+    let error = Agent::start(&m).error();
+    assert!(error.contains("/var/lib/barking-agent/key"), "{error}");
+    assert!(!error.contains("half a k"), "{error}");
+    assert_eq!(m.read("/var/lib/barking-agent/key"), "half a k");
+    assert!(api.waiting().is_empty());
+}
+
+#[test]
+fn only_https_or_loopback() {
+    for (url, accepted) in [
+        ("http://192.0.2.1", false),
+        ("http://api.example.org", false),
+        ("http://127.0.0.1.example.org", false),
+        ("ftp://127.0.0.1", false),
+        ("not a url", false),
+        ("https://api.example.org", true),
+        ("https://api.example.org/base/", true),
+        ("http://127.0.0.1:8080", true),
+        ("http://[::1]:8080", true),
+        ("http://localhost:8080", true),
+    ] {
+        let got = barking_agent::send::endpoint(url, "report");
+        assert_eq!(got.is_ok(), accepted, "{url}");
+    }
+    let url = barking_agent::send::endpoint("https://api.example.org/base/", "report").unwrap();
+    assert_eq!(
+        url.as_str(),
+        "https://api.example.org/base/machines/v1/report"
+    );
+}
+
+#[test]
+fn the_inventory_is_sent_once_until_it_changes() {
+    let m = Machine::new();
+    let api = Server::start(|r, n| match (r.path.as_str(), n) {
+        ("/machines/v1/enrol", _) => enrolled(),
+        ("/machines/v1/inventory", 0) => empty(500),
+        _ => empty(204),
+    });
+    let watcher = accept_all();
+    m.configure(&api.url, &watcher.url);
+    let _agent = Agent::start(&m);
+    let key = api.next().enrolment().public_key;
+    let package = |name: &str, version: &str, source: &str, source_version: &str| Package {
+        name: name.into(),
+        version: version.into(),
+        source: source.into(),
+        source_version: source_version.into(),
+    };
+    let refused = api.next_on("/machines/v1/inventory").inventory(&key);
+    assert_eq!(refused.version, 1);
+    assert_eq!(refused.running_kernel, "6.12.57+deb13-amd64");
+    assert_eq!(
+        refused.packages,
+        [
+            package("libssl3t64", "3.5.1-1", "openssl", "3.5.1-1"),
+            package("bash", "5.2.37-2+b10", "bash", "5.2.37-2"),
+        ]
+    );
+    // Refused: sent again. Accepted: not again, over several "hours".
+    let accepted = api.next_on("/machines/v1/inventory").inventory(&key);
+    assert_eq!(accepted.packages, refused.packages);
+    for _ in 0..8 {
+        assert_eq!(api.next().path, "/machines/v1/report");
+    }
+    m.set(|c| c.packages = PACKAGES.replace("3.5.1-1", "3.5.1-2"));
+    let changed = api.next_on("/machines/v1/inventory").inventory(&key);
+    assert_eq!(changed.packages[0].version, "3.5.1-2");
+    m.write("/proc/sys/kernel/osrelease", "6.12.60+deb13-amd64\n");
+    let changed = api.next_on("/machines/v1/inventory").inventory(&key);
+    assert_eq!(changed.running_kernel, "6.12.60+deb13-amd64");
+    let seen = watcher.waiting();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|r| r.path == "/machines/v1/report"));
+}
+
+#[test]
+fn the_inventory_is_sent_again_every_day() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let _agent = Agent::start_with_day(&m, 10 * MINUTE);
+    let first = api.next_on("/machines/v1/inventory");
+    let at = Instant::now();
+    let second = api.next_on("/machines/v1/inventory");
+    assert!(at.elapsed() > 4 * MINUTE, "{:?}", at.elapsed());
+    let packages = |r: Request| {
+        serde_json::from_slice::<Inventory>(&r.body)
+            .unwrap()
+            .packages
+    };
+    assert_eq!(packages(first), packages(second));
+}
+
+#[test]
+fn reports_go_to_both_even_if_one_is_down() {
+    // A port nobody listens on.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let down = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &down);
+    let agent = Agent::start(&m);
+    let key = api.next().enrolment().public_key;
+    for _ in 0..3 {
+        api.next_report().report(&key);
+    }
+    drop(agent);
+
+    let watcher = accept_all();
+    m.configure(&down, &watcher.url);
+    let _agent = Agent::start(&m);
+    for _ in 0..3 {
+        watcher.next_report().report(&key);
+    }
+}
+
+#[test]
+fn the_same_report_goes_to_both() {
+    let m = Machine::new();
+    let api = accept_all();
+    let watcher = accept_all();
+    m.configure(&api.url, &watcher.url);
+    let _agent = Agent::start(&m);
+    assert_eq!(api.next_report().body, watcher.next_report().body);
+}
+
+#[test]
+fn a_long_answer_does_not_hold_the_other_report() {
+    let m = Machine::new();
+    // One server for both, one request at a time: it answers the second only
+    // when the agent has let go of the first.
+    let api = Server::start(|r, _| match r.path.as_str() {
+        "/machines/v1/report" => Answer::Http(200, String::new(), vec![0; 64 << 20]),
+        "/machines/v1/enrol" => enrolled(),
+        _ => empty(204),
+    });
+    m.configure(&api.url, &api.url);
+    let _agent = Agent::start(&m);
+    assert_eq!(api.next_report().body, api.next_report().body);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn reports_when_nothing_can_be_written() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let state = m.path("/var/lib/barking-agent");
+    let etc = m.path("/etc/barking");
+    // Only the key could be written before the disk was full. Root writes in
+    // a read-only directory all the same: there, only the reports are checked.
+    let agent = Agent::start(&m);
+    api.next_report();
+    drop(agent);
+    m.configure(&api.url, &api.url);
+    fs::remove_file(state.join("machine")).unwrap();
+    set_mode(&state, 0o500);
+    set_mode(&etc, 0o500);
+    let _ = api.waiting();
+
+    let agent = Agent::start(&m);
+    let key = api.next().enrolment().public_key;
+    for _ in 0..3 {
+        api.next_report().report(&key);
+    }
+    if !state.join("machine").exists() {
+        // Without an identifier on disk, the token is still needed.
+        assert!(has_token(&m));
+        assert!(agent.logs().contains("/var/lib/barking-agent/machine"));
+    }
+    // Written as soon as the disk allows it.
+    set_mode(&state, 0o700);
+    until("the identifier is stored", || {
+        state.join("machine").exists()
+    });
+    api.next_report().report(&key);
+    set_mode(&etc, 0o700);
+    until("the token is removed", || !has_token(&m));
+
+    // Read-only after the enrolment.
+    set_mode(&state, 0o500);
+    set_mode(&etc, 0o500);
+    let _ = api.waiting();
+    for _ in 0..3 {
+        api.next_report().report(&key);
+    }
+    set_mode(&state, 0o700);
+    set_mode(&etc, 0o700);
+}
+
+#[test]
+fn an_answer_changes_nothing() {
+    let m = Machine::new();
+    let body = format!(
+        r#"{{"version":"9.9.9","command":"reboot","padding":"{}"}}"#,
+        "x".repeat(1 << 20)
+    );
+    let api = Server::start(move |r, _| match r.path.as_str() {
+        "/machines/v1/enrol" => enrolled(),
+        _ => Answer::Http(200, String::new(), body.clone().into()),
+    });
+    m.configure(&api.url, &api.url);
+    let _agent = Agent::start(&m);
+    let key = api.next().enrolment().public_key;
+    let before = api.next_report().report(&key);
+    let files = m.files();
+    for _ in 0..4 {
+        let after = api.next_report().report(&key);
+        assert_eq!(after.services, before.services);
+        assert_eq!(after.checks, before.checks);
+    }
+    assert_eq!(m.files(), files);
+    let known = ["systemctl show ", "apt-get -s ", "dpkg-query -W ", "ip -j "];
+    for command in &m.commands.lock().unwrap().ran {
+        assert!(known.iter().any(|k| command.starts_with(k)), "{command}");
+    }
+}
+
+#[test]
+fn a_stuck_apt_does_not_delay_the_reports() {
+    let m = Machine::new();
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let agent = Agent::start(&m);
+    api.next_report();
+    m.set(|c| {
+        c.apt_takes = Duration::from_secs(3);
+        c.ran.clear();
+    });
+    let apt_runs = || {
+        let c = m.commands.lock().unwrap();
+        c.ran.iter().filter(|r| r.starts_with("apt-get")).count()
+    };
+    until("apt-get runs", || apt_runs() == 1);
+    let _ = api.waiting();
+    for _ in 0..5 {
+        api.next_report();
+    }
+    assert_eq!(apt_runs(), 1, "the reports waited for apt-get");
+    drop(agent);
+}
+
+#[test]
+fn a_failed_apt_is_tried_again_and_no_figure_is_made_up() {
+    let m = Machine::new();
+    m.set(|c| c.upgrades = None);
+    let api = accept_all();
+    m.configure(&api.url, &api.url);
+    let agent = Agent::start(&m);
+    until("the log names the source", || {
+        agent.logs().matches("apt-get").count() >= 3
+    });
+    assert!(
+        api.waiting()
+            .iter()
+            .all(|r| r.path != "/machines/v1/report")
+    );
+    m.set(|c| c.upgrades = Some(UPGRADES));
+    let report: Report = serde_json::from_slice(&api.next_report().body).unwrap();
+    assert_eq!(report.system.security_updates, 2);
+}
+
+// ---- The program ----
+
+#[test]
+fn check_prints_the_checks_and_exits_1_on_an_alert() {
+    // The machine that runs the tests is no hosted machine. No such file:
+    // `check` needs neither key, token nor network.
+    let out = Command::new(env!("CARGO_BIN_EXE_barking-agent"))
+        .args(["check", "--config", "/nonexistent/agent.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let checks: Checks = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(checks.files_unchanged, Check::Alert);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn run_is_for_linux_only() {
+    let out = Command::new(env!("CARGO_BIN_EXE_barking-agent"))
+        .args(["run", "--config", CONFIG])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: Linux only\n"
+    );
+}

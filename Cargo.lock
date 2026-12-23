@@ -250,6 +250,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "barking-agent"
+version = "0.17.0"
+dependencies = [
+ "barking-machine",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "rand",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
 name = "barking-cli"
 version = "0.17.0"
 dependencies = [
