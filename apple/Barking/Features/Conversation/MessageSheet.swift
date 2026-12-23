@@ -212,15 +212,15 @@ struct MessageSheetBody: View {
         section("Delivery")
         DeliveryTimeline(steps: model.steps)
             .accessibilityIdentifier("sheet.timeline")
-        // Rescued: why, and when the copy that left was prepared; a plain line, not a banner.
-        if let rescue = model.rescueVerdict(bundle: .strings(for: locale), locale: locale) {
-            Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, Space.s2)
-                .accessibilityIdentifier("sheet.rescueVerdict")
-        }
-        // Asked again each minute: a sheet left open past the expiry says so.
+        // Asked again each minute: a sheet left open past an expiry says no more than is true.
         TimelineView(.periodic(from: .now, by: 60)) { context in
+            // Rescued: why, and when the copy that left was prepared; a plain line, not a banner.
+            if let rescue = model.rescueVerdict(at: context.date, bundle: .strings(for: locale), locale: locale) {
+                Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.s2)
+                    .accessibilityIdentifier("sheet.rescueVerdict")
+            }
             if let verdict = model.verdict(at: context.date) {
                 Text(verbatim: verdict).font(.bBodySmall).foregroundStyle(Color.fgSoft)
                     .fixedSize(horizontal: false, vertical: true)

@@ -99,6 +99,13 @@ struct PathSky: Equatable, Sendable {
     /// The core rounds a packet's expiry down to this many seconds
     /// (`EXPIRY_GRANULARITY_SECS`), and a relay erases it at that time.
     private static let expiryStep: TimeInterval = 600
+
+    /// When the relays erase a packet sealed at `sealed`.
+    static func expiry(sealedAt sealed: UInt64, lifetime: TimeInterval) -> Date {
+        let end = TimeInterval(sealed) + lifetime
+        return Date(timeIntervalSince1970: (end / expiryStep).rounded(.down) * expiryStep)
+    }
+
     /// A minute clock gives the start of its minute: `now` may be that late.
     private static let clockStep: TimeInterval = 60
 
@@ -111,10 +118,7 @@ struct PathSky: Equatable, Sendable {
     /// is then unknown.
     private static func keepers(_ delivery: MessageDelivery, now: Date, lifetime: TimeInterval) -> Set<String> {
         let time = now.timeIntervalSince1970
-        func isAlive(_ sealed: UInt64) -> Bool {
-            let end = TimeInterval(sealed) + lifetime
-            return time < (end / expiryStep).rounded(.down) * expiryStep
-        }
+        func isAlive(_ sealed: UInt64) -> Bool { now < expiry(sealedAt: sealed, lifetime: lifetime) }
         let onNetwork = delivery.devices.filter { $0.state == .onNetwork }
         let waiting = onNetwork.filter { isAlive($0.sealedAt) }
         // Without a list of devices, the summary's sealing.

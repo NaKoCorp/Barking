@@ -215,8 +215,10 @@ final class MessageSheetModel {
 
     /// "No device of Alice confirmed receipt. A rescue copy prepared on
     /// Nov 27 at 14:02 has left: …", under the timeline of a rescued message.
-    func rescueVerdict(bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
-        sheet.flatMap { Self.rescueVerdict($0, contactName: contactName, bundle: bundle, locale: locale, timeZone: timeZone) }
+    func rescueVerdict(at now: Date, bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        sheet.flatMap {
+            Self.rescueVerdict($0, contactName: contactName, now: now, bundle: bundle, locale: locale, timeZone: timeZone)
+        }
     }
 
     var canRetry: Bool { content == .sent && delivery?.state == .notDelivered }
@@ -609,10 +611,13 @@ final class MessageSheetModel {
 
     /// The verdict of a rescued message: no device of the contact
     /// confirmed, and a rescue copy prepared on that day has left. nil unless
-    /// the state is Rescued and that copy is on the network.
-    static func rescueVerdict(_ md: MessageDelivery, contactName: String, bundle: Bundle = .main,
+    /// the state is Rescued and that copy is on the network, and once it has
+    /// expired: unanswered, it stays on the network for good, but no relay
+    /// holds it any more.
+    static func rescueVerdict(_ md: MessageDelivery, contactName: String, now: Date, bundle: Bundle = .main,
                               locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
         guard md.delivery.state == .rescued, let sent = md.rescueSentAt, md.rescueState == .onNetwork else { return nil }
+        guard now < PathSky.expiry(sealedAt: sent, lifetime: lifetime) else { return nil }
         let on = dayAndTime(Date(timeIntervalSince1970: TimeInterval(sent)), bundle: bundle, locale: locale, timeZone: timeZone)
         // The name appears twice: a positional key, not an interpolation.
         let format = bundle.localizedString(
