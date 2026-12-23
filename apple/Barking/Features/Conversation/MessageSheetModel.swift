@@ -213,8 +213,8 @@ final class MessageSheetModel {
         delivery?.state.wordString(awaitingAcceptance: awaitingAcceptance, bundle: bundle, locale: locale)
     }
 
-    /// "No device of Alice confirmed receipt. A rescue copy left on Nov 27
-    /// at 14:02: …", under the timeline of a rescued message.
+    /// "No device of Alice confirmed receipt. A rescue copy prepared on
+    /// Nov 27 at 14:02 has left: …", under the timeline of a rescued message.
     func rescueVerdict(bundle: Bundle = .main, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
         sheet.flatMap { Self.rescueVerdict($0, contactName: contactName, bundle: bundle, locale: locale, timeZone: timeZone) }
     }
@@ -575,18 +575,17 @@ final class MessageSheetModel {
     /// The rescue copy's step (spec invitations/rescue §10), nil when no
     /// rescue copy ever carried the message. It is not one of the contact's
     /// devices. While it waits on this iPhone, it is ahead: no node saw it.
-    /// Its time is that of its sealing, not of its deposit. One that failed
-    /// may have expired before it left: it was prepared, no more is known.
+    /// Its time is that of its sealing, not of its deposit. Only On the
+    /// network proves that it left: one that failed may have expired first,
+    /// and the receipt of the message marks its copy Received wherever it
+    /// was. Of these it is said that they were prepared, no more.
     private static func rescueLine(_ md: MessageDelivery, bundle: Bundle, locale: Locale) -> Line? {
         guard let sent = md.rescueSentAt else { return nil }
         let title = String(localized: "Rescue copy dropped off", bundle: bundle, locale: locale)
         guard md.rescueState != .pending else {
             return Line(id: "rescue", glyph: .rescued, title: title, at: nil, detail: nil, phase: .ahead)
         }
-        // No state (its packet's row is gone): a message is Rescued only once
-        // a copy left.
-        let left = md.rescueState.map { $0 != .notDelivered } ?? (md.delivery.state == .rescued)
-        guard left else {
+        guard md.rescueState == .onNetwork else {
             let prepared = String(localized: "Rescue copy prepared", bundle: bundle, locale: locale)
             return Line(id: "rescue", glyph: .rescued, title: prepared, at: Date(timeIntervalSince1970: TimeInterval(sent)),
                         detail: nil, phase: .done)
@@ -609,15 +608,15 @@ final class MessageSheetModel {
     }
 
     /// The verdict of a rescued message: no device of the contact
-    /// confirmed, and a rescue copy left on that day. nil unless the state
-    /// is Rescued and its copy has left this iPhone.
+    /// confirmed, and a rescue copy prepared on that day has left. nil unless
+    /// the state is Rescued and that copy is on the network.
     static func rescueVerdict(_ md: MessageDelivery, contactName: String, bundle: Bundle = .main,
                               locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
-        guard md.delivery.state == .rescued, let sent = md.rescueSentAt, md.rescueState != .pending else { return nil }
+        guard md.delivery.state == .rescued, let sent = md.rescueSentAt, md.rescueState == .onNetwork else { return nil }
         let on = dayAndTime(Date(timeIntervalSince1970: TimeInterval(sent)), bundle: bundle, locale: locale, timeZone: timeZone)
         // The name appears twice: a positional key, not an interpolation.
         let format = bundle.localizedString(
-            forKey: "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.",
+            forKey: "No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone.",
             value: nil, table: nil)
         return String(format: format, locale: locale, contactName, on)
     }

@@ -54,7 +54,7 @@ final class LocalizationTests: XCTestCase {
         let en = Set(try XCTUnwrap(table("en")?.allKeys as? [String]))
         let fr = Set(try XCTUnwrap(table("fr")?.allKeys as? [String]))
         XCTAssertEqual(en.subtracting(fr), [], "missing in French")
-        XCTAssertLessThanOrEqual(fr.subtracting(en).count, 1089, "a new string is missing in English")
+        XCTAssertLessThanOrEqual(fr.subtracting(en).count, 1086, "a new string is missing in English")
     }
 
     /// The composer's "+" menu and the camera's permission alert (spec
@@ -998,15 +998,15 @@ final class LocalizationTests: XCTestCase {
     func testRescueStrings() throws {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
-            "Rescue sent": "Secours envoyé",
-            "Rescue sent on %@. Not received yet.": "Secours envoyé le %@. Pas encore reçu.",
+            "Rescue prepared": "Secours préparé",
+            "Rescue prepared on %@. Not received yet.": "Secours préparé le %@. Pas encore reçu.",
             "Awaiting acceptance": "En attente d’acceptation",
             "Rescue copy dropped off": "Copie de secours déposée",
             "Rescue copy prepared": "Copie de secours préparée",
             "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.":
                 "A pu voir\u{00A0}: un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.",
-            "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.":
-                "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@\u{00A0}: %1$@ pourra la lire même sur un nouveau téléphone.",
+            "No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone.":
+                "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours préparée le %2$@ est partie\u{00A0}: %1$@ pourra la lire même sur un nouveau téléphone.",
         ]
         for (key, value) in expected {
             XCTAssertEqual(fr[key] as? String, value, key)
@@ -1343,7 +1343,7 @@ final class LocalizationTests: XCTestCase {
         "No central server",
         "No contacts yet",
         "No delay",
-        "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.",
+        "No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone.",
         "No device of theirs ever received it.",
         "No invitation sent",
         "No invitations",
@@ -1671,8 +1671,8 @@ final class LocalizationTests: XCTestCase {
                     XCTAssertTrue(text.hasSuffix("."), "a text of several sentences ends with a full stop: \(at)")
                 }
                 // One term for the copy: « copie de secours » (and « clé de secours »,
-                // the key); « Secours envoyé » is the fixed label.
-                let leftover = text.replacing(/(?i)copies? de secours|clé de secours|Secours envoyé/, with: "")
+                // the key); « Secours préparé » is the fixed label.
+                let leftover = text.replacing(/(?i)copies? de secours|clé de secours|Secours préparé/, with: "")
                 XCTAssertFalse(leftover.lowercased().contains("secours"), "« copie de secours » is the only term: \(at)")
             }
         }

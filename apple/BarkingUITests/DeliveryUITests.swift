@@ -250,9 +250,18 @@ final class DeliveryUITests: XCTestCase {
         let bubble = bubble(app, Seeded.onNetwork)
         for _ in 0..<6 where !bubble.isHittable { app.swipeDown() }
         bubble.tap()
-        XCTAssertTrue(any(app, containing: "Current state: Rescue sent.").waitForExistence(timeout: 5), "the legend")
+        XCTAssertTrue(any(app, containing: "Current state: Rescue prepared.").waitForExistence(timeout: 5), "the legend")
         let verdict = app.staticTexts["sheet.rescueVerdict"]
-        for _ in 0..<12 where !(verdict.exists && window.contains(verdict.frame)) { app.swipeUp() }
+        // By the finger, not a swipe: on a small iPhone the line takes more
+        // than half of the screen, and a swipe flings past it.
+        for _ in 0..<20 where !(verdict.exists && window.contains(verdict.frame)) {
+            let reach = window.height / 3
+            let away = verdict.exists ? min(max(verdict.frame.midY - window.midY, -reach), reach) : reach
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 10, dy: window.midY + away / 2))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -away)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         XCTAssertTrue(verdict.exists, "the verdict line")
         XCTAssertTrue(verdict.label.hasPrefix("No device of Sam confirmed receipt."), verdict.label)
         XCTAssertTrue(window.contains(verdict.frame), "verdict cut: \(verdict.frame) in \(window)")

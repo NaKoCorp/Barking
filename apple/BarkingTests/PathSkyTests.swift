@@ -242,6 +242,23 @@ final class PathSkyTests: XCTestCase {
         XCTAssertEqual(try sent(md, after: 1_400_000 + week).relays, relays(["AAAA1111", "BBBB2222"], keep: false))
     }
 
+    /// Two sendings whose lives overlap: A is sealed first, B after it, and
+    /// only then does a relay take A. A's packet expires: that relay has
+    /// nothing any more, though its deposit is later than B's sealing. Only
+    /// the relay that B's own delivery names keeps it.
+    func testALateDepositOfAnExpiredSendingIsNotTheNextOnes() throws {
+        let (sealedB, depositedA) = (t0 + 86_400, t0 + 172_800)
+        let d = delivery(.onNetwork, sealed: t0, deposited: sealedB + 10, devices: 2, left: 2)
+        let hops = [RelayHop(node: "BBBB2222", at: sealedB + 10, size: 0), RelayHop(node: "XXXX9999", at: depositedA, size: 0)]
+        for state in [DeliveryState.onNetwork, .notDelivered] {
+            var a = device("A", state, sealed: t0, node: "XXXX9999")
+            a.depositedAt = depositedA
+            let md = sheet(d, devices: [a, device("B", .onNetwork, sealed: sealedB, node: "BBBB2222")], hops: hops)
+            XCTAssertEqual(try sent(md, after: week + 60).relays,
+                           [.init(node: "BBBB2222", keeps: true), .init(node: "XXXX9999", keeps: false)], "\(state)")
+        }
+    }
+
     /// Three relays of a failed sending do not take the places of those that
     /// still have the message; in each group, the order of the steps.
     func testTheRelaysThatKeepItAreDrawnFirst() throws {

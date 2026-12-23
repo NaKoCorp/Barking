@@ -212,7 +212,7 @@ struct MessageSheetBody: View {
         section("Delivery")
         DeliveryTimeline(steps: model.steps)
             .accessibilityIdentifier("sheet.timeline")
-        // Rescued: why, and when the rescue copy left; a plain line, not a banner.
+        // Rescued: why, and when the copy that left was prepared; a plain line, not a banner.
         if let rescue = model.rescueVerdict(bundle: .strings(for: locale), locale: locale) {
             Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
                 .fixedSize(horizontal: false, vertical: true)

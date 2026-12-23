@@ -45,8 +45,9 @@ struct PathSky: Equatable, Sendable {
         guard d.devices > 0 || arrived || !nodes.isEmpty else { return nil }
 
         // The relay of a rescue copy is never recorded. A failed copy proves
-        // nothing: it may have expired before any relay took it.
-        let rescueLeft = delivery.rescueState == .onNetwork || delivery.rescueState == .received
+        // nothing, as it may have expired before any relay took it; nor does
+        // one received, which the receipt of the message itself marks so.
+        let rescueLeft = delivery.rescueState == .onNetwork
         let left = d.depositedAt != nil || d.devicesLeft > 0 || rescueLeft || arrived
         var notes: [Note] = []
         if left && nodes.isEmpty { notes.append(.relayNotRecorded) }
@@ -124,8 +125,12 @@ struct PathSky: Equatable, Sendable {
         guard time + clockStep >= latest else { return [] }
         // Only a relay's first deposit is dated: one that took both sendings
         // is known by the delivery that names it.
-        let since = delivery.relays.filter { $0.at >= sealed }.map(\.node)
-        return Set(since + waiting.compactMap(\.node))
+        let named = waiting.compactMap(\.node)
+        // No deposit says whose it is: one later than `sealed` may be that of
+        // an older sending that still lived then, and holds nothing now.
+        let over = delivery.devices.filter { !isAlive($0.sealedAt) || $0.state == .notDelivered }
+        guard !over.contains(where: { TimeInterval($0.sealedAt) + lifetime > TimeInterval(sealed) }) else { return Set(named) }
+        return Set(named + delivery.relays.filter { $0.at >= sealed }.map(\.node))
     }
 
     // MARK: In words

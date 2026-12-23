@@ -42,7 +42,7 @@ extension DeliveryState {
         switch self {
         case .pending: "Pending"
         case .onNetwork: "On the network"
-        case .rescued: "Rescue sent"
+        case .rescued: "Rescue prepared"
         case .received: "Received"
         case .notDelivered: "Not delivered"
         }
@@ -64,7 +64,7 @@ extension DeliveryState {
         return switch self {
         case .pending: String(localized: "Pending", bundle: bundle, locale: locale)
         case .onNetwork: String(localized: "On the network", bundle: bundle, locale: locale)
-        case .rescued: String(localized: "Rescue sent", bundle: bundle, locale: locale)
+        case .rescued: String(localized: "Rescue prepared", bundle: bundle, locale: locale)
         case .received: String(localized: "Received", bundle: bundle, locale: locale)
         case .notDelivered: String(localized: "Not delivered", bundle: bundle, locale: locale)
         }
@@ -72,9 +72,10 @@ extension DeliveryState {
 
     /// VoiceOver value (§7.1): "Pending since 14:02", "Received at 14:05, on
     /// 1 of 2 devices". `self` is the state to speak; `delivery` carries the times.
-    /// Rescued needs `rescueSentAt` ("Rescue sent on Nov 27 at 14:02. Not
-    /// received yet."); without it, the word alone: a `Delivery` holds no
-    /// rescue time, and the contact packet's deposit is not the rescue's.
+    /// Rescued needs `rescueSentAt` ("Rescue prepared on Nov 27 at 14:02. Not
+    /// received yet."), the time of its sealing: a message is Rescued while its
+    /// copy still waits here, so the word never says that it left. Without
+    /// that time, the word alone: the contact packet's deposit is not the rescue's.
     func spoken(_ delivery: Delivery, rescueSentAt: Date? = nil, bundle: Bundle = .main, locale: Locale = .current,
                 timeZone: TimeZone = .current) -> String {
         func time(_ seconds: UInt64) -> String {
@@ -97,7 +98,7 @@ extension DeliveryState {
         case .rescued:
             guard let rescueSentAt else { return wordString(bundle: bundle, locale: locale) }
             let on = MessageSheetModel.dayAndTime(rescueSentAt, bundle: bundle, locale: locale, timeZone: timeZone)
-            return String(localized: "Rescue sent on \(on). Not received yet.", bundle: bundle, locale: locale)
+            return String(localized: "Rescue prepared on \(on). Not received yet.", bundle: bundle, locale: locale)
         case .notDelivered:
             guard let expired = delivery.expiredAt else {
                 return String(localized: "Not delivered.", bundle: bundle, locale: locale)
@@ -185,7 +186,7 @@ struct BubbleMeta: View {
 }
 
 /// The states as compact chips; the current one highlighted (Tag .accent,
-/// or warnBg/warnFg for .rescued and .notDelivered). "Rescue sent" and "Not
+/// or warnBg/warnFg for .rescued and .notDelivered). "Rescue prepared" and "Not
 /// delivered" only when current. `awaitingAcceptance` renames On the network
 /// (`DeliveryState.word(awaitingAcceptance:)`).
 struct DeliveryLegend: View {
@@ -201,7 +202,7 @@ struct DeliveryLegend: View {
     /// The highlighted chip takes the warn colours (never red).
     static func isWarn(_ state: DeliveryState) -> Bool { state == .rescued || state == .notDelivered }
 
-    /// The chips to show: "Rescue sent" and "Not delivered" only when current.
+    /// The chips to show: "Rescue prepared" and "Not delivered" only when current.
     static func states(current: DeliveryState) -> [DeliveryState] {
         [.pending, .onNetwork] + (current == .rescued ? [.rescued] : []) + [.received]
             + (current == .notDelivered ? [.notDelivered] : [])
@@ -449,7 +450,7 @@ private enum Sample {
     ]
     static let rescued: [DeliveryTimeline.Step] = [
         steps[0], steps[1],
-        .init(id: "rescue", glyph: .rescued, title: Text(verbatim: "Rescue copy dropped off"), at: time + 48 * 3_600,
+        .init(id: "rescue", glyph: .rescued, title: Text(verbatim: "Rescue copy dropped off"), at: nil,
               detail: Text(verbatim: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off."),
               phase: .done, privacy: true),
         .init(id: "received", glyph: .received, title: Text(verbatim: "Received"), at: nil, detail: nil, phase: .ahead),

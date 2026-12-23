@@ -123,3 +123,6 @@
 "path taken" = "path taken";
 "message" = "message";
 "Rescue copy prepared" = "Rescue copy prepared";
+"Rescue prepared" = "Rescue prepared";
+"Rescue prepared on %@. Not received yet." = "Rescue prepared on %@. Not received yet.";
+"No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone." = "No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone.";
