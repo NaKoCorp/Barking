@@ -1278,3 +1278,20 @@
 "Your identity comes back" = "Ton identité revient";
 "Your contacts too, if you had turned on their backup" = "Tes contacts aussi, si tu avais activé leur sauvegarde";
 "Your message history does not come back" = "Ton historique de messages ne revient pas";
+
+/* The sky of a message's path: its notes, and what VoiceOver says of it. */
+"Relay not recorded" = "Relais non enregistré";
+"Your iPhone does not know which relay it was picked up from." = "Ton iPhone ne sait pas auprès de quel relais il a été récupéré.";
+"Your iPhone does not know which relays %@ used." = "Ton iPhone ne sait pas quels relais %@ a utilisés.";
+"your contact" = "ton contact";
+"No relay has confirmed that it took the message for %@." = "Aucun relais n’a confirmé avoir pris le message pour %@.";
+"The message for %@ left your iPhone." = "Le message pour %@ a quitté ton iPhone.";
+"The message reached a device of %@." = "Le message est arrivé sur un appareil de %@.";
+"Your iPhone left the message for %@ at relay %@." = "Ton iPhone a laissé le message pour %1$@ au relais %2$@.";
+"Your iPhone left the message for %@ at relays %@." = "Ton iPhone a laissé le message pour %1$@ aux relais %2$@.";
+"It reached a device of %@." = "Il est arrivé sur un appareil de %@.";
+"It can wait there until it is picked up or expires." = "Il peut y attendre jusqu’à ce qu’il soit récupéré ou expire.";
+"No receipt from %@ is recorded." = "Aucun accusé de réception de %@ n’est enregistré.";
+"Your iPhone received the message from %@." = "Ton iPhone a reçu le message de %@.";
+"Your iPhone picked up the message from %@ at relay %@." = "Ton iPhone a récupéré le message de %1$@ auprès du relais %2$@.";
+"Your iPhone picked up the message from %@ at relays %@." = "Ton iPhone a récupéré le message de %1$@ auprès des relais %2$@.";

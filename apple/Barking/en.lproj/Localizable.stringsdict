@@ -1169,5 +1169,37 @@
 			<string>%lld videos</string>
 		</dict>
 	</dict>
+	<key>%lld other relays are in the list below.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld other relay is in the list below.</string>
+			<key>other</key>
+			<string>%lld other relays are in the list below.</string>
+		</dict>
+	</dict>
+	<key>%lld others</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld other</string>
+			<key>other</key>
+			<string>%lld others</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

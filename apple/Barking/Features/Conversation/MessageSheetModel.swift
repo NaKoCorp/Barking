@@ -189,6 +189,16 @@ final class MessageSheetModel {
         delivery.flatMap { Self.verdictPending($0, now: date) }
     }
 
+    /// What the sky above the delivery may say at `now` (the view asks again
+    /// each minute). nil while there is nothing recorded to draw.
+    func pathSky(now: Date) -> PathSky? {
+        switch content {
+        case .sent: sheet.flatMap { PathSky.sent($0, now: now, lifetime: Self.lifetime) }
+        case .received: path.flatMap { PathSky.received($0.steps) }
+        case .loading, .sending, .sentElsewhere, .unavailable: nil
+        }
+    }
+
     /// The contact has not accepted my invitation and the message is on
     /// the network: the legend reads "Awaiting acceptance" there (spec
     /// §10). Not delivered keeps its word and its Retry.
