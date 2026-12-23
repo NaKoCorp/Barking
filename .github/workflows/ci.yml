@@ -386,7 +386,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT" != "pull_request" ] || ! git diff --quiet "$BASE" HEAD -- \
-            deploy/machine/ crates/ Cargo.lock Cargo.toml rust-toolchain.toml docker/repro.Dockerfile \
+            deploy/machine/ crates/ Cargo.lock Cargo.toml rust-toolchain.toml docker/repro.Dockerfile docker/apk/ \
             scripts/release-lib.sh scripts/build-installer.sh scripts/tests/machine-vm.sh \
             scripts/tests/machine-vm.py .github/workflows/ci.yml
           then
