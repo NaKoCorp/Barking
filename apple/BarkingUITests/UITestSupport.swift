@@ -56,7 +56,11 @@ extension XCUIElement {
         let deadline = Date().addingTimeInterval(timeout)
         var last = frame
         var calm = 0
-        while Date() < deadline {
+        var reads = 0
+        // On a slow machine one read takes seconds: the time alone would
+        // end before enough of them to tell.
+        while Date() < deadline || reads < 6 {
+            reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             guard exists else { return false }
             let now = frame
