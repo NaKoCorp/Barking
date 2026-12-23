@@ -392,8 +392,13 @@ fn a_load_without_a_baseline_is_measured_over_a_short_moment() {
         }
     });
     for previous in [none, high] {
-        let (report, _) = measure::report(&host, &previous, NOW + 60);
-        assert_eq!(report.unwrap().cpu_percent, 50);
+        until("the load is measured", || {
+            let (report, _) = measure::report(&host, &previous, NOW + 60);
+            let load = report.unwrap().cpu_percent;
+            // On a busy computer, the counters may not move for a moment.
+            assert!([0, 50].contains(&load), "{load}");
+            load == 50
+        });
     }
     drop(stop);
     clock.join().unwrap();
