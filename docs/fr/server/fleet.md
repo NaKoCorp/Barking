@@ -55,6 +55,8 @@ Les rôles sont `node`, `relay` et `gate`. L'outil trouve lui-même les adresses
 | `fleet.sh rotate-gate-seed [--start JOUR] [--now]` | Tire un nouveau secret de guichet sur un guichet (`barking-gate seed-new`), le copie sur tous les autres et compare les sommes. Par défaut, le secret commence aujourd'hui + 15 : aucune clé en usage ne change. Un début plus proche est un changement d'urgence : il demande `--now`, et l'outil dit ce qu'il coupe. |
 | `fleet.sh os-upgrade [SSH...] [--reboot]` | Met le système à jour tout de suite : pour chaque serveur, retrait du DNS, `apt-get full-upgrade` (Docker compris), redémarrage s'il est nécessaire (toujours avec `--reboot`), puis attente du nouveau démarrage, de ssh et des conteneurs, contrôle de chaque service depuis l'extérieur, et retour dans le DNS. Sans serveur, tous, en commençant par le même témoin que `deploy`. S'arrête au premier serveur qui ne revient pas. |
 
+Lancez `fleet.sh` depuis le checkout de la version que vous déployez (`git checkout vX.Y.Z`) : le contrôle de release d'un checkout plus récent refuse les releases publiées sans l'agent des machines.
+
 Chaque commande accepte `--dry-run`, qui affiche ce qui changerait et ne change rien, pas même le cache `fleet.state`. Codes de sortie : 0 succès, 2 usage ou inventaire invalide, 1 toute autre erreur.
 
 ## Listes bootstrap
