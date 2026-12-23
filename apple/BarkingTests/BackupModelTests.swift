@@ -312,6 +312,36 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .on(.notYet))
     }
 
+    /// "Try again" after a failed write: a sync writes the backup only with
+    /// the identity open, and does not ask for it. Refused, nothing is sent.
+    func testRetryWriteOpensTheIdentityFirst() async {
+        let d = FakeDevice()
+        d.backup = status(enabled: true, error: .unreachable)
+        let key = Data(repeating: 1, count: 32)
+        d.rootKey = key
+        d.root = .locked
+        let keys = RootProtectionTests.FakeRootKeys(stored: key)
+        keys.readError = RootKey.Cancelled()
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        let syncs = d.syncCalls
+
+        await m.retryWrite { await root.unlockOnDemand($0) }
+        XCTAssertEqual(keys.reads, 1)
+        XCTAssertEqual(d.syncCalls, syncs, "nothing can be written with the identity closed")
+        XCTAssertFalse(m.failed)
+        XCTAssertFalse(m.busy)
+        XCTAssertEqual(m.phase, .on(.notYet))
+
+        keys.readError = nil
+        await m.retryWrite { await root.unlockOnDemand($0) }
+        XCTAssertEqual(keys.reads, 2)
+        XCTAssertEqual(d.root, .unlocked)
+        XCTAssertEqual(d.syncCalls, syncs + 1)
+    }
+
     /// "Go on without your backup" (R46): the owner refuses, nothing is
     /// given up; the owner accepts, a confirmation still comes first; then
     /// the restore is over and a new backup can be turned on.
@@ -360,7 +390,7 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(BackupModel.subtitle(d.backup, now: now, bundle: bundle, locale: fr),
                        "Pas encore sauvegardée · aucun nœud joignable")
         let syncs = d.syncCalls
-        await m.retryWrite()
+        await m.retryWrite { _ in true }
         XCTAssertEqual(d.syncCalls, syncs + 1)
 
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5, error: .unreachable)

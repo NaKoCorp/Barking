@@ -117,7 +117,7 @@ struct BackupView: View {
                         .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                TextLink("Try again", glyph: "›") { Task { await model.retryWrite() } }
+                TextLink("Try again", glyph: "›") { Task { await model.retryWrite { await root.unlockOnDemand($0) } } }
                     .disabled(model.busy)
                     .accessibilityIdentifier("backup.retry")
             case .tooLarge:

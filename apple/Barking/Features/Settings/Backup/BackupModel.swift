@@ -127,11 +127,15 @@ final class BackupModel {
     }
 
     /// "Try again" after a write that reached no node: a sync writes what
-    /// is due. Nothing changes in the settings, so no owner check.
-    func retryWrite() async {
+    /// is due. Nothing changes in the settings, so no owner check. `open`
+    /// opens the identity: without it the core writes nothing, and does not
+    /// ask. Refused, nothing changes on the screen.
+    func retryWrite(open: (CoreService) async -> Bool) async {
         guard !busy, case .on = phase else { return }
         busy = true
         defer { busy = false }
+        let core = self.core
+        guard await open(core) else { return }
         _ = await core.sync(reason: .pull)
         await load()
     }
