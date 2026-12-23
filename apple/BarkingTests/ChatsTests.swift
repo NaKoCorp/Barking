@@ -142,6 +142,9 @@ final class AddContactModelTests: XCTestCase {
         let m = AddContactModel(core: CoreService(device: me, runner: DirectRunner()))
         await m.scanned(try bob.contactCardBytes())
         XCTAssertEqual(m.preview?.displayName, "Bob")
+        // No invitation: its sync goes on after the add, and the reads below
+        // can meet its lock as it starts (`Locked`).
+        m.sendsInvitation = false
         async let a: Bool = m.add(alias: "bob")
         async let b: Bool = m.add(alias: "bob")
         let results = await [a, b]
