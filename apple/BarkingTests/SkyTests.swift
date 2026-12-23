@@ -8,7 +8,8 @@ import XCTest
 @MainActor
 final class SkyTests: XCTestCase {
     private static let scenes = ["route", "welcome-low", "relay-down", "quiet", "first-key", "words", "words-checked",
-                                 "key-again", "locked-key", "second-device", "contacts-back"]
+                                 "key-again", "locked-key", "second-device", "contacts-back",
+                                 "wake-up", "contacts-copy", "same-code", "media-direct", "invitation"]
     private let en = Locale(identifier: "en_US")
     private let fr = Locale(identifier: "fr_FR")
 

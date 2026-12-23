@@ -53,6 +53,16 @@ final class NotificationsModel {
         .resolve(info: push.info, status: push.status, instant: instant)
     }
 
+    /// Whether the screen shows how the iPhone is woken: not without a relay,
+    /// nor beside the note that notifications are refused. Nil until the
+    /// permission is read.
+    var drawsScene: Bool? {
+        switch state {
+        case .noRelay, .denied: false
+        case .on, .off, .notAsked: push.status == nil ? nil : true
+        }
+    }
+
     func load() async {
         // Reads the permission (it may have changed in the iPhone's Settings).
         await push.apply(to: core)

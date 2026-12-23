@@ -14,7 +14,7 @@ Une carte scannée ou reçue par lien pourrait, en théorie, appartenir à quelq
 2. **Lisez les chiffres à voix haute, ensemble.** En personne, ou lors d'un appel de confiance : une voix que vous reconnaissez. Le code compte 12 groupes de 5 chiffres, les mêmes sur les deux téléphones.
 3. **Touchez Les chiffres sont identiques si chaque groupe concorde.** Le contact est marqué **Vérifié**.
 
-![Compare avec Sam : le code de sécurité en groupes de chiffres, avec Les chiffres sont identiques et Ils ne correspondent pas](../../assets/screens/fr/safety-code-light.png)
+![Compare avec Sam : un petit dessin du code sur deux iPhone, puis le code de sécurité en groupes de chiffres, avec Les chiffres sont identiques et Ils ne correspondent pas](../../assets/screens/fr/safety-code-light.png)
 
 Le même code s'affiche sur tous vos appareils liés, et la marque vérifiée les suit : une seule vérification, sur un seul appareil, suffit.
 

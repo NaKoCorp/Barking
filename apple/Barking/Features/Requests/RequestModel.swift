@@ -38,10 +38,24 @@ final class RequestModel {
     /// Accepted, refused or blocked from here: the request leaving the core
     /// is this page's own doing, never a vanish.
     private var resolved = false
+    /// The request was asked for, whatever came of it.
+    private var asked = false
 
-    init(fingerprint: String, core: CoreService) {
+    /// `request`: what the list that opens the page knows of it.
+    init(fingerprint: String, core: CoreService, request: ContactRequestInfo? = nil) {
         self.fingerprint = fingerprint
         self.core = core
+        self.request = request
+    }
+
+    /// Whether the page shows how an invitation arrives: never with a
+    /// warning about who it comes from. Nil until the request is read.
+    var drawsScene: Bool? {
+        guard let request else { return asked ? false : nil }
+        switch error {
+        case .staleCard, .deviceTaken: return false
+        case .aliasTaken, .failed, nil: return !request.nameClash
+        }
     }
 
     /// The declared name equals the alias or the name of one of my contacts.
@@ -53,6 +67,7 @@ final class RequestModel {
     func open() async {
         try? await core.markRequestOpened(fingerprint)
         await load()
+        asked = true
     }
 
     /// Only a read that succeeds and lacks the request closes the page: a

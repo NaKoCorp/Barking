@@ -10,7 +10,8 @@ enum SkyPlay { case once, repeats }
 /// asked. `pose` changes Blanche's. `waits` keeps it on its first picture
 /// while another scene of the screen plays, and `onEnd` says that nothing in
 /// it moves any more, or that it does not fit. `gap` is room under it, which
-/// goes with it when it is not drawn. When its labels do not fit (large text),
+/// goes with it when it is not drawn. `told` outlives it and says that its
+/// story has begun: it then stands on its still. When its labels do not fit (large text),
 /// the key alone names the shapes, and a scene without a key is not drawn;
 /// nor is any scene at the accessibility text sizes: the text beside it says
 /// what it shows.
@@ -21,6 +22,7 @@ struct SkyView: View {
     private let pose: String?
     private let waits: Bool
     private let gap: CGFloat
+    private let told: Binding<Bool>?
     private let onEnd: () -> Void
 
     @Environment(\.locale) private var locale
@@ -28,19 +30,20 @@ struct SkyView: View {
     @State private var measured = SkyMeasuredPlates<String>()
 
     init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil,
-         waits: Bool = false, gap: CGFloat = 0, onEnd: @escaping () -> Void = {}) {
+         waits: Bool = false, gap: CGFloat = 0, told: Binding<Bool>? = nil, onEnd: @escaping () -> Void = {}) {
         self.scene = scene
         self.play = play
         self.showsKey = showsKey
         self.pose = pose
         self.waits = waits
         self.gap = gap
+        self.told = told
         self.onEnd = onEnd
     }
 
     var body: some View {
         let key = scene.key.map { SkyKey.Entry(kind: $0.kind, name: $0.name, text: $0.words.text(locale)) }
-        SkyPlayer(id: scene.id, drawing: scene.drawing, play: play,
+        SkyPlayer(id: scene.id, told: told, drawing: scene.drawing, play: play,
                   offsets: play == .once ? scene.drawing.instants : scene.cycleInstants,
                   plates: { measured.plates(of: scene, locale: locale, typeSize: typeSize) },
                   key: showsKey ? key : nil,

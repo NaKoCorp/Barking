@@ -43,12 +43,13 @@ struct SafetyCodeView: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
-    init(core: CoreService, contact: String, inviteResult: AddContactModel.InviteResult? = nil,
-         onMessage: (() -> Void)? = nil) {
+    /// `verified`: the contact's mark, where it is known already.
+    init(core: CoreService, contact: String, verified: Bool? = nil,
+         inviteResult: AddContactModel.InviteResult? = nil, onMessage: (() -> Void)? = nil) {
         self.core = core
         self.inviteResult = inviteResult
         self.onMessage = onMessage
-        _model = State(initialValue: ContactModel(contact: contact, core: core))
+        _model = State(initialValue: ContactModel(contact: contact, core: core, verified: verified))
     }
 
     var body: some View {
@@ -56,9 +57,12 @@ struct SafetyCodeView: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 AvatarEditor(name: model.name, fingerprint: model.contact)
                 ScreenTitle("Compare with \(model.name)", size: 22)
-                Text("Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you.")
-                    .font(.bBody).foregroundStyle(Color.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    DataScene("same-code", shown: model.drawsScene(after: inviteResult), gap: Space.s3)
+                    Text("Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you.")
+                        .font(.bBody).foregroundStyle(Color.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let onMessage {
                     // Secondary: "The numbers match" stays the page's one primary action.
                     SecondaryButton("Send a message", action: onMessage)

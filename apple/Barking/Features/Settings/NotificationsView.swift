@@ -15,20 +15,9 @@ struct NotificationsView: View {
 
     var body: some View {
         Group {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel("Notifications")
-                FormCard {
-                    Toggle(isOn: Binding(get: { model.instant }, set: { on in Task { await model.setInstant(on) } })) {
-                        Text("Instant notifications").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
-                    }
-                    .tint(Color.toggleOn)
-                    .disabled(!switchEnabled)
-                    .padding(.horizontal, FormRowMetrics.inset)
-                    .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
-                    .accessibilityIdentifier("notifications.instant")
-                }
-                stateNote
-                action
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("wake-up", shown: model.drawsScene)
+                instant
             }
             // Its own card: the notes above describe the instant switch. Not
             // tied to the permission, like the preview: the core keeps it.
@@ -66,6 +55,24 @@ struct NotificationsView: View {
         .barkingScreen()
         .navigationTitle(Text("Notifications"))
         .task { await model.load() }
+    }
+
+    private var instant: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            SectionLabel("Notifications")
+            FormCard {
+                Toggle(isOn: Binding(get: { model.instant }, set: { on in Task { await model.setInstant(on) } })) {
+                    Text("Instant notifications").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                }
+                .tint(Color.toggleOn)
+                .disabled(!switchEnabled)
+                .padding(.horizontal, FormRowMetrics.inset)
+                .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
+                .accessibilityIdentifier("notifications.instant")
+            }
+            stateNote
+            action
+        }
     }
 
     /// The line under the switch: what it does, or why it is off the table.

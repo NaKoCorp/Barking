@@ -42,12 +42,37 @@ final class ContactModel {
 
     enum Saving: Equatable { case match, undo }
 
-    init(contact: String, core: CoreService, now: @escaping () -> Date = Date.init,
+    /// Whether the mark is known: nil until the contact is read, false when
+    /// it cannot be.
+    private var markKnown: Bool?
+
+    /// `verified`: what the screen that opens the page knows of the mark.
+    init(contact: String, core: CoreService, verified: Bool? = nil, now: @escaping () -> Date = Date.init,
          slowAfter: Duration = .seconds(1)) {
         self.contact = contact
         self.core = core
         self.now = now
         self.slowAfter = slowAfter
+        if let verified {
+            self.verified = verified
+            markKnown = true
+        }
+    }
+
+    /// Whether the page shows the two codes to compare: only before the
+    /// person's answer, and not beside the banner of an invitation that did
+    /// not go: on a small iPhone the two would push the safety code off the
+    /// first screen. Nil until the contact is read, and once more after a match,
+    /// when the page is about to close: nothing moves until then.
+    func drawsScene(after invitation: AddContactModel.InviteResult?) -> Bool? {
+        switch invitation {
+        case .staleCard, .tooLarge, .failed: return false
+        case .sent, .tooSoon, nil: break
+        }
+        if mismatched { return false }
+        if justVerified { return nil }
+        guard let markKnown else { return nil }
+        return markKnown && !verified
     }
 
     /// A day between two invitations, as the core counts it.
@@ -134,6 +159,9 @@ final class ContactModel {
             name = c.alias ?? c.displayName
             alias = c.alias ?? ""
             verified = c.verified
+            markKnown = true
+        } else if markKnown == nil {
+            markKnown = false
         }
         groups = (try? await core.safetyNumber(for: contact)) ?? []
         devices = (try? await core.contactDevices(contact)) ?? []

@@ -35,7 +35,7 @@ Si votre carte est trop grande pour partir en invitation, ou si l'invitation n'a
 
 Une demande apparaît dans Discussions avec l'étiquette **Invitation** et le nom que la personne s'est donné. Ce nom n'est pas vérifié : chacun peut choisir n'importe quel nom.
 
-![Une demande de contact de « Alice » : le nom déclaré, le code de sécurité, l'historique, Accepter et Masquer](../../assets/screens/fr/request-light.png)
+![Une demande de contact de « Alice » : le nom déclaré, un petit dessin d'une invitation qui arrive par un relais, le code de sécurité et l'historique](../../assets/screens/fr/request-light.png)
 
 Ouvrez-la pour voir le code de sécurité et l'historique de la demande, puis choisissez :
 

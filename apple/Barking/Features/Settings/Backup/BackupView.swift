@@ -77,21 +77,28 @@ struct BackupView: View {
                 }
             }
             restoreBanner
-            VStack(alignment: .leading, spacing: Space.s3) {
-                paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
-                paragraph("Never backed up: messages, photos, invitations.")
-                // What a relay could see gets the purple rule, as in `DeliveryTimeline`.
-                paragraph("Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts.")
-                    .padding(.leading, Space.s2)
-                    .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
-                note("Kept 90 days after the last write.")
-                // Writes need the root, open only while the app is in front.
-                note("Backups are written while the app is open on the iPhone that holds your phrase.")
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("contacts-copy", shown: model.drawsScene)
+                facts
             }
             Banner(kind: .warning, title: "Whoever has your phrase can read your contact list.")
             PrimaryButton("Turn on backup", isLoading: model.busy, identifier: "backup.enable") {
                 Task { await model.enable() }
             }
+        }
+    }
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
+            paragraph("Never backed up: messages, photos, invitations.")
+            // What a relay could see gets the purple rule, as in `DeliveryTimeline`.
+            paragraph("Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts.")
+                .padding(.leading, Space.s2)
+                .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
+            note("Kept 90 days after the last write.")
+            // Writes need the root, open only while the app is in front.
+            note("Backups are written while the app is open on the iPhone that holds your phrase.")
         }
     }
 

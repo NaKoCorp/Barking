@@ -178,7 +178,8 @@ struct ChatsView: View {
                     ConversationView(core: core, contact: contact, focus: focus?.contact == contact ? focus?.id : nil,
                                      sender: sender, voiceDrafts: voiceDrafts)
                 case .request(let fp):
-                    RequestView(core: core, fingerprint: fp) { openAccepted($0) }
+                    RequestView(core: core, fingerprint: fp,
+                                request: model.requests.first { $0.fingerprint == fp }) { openAccepted($0) }
                 case .invitations:
                     InvitationsView(core: core) { ChatsRoute.request($0) }
                 }

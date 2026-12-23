@@ -227,7 +227,8 @@ final class PixelIconTests: XCTestCase {
 
     func testScenesAndMascotAreBundled() {
         for scene in ["route", "welcome-low", "relay-down", "quiet", "first-key", "words", "words-checked", "key-again",
-                      "locked-key", "second-device", "contacts-back"] {
+                      "locked-key", "second-device", "contacts-back", "wake-up", "contacts-copy", "same-code",
+                      "media-direct", "invitation"] {
             XCTAssertNotNil(Bundle.main.url(forResource: scene, withExtension: "json"), scene)
         }
         XCTAssertNotNil(UIImage(named: "blanche-sleeping"))
