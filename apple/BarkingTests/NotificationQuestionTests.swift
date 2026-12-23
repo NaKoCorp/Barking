@@ -13,6 +13,7 @@ final class NotificationQuestionTests: XCTestCase {
     private var defaults: UserDefaults!
 
     override func setUp() async throws {
+        startWithoutPhrase()
         suite = "test.\(UUID())"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     }

@@ -215,7 +215,8 @@ struct MessageSheetBody: View {
         // Asked again each minute: a sheet left open past an expiry says no more than is true.
         TimelineView(.periodic(from: .now, by: 60)) { context in
             // Rescued: why, and when the copy that left was prepared; a plain line, not a banner.
-            if let rescue = model.rescueVerdict(at: context.date, bundle: .strings(for: locale), locale: locale) {
+            // It must hold until the next time it is asked.
+            if let rescue = model.rescueVerdict(at: context.date + 60, bundle: .strings(for: locale), locale: locale) {
                 Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Space.s2)

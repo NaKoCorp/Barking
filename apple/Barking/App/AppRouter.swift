@@ -216,6 +216,8 @@ final class AppRouter {
         lock?.reload()
         // What waited for the add sheet was for the identity just erased.
         afterAddSheet = nil
+        // So were the words kept for a later check.
+        PhraseMemory.shared.phrase = nil
         eraseState = nil
         state = .onboarding
     }

@@ -11,7 +11,8 @@ extension XCTestCase {
     func startWithoutPhrase(line: UInt = #line) {
         let phrase = PhraseMemory.shared.phrase
         let confirmed = UserDefaults.standard.object(forKey: OnboardingModel.confirmedKey)
-        XCTAssertNil(phrase, "a recovery phrase was left in memory: by a test, or by hand in the app that hosts them", line: line)
+        // Not `XCTAssertNil`: it would print the words.
+        XCTAssertTrue(phrase == nil, "a recovery phrase was left in memory: by a test, or by hand in the app that hosts them", line: line)
         PhraseMemory.shared.phrase = nil
         addTeardownBlock { @MainActor in
             PhraseMemory.shared.phrase = phrase

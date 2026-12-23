@@ -18,6 +18,7 @@ final class DepartureTests: XCTestCase {
     private var suite = ""
 
     override func setUp() async throws {
+        startWithoutPhrase()
         suite = "test.\(UUID())"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     }
@@ -430,5 +431,12 @@ final class DepartureTests: XCTestCase {
         router.restartOnboarding()
         XCTAssertFalse(router.awaitsAddSheet)
         router.addSheetClosed()
+    }
+
+    /// Nor do the words of the erased identity stay in memory, for the next.
+    func testAnEraseForgetsThePhrase() {
+        PhraseMemory.shared.phrase = ["one"]
+        AppRouter(start: .onboarding).restartOnboarding()
+        XCTAssertTrue(PhraseMemory.shared.phrase == nil)
     }
 }
