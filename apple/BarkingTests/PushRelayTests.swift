@@ -107,7 +107,7 @@ final class PushRelayTests: XCTestCase {
         push.authorization = { .notDetermined }
         await push.apply(to: core)
         push.authorization = { status }
-        await OnboardingFlow.askForNotifications(core: core, push: push, request: {})
+        await NotificationQuestion(defaults: UserDefaults(suiteName: "test.\(UUID())")!, push: push, prompt: {}).ask(core)
         return device
     }
 

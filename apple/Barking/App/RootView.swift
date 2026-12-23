@@ -52,6 +52,8 @@ struct MainTabView: View {
     let core: CoreService
     /// The app's one audio owner.
     let focus: AudioFocus
+    /// iOS's question about notifications, when the onboarding could not ask it.
+    private let question: NotificationQuestion
     @State private var tab = Tabs.chats
     /// Syncs while the app is in front (spec iOS messaging §4.2).
     @State private var loop: SyncLoop
@@ -93,7 +95,9 @@ struct MainTabView: View {
         let covered: Bool
     }
 
-    init(core: CoreService, focus: AudioFocus, router: AppRouter, devices: DevicesModel? = nil) {
+    init(core: CoreService, focus: AudioFocus, router: AppRouter, devices: DevicesModel? = nil,
+         question: NotificationQuestion = .shared) {
+        self.question = question
         self.core = core
         self.focus = focus
         _loop = State(initialValue: SyncLoop(core: core))
@@ -177,6 +181,15 @@ struct MainTabView: View {
         }
         .onChange(of: phase) { _, now in
             if now == .background { Task { await root.backgrounded(core) } }
+        }
+        .task(id: RootTrigger(phase: phase, covered: lock.covered)) {
+            guard phase == .active, !lock.covered else { return }
+            // On its own: the prompt makes the app inactive, which ends this task.
+            Task {
+                await question.askIfOwed(core) {
+                    lock.phase == .active && !lock.covered && !router.awaitsAddSheet
+                }
+            }
         }
         // What a share queued (partie G): prepared each time the app comes
         // to the front; left for the processing task when it goes.

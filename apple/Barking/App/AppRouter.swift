@@ -342,6 +342,9 @@ final class AppRouter {
     /// after a restore: it must not cover the sheet).
     private var afterAddSheet: (() -> Void)?
 
+    /// The add sheet is up, or on its way, with work that waits for it.
+    var awaitsAddSheet: Bool { afterAddSheet != nil }
+
     func deferUntilAddSheetCloses(_ work: @escaping () -> Void) { afterAddSheet = work }
 
     /// The add sheet closed (or never came): runs the deferred work once.

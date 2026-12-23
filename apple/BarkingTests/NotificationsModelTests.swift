@@ -15,14 +15,15 @@ final class NotificationsModelTests: XCTestCase {
     }
 
     private func model(_ d: FakeDevice, _ push: PushToken, locked: Bool = false,
-                       request: (@Sendable () async -> Void)? = nil) -> NotificationsModel {
+                       prompt: @escaping @MainActor () async -> Void = {}) -> NotificationsModel {
         let suite = "notifications.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let lock = AppLock(defaults: defaults)
         lock.enabled = locked
         return NotificationsModel(core: CoreService(device: d, runner: DirectRunner()),
-                                  push: push, lock: lock, request: request)
+                                  push: push, lock: lock,
+                                  question: NotificationQuestion(defaults: defaults, push: push, prompt: prompt))
     }
 
     func testStateNoRelayWins() async {
@@ -164,7 +165,7 @@ final class NotificationsModelTests: XCTestCase {
             "BarkingRelayId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "BarkingRelaySealId": "1", "BarkingRelaySealPublic": String(repeating: "5e", count: 1216),
         ]
-        let m = model(d, p, request: { status.value = .authorized })
+        let m = model(d, p, prompt: { status.value = .authorized })
         await m.load()
         XCTAssertEqual(m.state, .notAsked)
         await m.requestPermission()

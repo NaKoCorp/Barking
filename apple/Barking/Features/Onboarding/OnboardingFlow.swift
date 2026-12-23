@@ -1,6 +1,5 @@
 import BarkingKit
 import SwiftUI
-import UserNotifications
 
 /// Onboarding navigation: welcome, then create (names, phrase, confirmation,
 /// lock, and the page that says it is ready), or the choice of a way back,
@@ -92,21 +91,6 @@ struct OnboardingFlow: View {
     private func lockFact(_ core: CoreService) async -> ReadyFacts.Lock {
         ReadyFacts.Lock(await root.refresh(core), method: .current)
     }
-
-    /// Asks iOS for the notification permission, then applies the push guard
-    /// to `core`: it was created while the status was still undetermined, so
-    /// it holds push off, and no foreground transition follows the alert.
-    /// Allowed, the subscriptions are placed at once (`subscribeNow`): a
-    /// phone closed right after onboarding is then already woken.
-    static func askForNotifications(
-        core: CoreService, push: PushToken = .shared,
-        request: @Sendable () async -> Void = {
-            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
-        }
-    ) async {
-        await request()
-        await push.subscribeNow(core)
-    }
 }
 
 @MainActor extension OnboardingModel.RestoreExits {
@@ -117,10 +101,10 @@ struct OnboardingFlow: View {
                   router.becomeReady(core: core)
               },
               requestAddContact: { router.requestAddContact() },
-              askNotifications: { core in Task { await OnboardingFlow.askForNotifications(core: core) } },
+              askNotifications: { core in Task { await NotificationQuestion.shared.ask(core) } },
               askNotificationsAfterSheet: { core in
                   // The alert would land over the add sheet: it waits for it.
-                  router.deferUntilAddSheetCloses { Task { await OnboardingFlow.askForNotifications(core: core) } }
+                  router.deferUntilAddSheetCloses { Task { await NotificationQuestion.shared.ask(core) } }
               })
     }
 }
