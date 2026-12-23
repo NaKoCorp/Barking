@@ -35,7 +35,7 @@ struct ChatsView: View {
     @State private var wake: WakeWatch
     /// This device removed from the account: its banner heads the list.
     @Environment(RemovalWatch.self) private var removal
-    /// This device leaving by its own choice: an erase that failed is said here too.
+    /// This device leaving by its own choice: said here too.
     @Environment(DevicesModel.self) private var devices
     @State private var adding = false
     /// The "New message" picker is open.
@@ -71,8 +71,8 @@ struct ChatsView: View {
                 if showsRemoval {
                     RemovedBanner().listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
-                if devices.departure == .wipeFailed {
-                    EraseFailedBanner().listRowSeparator(.hidden).listRowBackground(Color.surface)
+                if devices.isDeparting {
+                    DepartureRow().listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if exclusion.excluded {
                     ExcludedBanner { showingExclusion = true }
@@ -254,7 +254,7 @@ extension ChatsView {
     private var showsSetup: Bool { stamp.preparing || wake.pending }
 
     private var cards: ChatsCards {
-        ChatsCards(removed: showsRemoval || devices.departure == .wipeFailed, excluded: exclusion.excluded, setup: showsSetup,
+        ChatsCards(removed: showsRemoval || devices.isDeparting, excluded: exclusion.excluded, setup: showsSetup,
                    phrase: PhraseBanner.current != .hidden, offline: model.offline,
                    invitations: model.hiddenCount > 0)
     }

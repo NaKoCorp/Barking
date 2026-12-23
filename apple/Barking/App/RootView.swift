@@ -140,9 +140,16 @@ struct MainTabView: View {
         .environment(removal)
         .environment(devices)
         .task { await removal.watch() }
-        .task(id: devices.departure) { await devices.followHandover() }
+        .task { await devices.watch() }
+        // Both ways: a departure asked for after an erase that failed finds
+        // the core closed too.
+        .onChange(of: router.eraseState) { devices.follow(erase: router.eraseState) }
+        .onChange(of: devices.departure) { devices.follow(erase: router.eraseState) }
         // A wipe stops the voice before its files go.
-        .onAppear { router.player = player }
+        .onAppear {
+            router.player = player
+            router.sender = sender
+        }
         #if BARKING_DEV
         .fullScreenCover(isPresented: $testShare) {
             UITestShareSheet(core: core) { _ in

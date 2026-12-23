@@ -175,6 +175,12 @@ actor QueuedPreparer {
         running?.work.cancel()
     }
 
+    /// The same, once what it was writing is over (an erase).
+    func stopAndWait() async {
+        stop()
+        _ = await running?.work.value
+    }
+
     /// True once `work` ended; false when the caller was cancelled or its
     /// `deadline` came first, `work` then stopped and ended.
     private static func wait(for work: Task<QueuedRun, Never>, stop: Stop,

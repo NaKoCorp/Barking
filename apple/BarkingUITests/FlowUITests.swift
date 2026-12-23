@@ -827,6 +827,25 @@ final class DevicesUITests: XCTestCase {
         XCTAssertTrue(again.buttons["Create my identity"].waitForExistence(timeout: 10))
     }
 
+    /// A departure found at launch is said on Chats and Settings, and goes on
+    /// without Linked devices being opened.
+    func testADepartureFoundAtLaunchIsSaid() throws {
+        for (state, text, button) in [
+            ("handover", "Handing over to iPad…", nil),
+            ("request", "The request has not left this iPhone yet. Nothing was erased: try again.", "Try again"),
+        ] as [(String, String, String?)] {
+            let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestLeaving", state])
+            app.launch()
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 20), "Chats: \(state)")
+            if let button { XCTAssertTrue(app.buttons[button].isHittable, "Chats: \(state)") }
+            app.tabBars.buttons["Settings"].tap()
+            XCTAssertTrue(row.waitUntil { $0.exists && $0.isHittable }, "Settings: \(state)")
+            if let button { XCTAssertTrue(app.buttons[button].isHittable, "Settings: \(state)") }
+            app.terminate()
+        }
+    }
+
     /// Left while it erases, for another tab and a sheet: the welcome screen
     /// comes all the same once it is done.
     func testLeavingTheScreenWhileItErasesEndsOnWelcome() throws {

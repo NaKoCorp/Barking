@@ -494,7 +494,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     private var _leaveCalls = 0
     var leaveCalls: Int { lock.withLock { _leaveCalls } }
+    /// Thrown by `leave` when set.
+    var leaveError: Error?
     func leave() throws {
+        if let leaveError { throw leaveError }
         lock.withLock {
             _leaveCalls += 1
             _leaveReady = true

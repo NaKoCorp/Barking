@@ -13,6 +13,17 @@ final class DepartureTests: XCTestCase {
     private let tablet = MyDeviceInfo(id: "t", name: "iPad", issuedAt: 2, thisDevice: false, admin: false)
     private let linked = MyDeviceInfo(id: "a", name: "iPhone", issuedAt: 1, thisDevice: true, admin: false)
 
+    /// What the app keeps between two launches.
+    private var defaults: UserDefaults!
+    private var suite = ""
+
+    override func setUp() async throws {
+        suite = "test.\(UUID())"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    override func tearDown() async throws { defaults.removePersistentDomain(forName: suite) }
+
     /// An erase the test ends when it wants.
     @MainActor
     private final class Erase {
@@ -41,7 +52,8 @@ final class DepartureTests: XCTestCase {
         let core = CoreService(device: device, runner: DirectRunner())
         let router = AppRouter(start: .ready(core))
         let erase = Erase()
-        let model = DevicesModel(core: core, router: router, owner: { _ in true }, erase: { try await erase.run($0) })
+        let model = DevicesModel(core: core, router: router, owner: { _ in true }, erase: { try await erase.run($0) },
+                                 defaults: defaults)
         return (router, core, model, erase)
     }
 
@@ -108,6 +120,7 @@ final class DepartureTests: XCTestCase {
         defer { window.isHidden = true }
         XCTAssertFalse(isOnWelcome(router))
         device.leaveReadyValue = true
+        _ = await core.sync(reason: .timer)
         try await until("the handover was not followed") { isOnWelcome(router) }
         XCTAssertEqual(erase.runs, 1)
     }
@@ -148,9 +161,14 @@ final class DepartureTests: XCTestCase {
         await model.disconnect()
         XCTAssertEqual(model.departure, .notSent)
         device.depositFails = false
+        // Each retry would queue a request of its own for the expired one.
+        device.leaveExpired = true
+        let before = (syncs: device.syncCalls, leaves: device.leaveCalls)
         async let one: Void = model.finishLeaving()
         async let two: Void = model.finishLeaving()
         _ = await (one, two)
+        XCTAssertEqual(device.syncCalls - before.syncs, 2, "one for the old request, one for the new")
+        XCTAssertEqual(device.leaveCalls - before.leaves, 1)
         XCTAssertEqual(erase.runs, 1)
         XCTAssertEqual(model.departure, .wiped)
     }
@@ -209,5 +227,208 @@ final class DepartureTests: XCTestCase {
         XCTAssertTrue(model.removeFailed)
         await model.opened()
         XCTAssertFalse(model.removeFailed)
+    }
+
+    // MARK: Followed from the tabs
+
+    /// The tabs alone, on Chats.
+    private func tabs(_ router: AppRouter, _ core: CoreService, _ model: DevicesModel) throws -> UIWindow {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "test.\(UUID())"))
+        return try window(MainTabView(core: core, focus: AudioFocus(), router: router, devices: model)
+            .environment(LockController(lock: AppLock(defaults: defaults))).environment(RootController()), router)
+    }
+
+    /// The app killed after the request was queued: the next launch ends it,
+    /// without Linked devices being opened.
+    func testAQueuedRequestIsResumedAtLaunch() async throws {
+        let device = FakeDevice()
+        device.devicesList = [linked]
+        device.leaveReadyValue = true
+        let (router, core, model, erase) = setUp(device)
+        let window = try tabs(router, core, model)
+        defer { window.isHidden = true }
+        try await until("not resumed") { isOnWelcome(router) }
+        XCTAssertEqual(erase.runs, 1)
+    }
+
+    /// The ack of a handover comes with an ordinary sync, long after the launch.
+    func testARequestQueuedByASyncIsResumed() async throws {
+        let device = FakeDevice()
+        device.devicesList = [admin, tablet]
+        let (router, core, model, erase) = setUp(device)
+        let window = try tabs(router, core, model)
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(isOnWelcome(router))
+        device.leaveReadyValue = true
+        _ = await core.sync(reason: .timer)
+        try await until("not resumed") { isOnWelcome(router) }
+        XCTAssertEqual(erase.runs, 1)
+    }
+
+    /// Not sent, then sent by an ordinary sync: it ends by itself.
+    func testARequestSentLaterEndsByItself() async throws {
+        let device = FakeDevice()
+        device.devicesList = [linked]
+        device.depositFails = true
+        let (router, core, model, erase) = setUp(device)
+        await model.load()
+        await model.disconnect()
+        XCTAssertEqual(model.departure, .notSent)
+        let window = try tabs(router, core, model)
+        defer { window.isHidden = true }
+        device.depositFails = false
+        _ = await core.sync(reason: .timer)
+        try await until("never ended") { isOnWelcome(router) }
+        XCTAssertEqual(erase.runs, 1)
+    }
+
+    /// Killed while the root key was on its way: the next launch says the
+    /// handover goes on, then ends it, or says it did not finish.
+    func testAHandoverIsStillToldAfterARelaunch() async throws {
+        for expires in [false, true] {
+            let device = FakeDevice()
+            device.devicesList = [admin, tablet]
+            let (_, _, before, _) = setUp(device)
+            await before.load()
+            await before.handOver(to: tablet)
+            let (router, core, model, erase) = setUp(device)
+            let window = try tabs(router, core, model)
+            defer { window.isHidden = true }
+            try await until("not told") { model.departure == .handingOver(name: "iPad") }
+            if expires { device.transferExpired = true } else { device.leaveReadyValue = true }
+            _ = await core.sync(reason: .timer)
+            try await until("not ended") { expires ? model.departure == .handoverFailed(name: "iPad") : isOnWelcome(router) }
+            XCTAssertEqual(erase.runs, expires ? 0 : 1)
+            XCTAssertNil(defaults.string(forKey: DevicesModel.handoverKey))
+        }
+    }
+
+    /// A request that cannot leave: a look after each sync, never a sync of
+    /// its own, or each would bring the next.
+    func testARequestThatCannotLeaveCausesNoSync() async throws {
+        for expired in [false, true] {
+            let device = FakeDevice()
+            device.devicesList = [linked]
+            device.leaveReadyValue = true
+            device.depositFails = true
+            let (_, core, model, erase) = setUp(device)
+            let watching = Task { await model.watch() }
+            defer { watching.cancel() }
+            try await until("not tried") { model.departure == .notSent }
+            // Its own syncs have been heard of by then.
+            try await Task.sleep(for: .seconds(0.5))
+            XCTAssertLessThanOrEqual(device.syncCalls, 2)
+            if expired { device.leaveExpired = true }
+            let before = (syncs: device.syncCalls, leaves: device.leaveCalls)
+            for _ in 0..<3 {
+                _ = await core.sync(reason: .timer)
+                try await Task.sleep(for: .seconds(0.3))
+            }
+            XCTAssertEqual(device.syncCalls - before.syncs, 3, "only the three asked for here")
+            XCTAssertEqual(device.leaveCalls - before.leaves, expired ? 1 : 0)
+            XCTAssertEqual(model.departure, .notSent)
+            XCTAssertEqual(erase.runs, 0)
+        }
+    }
+
+    /// The same, asked for after an erase that failed.
+    func testADepartureAfterAFailedEraseOffersTheErase() async throws {
+        let device = FakeDevice()
+        device.devicesList = [linked]
+        let (router, core, model, _) = setUp(device)
+        await model.load()
+        let window = try tabs(router, core, model)
+        defer { window.isHidden = true }
+        try? await router.eraseAndRestart { core in
+            await core?.close()
+            throw Boom()
+        }
+        // The tabs have seen the erase fail before the departure starts.
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(model.departure, .idle)
+        await model.disconnect()
+        try await until("not an erase that failed") { model.departure == .wipeFailed }
+    }
+
+    /// "Erase Barking" while the request is sent, or waits to be, and it
+    /// fails: the core is closed, so the row never says that nothing was
+    /// erased.
+    func testAFailedEraseFromElsewhereIsSaidAsOne() async throws {
+        for sending in [true, false] {
+            let device = FakeDevice()
+            device.devicesList = [linked]
+            device.depositFails = true
+            let (router, core, model, _) = setUp(device)
+            await model.load()
+            await model.disconnect()
+            XCTAssertEqual(model.departure, .notSent)
+            let window = try tabs(router, core, model)
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .seconds(0.5))
+            var retry: Task<Void, Never>?
+            if sending {
+                device.syncDelay = 0.5
+                retry = Task { await model.finishLeaving() }
+                try await until("not sending") { model.departure == .sending }
+            }
+            do {
+                try await router.eraseAndRestart { core in
+                    await core?.close()
+                    throw Boom()
+                }
+                XCTFail("it did not fail")
+            } catch {}
+            await retry?.value
+            try await until("not an erase that failed, sending: \(sending)") { model.departure == .wipeFailed }
+            await model.retryWipe()
+            XCTAssertTrue(isOnWelcome(router))
+        }
+    }
+
+    /// Chats and Settings say where a departure stands, as Linked devices does.
+    func testChatsAndSettingsSayWhereItStands() async throws {
+        let states: [(String, String?, (FakeDevice, DevicesModel) async -> Void)] = [
+            ("Something went wrong. Your data is safe.", "OK", { device, model in
+                device.devicesList = [self.linked]
+                device.leaveError = Boom()
+                await model.load()
+                await model.disconnect()
+            }),
+            ("Handing over to iPad…", nil, { _, model in await model.handOver(to: self.tablet) }),
+            ("The handover to iPad did not finish. Nothing was erased: this device is still your admin.", "OK", { device, model in
+                await model.handOver(to: self.tablet)
+                device.transferExpired = true
+                await model.pollHandover()
+            }),
+            ("The request has not left this iPhone yet. Nothing was erased: try again.", "Try again", { device, model in
+                device.devicesList = [self.linked]
+                device.depositFails = true
+                await model.load()
+                await model.disconnect()
+            }),
+        ]
+        for (text, button, reach) in states {
+            let device = FakeDevice()
+            device.devicesList = [admin, tablet]
+            let (router, core, model, _) = setUp(device)
+            await model.load()
+            await reach(device, model)
+            for view in [AnyView(ChatsView(core: core, patience: .zero)), AnyView(SettingsView(core: core))] {
+                let window = try window(view.environment(RemovalWatch(core: core)).environment(model), router)
+                defer { window.isHidden = true }
+                try await until(text) { AccessibilityProbe.find(text, in: window) != nil }
+                if let button { XCTAssertNotNil(AccessibilityProbe.find(button, in: window), "\(text): \(button)") }
+            }
+        }
+    }
+
+    /// A new identity never runs what the erased one left for its add sheet.
+    func testAnEraseForgetsTheWorkOfTheAddSheet() {
+        let router = AppRouter(start: .onboarding)
+        router.deferUntilAddSheetCloses { XCTFail("the erased identity's work ran") }
+        router.restartOnboarding()
+        XCTAssertFalse(router.awaitsAddSheet)
+        router.addSheetClosed()
     }
 }
