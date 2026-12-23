@@ -30,10 +30,10 @@ struct OnboardingFlow: View {
                         RecoverView(model: model) { core in model.lock(core, then: .restore) }
                     case .lock:
                         if let locking = model.locking {
-                            LockIdentityView(core: locking.core, track: locking.then == .ready ? .creation(3) : nil) {
+                            LockIdentityView(core: locking.core, track: locking.then == .ready ? lockTrack : nil) {
                                 switch locking.then {
-                                case .ready: locked(locking.core)
-                                case .restore: recovered(locking.core)
+                                case .ready: await locked(locking.core)
+                                case .restore: await model.recovered(locking.core, exits: exits)
                                 }
                             }
                         }
@@ -50,14 +50,22 @@ struct OnboardingFlow: View {
                 }
         }
         // Unreadable data was erased to link or recover (spec §7.2).
-        .onAppear { if let step = router.takeOnboardingStep() { model.path = [step] } }
-        // The identity was just opened by the lock step, and the page after
-        // it can wait: closed when the app is left, as in the app.
+        .onAppear {
+            model.reopen = { [root] in await root.reopenInFront($0) }
+            if let step = router.takeOnboardingStep() { model.path = [step] }
+        }
+        // The lock step opens the identity, and the pages after it can wait:
+        // closed when the app is left, as in the app.
         .onChange(of: phase) { _, now in
-            guard now == .background, model.path.last == .ready, let core = model.locking?.core else { return }
-            Task { await root.backgrounded(core) }
+            if let core = model.identityToClose(on: now) { Task { await root.backgrounded(core) } }
+            if now == .active, model.path.last == .ready, let core = model.locking?.core {
+                Task { model.updateReady(lock: await lockFact(core)) }
+            }
         }
     }
+
+    /// The check of the phrase put off is not drawn as done.
+    private var lockTrack: Track { .creation(3, skipped: model.phraseConfirmed ? [] : [2]) }
 
     /// The phrase is done (confirmed or "Later"): the lock step, then the ready page.
     private func finish() {
@@ -78,11 +86,6 @@ struct OnboardingFlow: View {
               })
     }
 
-    private func recovered(_ core: CoreService) {
-        let exits = exits
-        Task { await model.recovered(core, exits: exits) }
-    }
-
     private func restoreAction(_ action: RestoreState.Action) {
         let exits = exits
         Task { await model.handle(action, exits: exits) }
@@ -90,8 +93,12 @@ struct OnboardingFlow: View {
 
     /// The lock step is done, whatever came of it: the state is read again,
     /// so that the page says what is.
-    private func locked(_ core: CoreService) {
-        Task { model.showReady(lock: ReadyFacts.Lock(await root.refresh(core), method: .current)) }
+    private func locked(_ core: CoreService) async {
+        model.showReady(lock: await lockFact(core))
+    }
+
+    private func lockFact(_ core: CoreService) async -> ReadyFacts.Lock {
+        ReadyFacts.Lock(await root.refresh(core), method: .current)
     }
 
     /// Asks iOS for the notification permission, then applies the push guard

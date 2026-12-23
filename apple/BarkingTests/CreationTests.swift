@@ -84,6 +84,20 @@ final class CreationTests: XCTestCase {
         }
     }
 
+    /// A step put off is drawn like one to come, with the path to it; the
+    /// place in the sequence does not change.
+    func testASkippedStopIsDim() {
+        let columns = [5, 30, 55, 80]
+        let dots = Track.dots(columns: columns, current: 3, skipped: [2])
+        let kinds = { (range: ClosedRange<Int>) in Set(dots.filter { range.contains($0.x) }.map(\.kind)) }
+        XCTAssertEqual(kinds(4...31), [.route])
+        XCTAssertEqual(kinds(32...56), [.ahead])
+        XCTAssertEqual(kinds(57...77), [.route])
+        XCTAssertEqual(kinds(78...82), [.received])
+        let track = Track.creation(3, skipped: [2]).environment(\.locale, en)
+        XCTAssertNotNil(AccessibilityProbe.element(labelled: "Step 4 of 4: lock", in: track))
+    }
+
     // MARK: The scene of a step
 
     func testAStepShowsItsScene() throws {
@@ -149,13 +163,41 @@ final class CreationTests: XCTestCase {
 
     // MARK: The lock
 
-    private func lockScreen(canProtect: Bool) -> some View {
-        let keys = RootProtectionTests.FakeRootKeys()
+    private func lockScreen(canProtect: Bool, keys: RootProtectionTests.FakeRootKeys = .init(),
+                            onDone: @escaping () async -> Void = {}) -> some View {
         keys.canProtect = canProtect
         let core = CoreService(device: FakeDevice(), runner: DirectRunner())
-        return NavigationStack { LockIdentityView(core: core, track: .creation(3)) {} }
-            .environment(RootController(keys: keys))
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        return NavigationStack { LockIdentityView(core: core, track: .creation(3), onDone: onDone) }
+            .environment(root)
             .environment(\.locale, en)
+    }
+
+    /// A second tap while the next page is prepared: no second prompt, and no
+    /// second page.
+    func testADoubleTapLocksOnce() async throws {
+        for canProtect in [true, false] {
+            let keys = RootProtectionTests.FakeRootKeys()
+            var done = 0
+            var next: CheckedContinuation<Void, Never>?
+            let started = expectation(description: "the next page is being prepared")
+            started.assertForOverFulfill = false
+            let host = AccessibilityProbe.host(lockScreen(canProtect: canProtect, keys: keys) {
+                done += 1
+                started.fulfill()
+                await withCheckedContinuation { next = $0 }
+            })
+            let button = try XCTUnwrap(AccessibilityProbe.find(canProtect ? "Use the passcode" : "Continue", in: host))
+            _ = button.accessibilityActivate()
+            await fulfillment(of: [started], timeout: 5)
+            _ = button.accessibilityActivate()
+            // The second tap's own task has run once these have.
+            for _ in 0..<20 { await Task.yield() }
+            XCTAssertEqual(done, 1, "canProtect: \(canProtect)")
+            XCTAssertEqual(keys.reads, canProtect ? 1 : 0)
+            next?.resume()
+        }
     }
 
     /// Without a passcode nothing gets locked: no picture of a lock.
@@ -301,10 +343,50 @@ final class CreationTests: XCTestCase {
         XCTAssertEqual(model.readyFacts, ReadyFacts(origin: .created, phrase: .notChecked, lock: .phoneOnly))
     }
 
-    /// Killed on the page: the identity is there, the app opens on it.
-    func testTheNextLaunchOpensTheApp() {
-        let state = AppRouter.initialState(opening: { FakeDevice() }, runner: DirectRunner())
-        guard case .ready = state else { return XCTFail("\(state)") }
+    /// The passcode removed in Settings while the page waits: iOS deleted
+    /// the key with it, and "Locked with" is no longer true.
+    func testTheLockFactIsReadAgainOnReturn() async {
+        let device = FakeDevice(), keys = RootProtectionTests.FakeRootKeys()
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        let model = atTheLockStep(confirmed: true)
+        let core = CoreService(device: device, runner: DirectRunner())
+        _ = await root.lockNow(core)
+        model.showReady(lock: ReadyFacts.Lock(await root.refresh(core), method: .passcode))
+        XCTAssertEqual(model.readyFacts?.lock, .locked(.passcode))
+        await root.backgrounded(core)
+        try? keys.delete()
+        model.updateReady(lock: ReadyFacts.Lock(await root.refresh(core), method: .passcode))
+        XCTAssertEqual(model.readyFacts, ReadyFacts(origin: .created, phrase: .checked, lock: .unknown))
+        XCTAssertEqual(model.path, [.lock, .ready])
+    }
+
+    // MARK: Leaving the app
+
+    /// From the lock step to the last page, whichever comes: closed when the
+    /// app is left, and not for the Face ID prompt, which only makes it inactive.
+    func testTheIdentityIsClosedOnlyInTheBackground() {
+        for then in [OnboardingModel.AfterLock.ready, .restore] {
+            let model = phraseModel()
+            XCTAssertNil(model.identityToClose(on: .background), "nothing is locked yet")
+            model.lock(CoreService(device: FakeDevice(), runner: DirectRunner()), then: then)
+            for page in [OnboardingModel.Step.lock, .ready, .restoreResult] {
+                model.path = [.lock, page]
+                XCTAssertNil(model.identityToClose(on: .active))
+                XCTAssertNil(model.identityToClose(on: .inactive), "the prompt is up")
+                XCTAssertTrue(model.identityToClose(on: .background) === model.locking?.core, "\(page)")
+            }
+        }
+    }
+
+    /// Left as Face ID succeeds: what it opens once the app is gone is closed.
+    func testAnIdentityOpenedAfterTheAppIsLeftIsClosed() async {
+        let device = FakeDevice()
+        let root = RootController(keys: RootProtectionTests.FakeRootKeys())
+        root.mayPrompt = { !device.rootCalls.contains("unlock") }
+        _ = await root.lockNow(CoreService(device: device, runner: DirectRunner()))
+        XCTAssertEqual(device.root, .locked)
+        XCTAssertEqual(root.status, .locked)
     }
 
     // MARK: Blanche

@@ -424,6 +424,74 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertEqual(out.events, [])
     }
 
+    /// The app left on the result screen closed the identity, which reading
+    /// the backup needs: "Try again" opens it first. Refused, the screen
+    /// stays as it was, and the next try asks again.
+    func testRetryOpensTheIdentityClosedMeanwhile() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        var allowed = false, asked = 0
+        m.reopen = { _ in asked += 1; return allowed }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(asked, 0)
+        XCTAssertNotNil(m.identityToClose(on: .background))
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(device.restoreDeadlines.count, 1, "nothing is read with the identity closed")
+        allowed = true
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [])
+    }
+
+    /// Left between Face ID and the reading of the backup: the core finds no
+    /// root and says so. The restore waits for the identity, it is not skipped.
+    func testARestoreStartedWhileClosedWaitsForTheIdentity() async {
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotAdmin
+        device.restoreAnswers = [.found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        m.reopen = { _ in device.restoreError = nil; return true }
+        m.lock(core, then: .restore)
+        XCTAssertNotNil(m.identityToClose(on: .background))
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [], "the result is shown before the app opens")
+    }
+
+    /// Runs `before` ahead of each reading of the backup.
+    private struct BeforeRestore: CallRunner {
+        let before: @MainActor @Sendable () -> Void
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            if name == "restore" { await before() }
+            return try body()
+        }
+    }
+
+    /// The same, closed as the reading starts: asked again once open.
+    func testARestoreClosedAsItStartsIsAskedAgain() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.found(contacts: 2)]
+        let m = model(), out = Exits()
+        var left = false
+        let core = CoreService(device: device, runner: BeforeRestore {
+            guard !left else { return }
+            left = true
+            device.restoreError = BarkingError.NotAdmin
+            _ = m.identityToClose(on: .background)
+        })
+        m.reopen = { _ in device.restoreError = nil; return true }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(device.restoreDeadlines.count, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [])
+    }
+
     /// « Ajouter un contact »: ready, then the add sheet; the notification
     /// alert waits for the sheet to close.
     func testAddContactBecomesReadyThenAsksTheSheet() async {

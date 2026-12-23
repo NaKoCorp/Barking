@@ -11,7 +11,8 @@ struct LockIdentityView: View {
     let core: CoreService
     /// The steps of a new identity; nil after a recovery.
     let track: Track?
-    let onDone: () -> Void
+    /// Prepares and shows the next page: the buttons wait for it too.
+    let onDone: () async -> Void
     @Environment(RootController.self) private var root
     @State private var busy = false
 
@@ -70,13 +71,13 @@ struct LockIdentityView: View {
                 .foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
             if root.canProtect {
-                PrimaryButton(method.button, isLoading: busy, identifier: "lock.use") { Task { await lock() } }
+                PrimaryButton(method.button, isLoading: busy, identifier: "lock.use") { Task { await proceed(locking: true) } }
                 Text("Asked again only when you show your code or add a device.")
                     .font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgMuted)
             } else {
                 Banner(kind: .warning, title: "Set a passcode on the iPhone to lock it",
                        message: "Until then, your identity is protected like the phone’s data.")
-                PrimaryButton("Continue", identifier: "lock.continue", action: onDone)
+                PrimaryButton("Continue", isLoading: busy, identifier: "lock.continue") { Task { await proceed(locking: false) } }
             }
         }
         .barkingScreen(spacing: Space.s4)
@@ -86,12 +87,12 @@ struct LockIdentityView: View {
         .navigationBarBackButtonHidden(true)
     }
 
-    private func lock() async {
+    /// One tap: a second one, until the next page is there, does nothing.
+    private func proceed(locking: Bool) async {
         guard !busy else { return }
         busy = true
-        let outcome = await root.lockNow(core)
-        busy = false
-        if outcome == .unlocked { Haptic.success.play() }
-        onDone()
+        defer { busy = false }
+        if locking, await root.lockNow(core) == .unlocked { Haptic.success.play() }
+        await onDone()
     }
 }

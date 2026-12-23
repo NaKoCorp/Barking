@@ -8,17 +8,20 @@ struct Track: View {
     private let stops: [LocalizedStringKey]
     /// From 0.
     private let current: Int
+    private let skipped: Set<Int>
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorSchemeContrast) private var contrast
 
-    init(_ stops: [LocalizedStringKey], current: Int) {
+    /// `skipped`: the stops put off, drawn like those to come.
+    init(_ stops: [LocalizedStringKey], current: Int, skipped: Set<Int> = []) {
         self.stops = stops
         self.current = current
+        self.skipped = skipped
     }
 
     /// Creating an identity: its name, its phrase, the check, the lock.
-    static func creation(_ current: Int) -> Track {
-        Track(["your name", "your phrase", "check", "lock"], current: current)
+    static func creation(_ current: Int, skipped: Set<Int> = []) -> Track {
+        Track(["your name", "your phrase", "check", "lock"], current: current, skipped: skipped)
     }
 
     var body: some View {
@@ -52,7 +55,7 @@ struct Track: View {
         // Without room for every word, the stops keep clear of the edges only.
         let centres = fitting ?? Self.even(from: Space.s4, to: size.width - Space.s4, count: stops.count)
         let columns = centres.map { Int($0 / DotSky.pitch) }
-        context.draw(Self.dots(columns: columns, current: current), left: 0, contrast: contrast)
+        context.draw(Self.dots(columns: columns, current: current, skipped: skipped), left: 0, contrast: contrast)
         let middle = (CGFloat(Self.rows) * DotSky.pitch + Self.height) / 2
         for i in stops.indices where fitting != nil || i == current {
             let stop = (CGFloat(columns[i]) + 0.5) * DotSky.pitch
@@ -87,13 +90,15 @@ struct Track: View {
     }
 
     /// The dots of the track, a stop on each of these columns.
-    static func dots(columns: [Int], current: Int) -> [SkyDrawing.Dot] {
+    static func dots(columns: [Int], current: Int, skipped: Set<Int> = []) -> [SkyDrawing.Dot] {
         let middle = rows / 2
+        /// A stop put off is not behind: it is still to come, and so is the path to it.
+        func light(_ stop: Int) -> SkyKind { stop < current && !skipped.contains(stop) ? .route : .ahead }
         /// How far a stop reaches from its centre: the current one shines.
         func reach(_ stop: Int) -> Int { stop == current ? 2 : 1 }
         var dots: [SkyDrawing.Dot] = []
         for (i, column) in columns.enumerated() {
-            let kind: SkyKind = i == current ? .received : i < current ? .route : .ahead
+            let kind: SkyKind = i == current ? .received : light(i)
             let reached = reach(i)
             for y in -reached...reached {
                 let half = reached - abs(y)
@@ -103,7 +108,8 @@ struct Track: View {
             // One cell clear on each side of the path.
             let start = column + reached + 2, end = columns[i + 1] - reach(i + 1) - 2
             guard start <= end else { continue }
-            for x in start...end { dots.append(.init(x: x, y: middle, kind: i < current ? .route : .ahead)) }
+            let path: SkyKind = i + 1 == current ? .route : light(i + 1)
+            for x in start...end { dots.append(.init(x: x, y: middle, kind: path)) }
         }
         return dots
     }
