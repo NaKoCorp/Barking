@@ -34,7 +34,7 @@ struct AddContactView: View {
             if let contact = model.added {
                 // Its own dismiss: a match closes the sheet, as it goes back
                 // from a conversation.
-                SafetyCodeView(core: core, contact: contact, inviteResult: model.inviteResult)
+                SafetyCodeView(core: core, contact: contact, known: model.known, inviteResult: model.inviteResult)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Later", action: onDone).accessibilityIdentifier("addContact.later")

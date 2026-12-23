@@ -80,9 +80,9 @@ final class DataSceneTests: XCTestCase {
 
     // MARK: When: Safety code
 
-    private func safety(_ d: FakeDevice, verified: Bool = false, known: Bool? = nil) -> ContactModel {
+    private func safety(_ d: FakeDevice, verified: Bool = false, known: KnownContact? = nil) -> ContactModel {
         d.contactList = [Contact(fingerprint: contact, alias: nil, displayName: "Maya", verified: verified, inviteLine: .none)]
-        return ContactModel(contact: contact, core: core(d), verified: known)
+        return ContactModel(contact: contact, core: core(d), known: known)
     }
 
     func testSameCodeOnlyBeforeAnAnswer() async {
@@ -96,6 +96,21 @@ final class DataSceneTests: XCTestCase {
             XCTAssertEqual(m.drawsScene(after: refused), false, "a banner is right under it")
         }
         m.mismatch()
+        XCTAssertEqual(m.drawsScene(after: nil), false)
+    }
+
+    /// The same warning, whether the card was found too old with the add or
+    /// when the invitation is sent again.
+    func testSameCodeNotWithACardTooOldToInvite() async {
+        let d = FakeDevice()
+        let m = safety(d)
+        await m.load()
+        d.inviteError = .TooSoon(retryAt: 1)
+        await m.resend()
+        XCTAssertEqual(m.drawsScene(after: nil), true, "only a date")
+        d.inviteError = .StaleCard
+        await m.resend()
+        XCTAssertTrue(m.resendStaleCard)
         XCTAssertEqual(m.drawsScene(after: nil), false)
     }
 
@@ -114,8 +129,8 @@ final class DataSceneTests: XCTestCase {
 
     /// The list and the conversation know it already: the page opens right.
     func testSameCodeTakesWhatIsKnown() {
-        XCTAssertEqual(safety(FakeDevice(), known: true).drawsScene(after: nil), false)
-        XCTAssertEqual(safety(FakeDevice(), known: false).drawsScene(after: nil), true)
+        XCTAssertEqual(safety(FakeDevice(), known: KnownContact(name: "Maya", verified: true)).drawsScene(after: nil), false)
+        XCTAssertEqual(safety(FakeDevice(), known: KnownContact(name: "Maya", verified: false)).drawsScene(after: nil), true)
     }
 
     func testSameCodeOfAContactThatCannotBeRead() async {
@@ -253,26 +268,226 @@ final class DataSceneTests: XCTestCase {
         }
     }
 
-    /// On a 375 × 667 iPhone, whose status bar is 20 pt high, the whole
-    /// safety code is on the first screen, with a name on two lines too.
+    // MARK: The first screen of a small iPhone
+
+    /// The longest name a contact can choose, 64 bytes: three title lines.
+    private static let longName = "Maximilienne Alexandrina Montenegro de Albuquerque Cavalcanti II"
+
+    /// The screen of a 375 × 667 iPhone, whose status bar is 20 pt high,
+    /// whatever the simulator: under a taller bar, a window as much taller.
+    private func small(_ root: some View) throws -> UIWindow {
+        let window = try window(root, width: 375, height: 667)
+        window.frame.size.height += window.safeAreaInsets.top - 20
+        window.layoutIfNeeded()
+        XCTAssertEqual(window.safeAreaInsets.bottom, 0)
+        return window
+    }
+
+    /// Where an element ends on that iPhone.
+    private func end(of element: NSObject, in window: UIWindow) -> CGFloat {
+        element.accessibilityFrame.maxY - window.safeAreaInsets.top + 20
+    }
+
+    private func safetyCode(_ name: String, _ locale: Locale, known: KnownContact? = nil) throws -> UIWindow {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: contact, alias: nil, displayName: name, verified: false, inviteLine: .none)]
+        let page = NavigationStack { SafetyCodeView(core: core(d), contact: contact, known: known, onMessage: {}) }
+        return try small(page.environment(\.locale, locale))
+    }
+
+    private let code = Array(repeating: "12345", count: 12).joined(separator: ", ")
+
+    /// The whole safety code is on the first screen; the scene is there when
+    /// the name leaves it room, and gives way when it does not.
     func testTheSafetyCodeStaysOnTheFirstScreen() async throws {
+        XCTAssertEqual(Self.longName.utf8.count, 64)
         _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on")) // switches accessibility on
-        let code = Array(repeating: "12345", count: 12).joined(separator: ", ")
         for locale in [en, fr] {
-            for name in ["Sam", "Maximilienne de La Tour d’Auvergne"] {
-                let d = FakeDevice()
-                d.contactList = [Contact(fingerprint: contact, alias: nil, displayName: name, verified: false, inviteLine: .none)]
-                let page = NavigationStack { SafetyCodeView(core: core(d), contact: contact, onMessage: {}) }
-                let small = try window(page.environment(\.locale, locale), width: 375, height: 667)
-                defer { small.isHidden = true }
-                let title = try XCTUnwrap(SkyScene.load("same-code")).title(locale)
-                try await until("the page is not drawn") {
-                    AccessibilityProbe.find(code, in: small) != nil && AccessibilityProbe.find(title, in: small) != nil
+            let title = try XCTUnwrap(SkyScene.load("same-code")).title(locale)
+            for (name, drawn) in [("Sam", true), ("Maximilienne de La Tour d’Auvergne", true), (Self.longName, false)] {
+                for known in [nil, KnownContact(name: name, verified: false)] {
+                    let small = try safetyCode(name, locale, known: known)
+                    defer { small.isHidden = true }
+                    let what = "\(name) \(locale.identifier) \(known == nil ? "read" : "known")"
+                    try await until("\(what): the scene is \(drawn ? "missing" : "there")") {
+                        AccessibilityProbe.find(self.code, in: small) != nil
+                            && (AccessibilityProbe.find(title, in: small) != nil) == drawn
+                    }
+                    let grid = try XCTUnwrap(AccessibilityProbe.find(code, in: small))
+                    XCTAssertLessThanOrEqual(end(of: grid, in: small), 667, what)
                 }
-                let grid = try XCTUnwrap(AccessibilityProbe.find(code, in: small)).accessibilityFrame
-                let bar = small.safeAreaInsets.top
-                XCTAssertLessThanOrEqual(grid.maxY - bar + 20, 667, "\(name) \(locale.identifier)")
-                print("Data scene: the code ends at \(grid.maxY - bar + 20)")
+            }
+        }
+    }
+
+    /// The list and the conversation know the name: the page opens as it
+    /// stays, with the scene or without it.
+    func testTheSafetyCodeOpensWhereItStays() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let above = "Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you."
+        for name in ["Sam", Self.longName] {
+            let small = try safetyCode(name, en, known: KnownContact(name: name, verified: false))
+            defer { small.isHidden = true }
+            var places: [String: Set<CGFloat>] = [:]
+            var loaded = 0
+            try await until("the page is not drawn") {
+                for text in [above, "The numbers match"] {
+                    guard let found = AccessibilityProbe.find(text, in: small) else { continue }
+                    places[text, default: []].insert(found.accessibilityFrame.minY.rounded())
+                }
+                if AccessibilityProbe.find(self.code, in: small) != nil { loaded += 1 }
+                return loaded > 10
+            }
+            XCTAssertEqual(places.count, 2)
+            for (text, seen) in places { XCTAssertEqual(seen.count, 1, "\(name): \(text) moves: \(seen.sorted())") }
+        }
+    }
+
+    /// The keyboard of the alias covers part of the screen: the scene neither
+    /// leaves for it nor comes back when it goes.
+    func testTheKeyboardDoesNotMoveTheScene() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let title = try XCTUnwrap(SkyScene.load("same-code")).title(en)
+        let small = try safetyCode("Sam", en, known: KnownContact(name: "Sam", verified: false))
+        defer { small.isHidden = true }
+        try await until("the page is not drawn") {
+            AccessibilityProbe.find(self.code, in: small) != nil && AccessibilityProbe.find(title, in: small) != nil
+        }
+        small.rootViewController?.additionalSafeAreaInsets.bottom = 300
+        for _ in 0..<10 {
+            small.layoutIfNeeded()
+            try await Task.sleep(for: .seconds(0.05))
+            XCTAssertNotNil(AccessibilityProbe.find(title, in: small), "it leaves")
+        }
+    }
+
+    /// The first element with this identifier.
+    private func element(_ id: String, in o: NSObject) -> NSObject? {
+        let read = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        if o.responds(to: read), o.value(forKey: "accessibilityIdentifier") as? String == id { return o }
+        let count = o.accessibilityElementCount()
+        if count != NSNotFound {
+            for i in 0..<count {
+                if let child = o.accessibilityElement(at: i) as? NSObject, let hit = element(id, in: child) { return hit }
+            }
+        }
+        for view in (o as? UIView)?.subviews ?? [] { if let hit = element(id, in: view) { return hit } }
+        return nil
+    }
+
+    /// The first switch of Notifications and of Media is above the tab bar.
+    func testTheFirstSwitchStaysOnTheFirstScreen() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let d = FakeDevice()
+        let push = PushToken()
+        push.info = ["BarkingRelayHost": "relay.local"]
+        push.authorization = { .authorized }
+        let media = MediaSettingsModel(core: core(d))
+        await media.load()
+        let pages = [("wake-up", "notifications.instant", AnyView(NotificationsView(core: core(d), push: push))),
+                     ("media-direct", "media.use", AnyView(MediaSettingsView(core: core(d), model: media)))]
+        for locale in [en, fr] {
+            for (id, toggle, page) in pages {
+                let small = try small(NavigationStack { page }.environment(\.locale, locale))
+                defer { small.isHidden = true }
+                let title = try XCTUnwrap(SkyScene.load(id)).title(locale)
+                try await until("\(id) is not drawn") {
+                    AccessibilityProbe.find(title, in: small) != nil && self.element(toggle, in: small) != nil
+                }
+                // The tab bar of iOS 26 and its margin take 83 pt at most.
+                let found = try XCTUnwrap(element(toggle, in: small))
+                XCTAssertGreaterThan(found.accessibilityFrame.height, 0)
+                XCTAssertLessThanOrEqual(end(of: found, in: small), 667 - 83, "\(toggle) \(locale.identifier)")
+            }
+        }
+    }
+
+    // MARK: What the screen that opens the page knows
+
+    /// Opens what a control leads to, the way VoiceOver does, once the core
+    /// answers no more: only what is handed over can then draw the scene.
+    private func open(_ control: @escaping () -> NSObject?, after silence: () -> Void) async throws {
+        try await until("no control") { control() != nil }
+        silence()
+        XCTAssertEqual(control()?.accessibilityActivate(), true)
+    }
+
+    private func starting(_ label: String, in o: NSObject) -> NSObject? {
+        if o.isAccessibilityElement, o.accessibilityLabel?.hasPrefix(label) == true { return o }
+        let count = o.accessibilityElementCount()
+        if count != NSNotFound {
+            for i in 0..<count {
+                if let child = o.accessibilityElement(at: i) as? NSObject, let hit = starting(label, in: child) { return hit }
+            }
+        }
+        for view in (o as? UIView)?.subviews ?? [] { if let hit = starting(label, in: view) { return hit } }
+        return nil
+    }
+
+    private func hosted(_ view: some View) throws -> UIWindow {
+        try window(view.environment(AppRouter(start: .onboarding)).environment(\.locale, en), width: 390, height: 844)
+    }
+
+    private func expectScene(_ id: String, in window: UIWindow, line: UInt = #line) async throws {
+        let title = try XCTUnwrap(SkyScene.load(id)).title(en)
+        try await until("\(id): the page was told nothing", line: line) { AccessibilityProbe.find(title, in: window) != nil }
+    }
+
+    private func maya() -> FakeDevice {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: contact, alias: nil, displayName: "Maya", verified: false, inviteLine: .none)]
+        return d
+    }
+
+    private func lea() -> FakeDevice {
+        let d = FakeDevice()
+        d.requestList = [ContactRequestInfo(fingerprint: contact, displayName: "Léa", firstSeen: 1_000, lastSeen: 2_000,
+                                            inviteCount: 1, pendingMessages: 0, hidden: false, unseen: false, nameClash: false)]
+        return d
+    }
+
+    func testContactsHandsOverTheContact() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let d = maya()
+        let list = try hosted(ContactsView(core: core(d)))
+        defer { list.isHidden = true }
+        try await open({ self.starting("Maya", in: list) }) { d.contactsError = NSError(domain: "test", code: 1) }
+        try await expectScene("same-code", in: list)
+    }
+
+    func testContactsHandsOverTheRequest() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let d = lea()
+        let list = try hosted(ContactsView(core: core(d)))
+        defer { list.isHidden = true }
+        try await open({ self.element("contacts.invitations", in: list) }) {}
+        try await open({ self.element("invitations.row.zab2-2cc", in: list) }) { d.requestsError = .NotFound }
+        try await expectScene("invitation", in: list)
+    }
+
+    func testChatsHandsOverTheRequest() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let d = lea()
+        let list = try hosted(ChatsView(core: core(d)))
+        defer { list.isHidden = true }
+        try await open({ self.element("chats.request.zab2-2cc", in: list) }) { d.requestsError = .NotFound }
+        try await expectScene("invitation", in: list)
+    }
+
+    /// By its title, and by "Verify now".
+    func testTheConversationHandsOverTheContact() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        for way in ["header", "Verify now"] {
+            let d = maya()
+            let chat = try hosted(NavigationStack { ConversationView(core: core(d), contact: contact) })
+            defer { chat.isHidden = true }
+            let control = { way == "header" ? self.element("conversation.header", in: chat) : self.starting(way, in: chat) }
+            // Its banner says that the contact was read.
+            try await until("the contact is not read") { self.starting("Verify now", in: chat) != nil }
+            try await open(control) { d.contactsError = NSError(domain: "test", code: 1) }
+            let title = try XCTUnwrap(SkyScene.load("same-code")).title(en)
+            try await until("\(way): the page was told nothing") {
+                chat.windowScene?.windows.contains { AccessibilityProbe.find(title, in: $0) != nil } == true
             }
         }
     }
@@ -336,6 +551,47 @@ final class DataSceneTests: XCTestCase {
         }
         XCTAssertFalse(memory.hasTold("wake-up"), "each scene has its own story")
         XCTAssertFalse(DataSceneMemory().hasTold(id), "a new opening tells it again")
+    }
+
+    /// At a large text size a scene whose labels do not fit is not drawn:
+    /// its story is still to tell, at a size where it fits.
+    func testASceneThatDoesNotFitIsNotTold() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let id = "contacts-copy"
+        XCTAssertEqual(height(id, true, .xxxLarge, en, width: 335), 40, "it fits: another scene is needed here")
+        let memory = DataSceneMemory()
+        let page = Page(id: id, shown: true, memory: memory).environment(\.locale, en)
+        let large = try window(page.dynamicTypeSize(.xxxLarge))
+        defer { large.isHidden = true }
+        for _ in 0..<10 {
+            try await Task.sleep(for: .seconds(0.05))
+            XCTAssertFalse(memory.hasTold(id), "never drawn, and told")
+        }
+        let usual = try window(page)
+        defer { usual.isHidden = true }
+        try await until("its story does not begin") { memory.hasTold(id) }
+    }
+
+    /// Under the lock's cover nobody sees a scene: its story waits.
+    func testAStoryWaitsForTheLock() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let suite = "barking.tests.data-scene"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "barking.lock.enabled")
+        let lock = LockController(lock: AppLock(defaults: defaults), owner: { _ in false })
+        XCTAssertTrue(lock.covered)
+        let memory = DataSceneMemory()
+        let page = try window(Page(id: "invitation", shown: true, memory: memory).environment(lock).environment(\.locale, en))
+        defer { page.isHidden = true }
+        for _ in 0..<10 {
+            try await Task.sleep(for: .seconds(0.05))
+            XCTAssertFalse(memory.hasTold("invitation"), "told behind the cover")
+        }
+        lock.unlock()
+        lock.phaseChanged(to: .active)
+        XCTAssertFalse(lock.covered)
+        try await until("its story does not begin") { memory.hasTold("invitation") }
     }
 
     // MARK: Nothing jumps

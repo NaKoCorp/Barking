@@ -25,27 +25,40 @@ final class DataSceneMemory {
 /// and nothing is drawn, so that the screen does not move when it is. Once
 /// false, the scene is gone for this visit, even if the condition changes
 /// again: coming in, it would push down what the person is reading.
+///
+/// `fits`: the screen has room for it beside what matters more. Nil, not
+/// measured yet, is as a condition not known yet; false, it is not drawn.
 struct DataScene: View {
     private let id: String
     private let shown: Bool?
+    private let fits: Bool?
     private let gap: CGFloat
     private let memory: DataSceneMemory
     @State private var gone = false
     @State private var place = ScrollPlace()
 
-    init(_ id: String, shown: Bool?, gap: CGFloat = Space.s4, memory: DataSceneMemory = .shared) {
+    init(_ id: String, shown: Bool?, fits: Bool? = true, gap: CGFloat = Space.s4, memory: DataSceneMemory = .shared) {
         self.id = id
         self.shown = shown
+        self.fits = fits
         self.gap = gap
         self.memory = memory
     }
 
+    /// The room a scene takes with its `gap`, where its labels fit.
+    static func room(_ id: String, gap: CGFloat) -> CGFloat {
+        SkyScene.kept(id).map { CGFloat($0.drawing.rows) * DotSky.pitch + gap } ?? 0
+    }
+
+    private var isOut: Bool { gone || shown == false || fits == false }
+    private var waits: Bool { shown == nil || fits == nil }
+
     var body: some View {
         VStack(spacing: 0) {
-            if !gone, shown != false, let scene = SkyScene.kept(id) {
-                SkyView(scene, play: .once, showsKey: false, waits: shown == nil, gap: gap, told: memory.binding(id))
-                    .opacity(shown == nil ? 0 : 1)
-                    .accessibilityHidden(shown == nil)
+            if !isOut, let scene = SkyScene.kept(id) {
+                SkyView(scene, play: .once, showsKey: false, waits: waits, gap: gap, told: memory.binding(id))
+                    .opacity(waits ? 0 : 1)
+                    .accessibilityHidden(waits)
             }
         }
         .frame(maxWidth: .infinity)
@@ -53,7 +66,7 @@ struct DataScene: View {
         .onGeometryChange(for: ScrollPlace.Spot.self) {
             ScrollPlace.Spot(height: $0.size.height, past: $0.bounds(of: .scrollView)?.minY ?? 0)
         } action: { old, new in
-            if gone || shown == false { place.keep(from: old, to: new) }
+            if isOut { place.keep(from: old, to: new) }
         }
         .onChange(of: shown, initial: true) { _, now in if now == false { gone = true } }
     }

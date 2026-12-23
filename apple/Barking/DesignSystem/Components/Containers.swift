@@ -275,10 +275,21 @@ extension View {
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.s2)
                 .padding(.bottom, Space.section)
+                .coordinateSpace(.barkingContent)
         }
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, tabRoot ? 96 : 0, for: .scrollContent)
         .background(Color.surface)
+    }
+
+    /// Where this view of a `barkingScreen` ends, and how much the screen
+    /// shows: the same at any scroll position. `id` is what the place
+    /// depends on: another one is measured again.
+    func onFirstScreen<ID: Equatable & Sendable>(id: ID, _ action: @escaping (FirstScreenSpot<ID>) -> Void) -> some View {
+        onGeometryChange(for: FirstScreenSpot<ID>.self) { proxy in
+            FirstScreenSpot(id: id, end: proxy.frame(in: .barkingContent).maxY,
+                            screen: proxy.bounds(of: .scrollView)?.height ?? 0)
+        } action: { action($0) }
     }
 
     /// The screen's call to action, pinned above the keyboard and the home
@@ -295,6 +306,19 @@ extension View {
                 .overlay(alignment: .top) { Rectangle().fill(Color.border).frame(height: 1) }
         }
     }
+}
+
+/// The end of a view, from the top of what its `barkingScreen` scrolls.
+struct FirstScreenSpot<ID: Equatable & Sendable>: Equatable, Sendable {
+    let id: ID
+    let end: CGFloat
+    /// The height shown between the bars; 0 before the screen has one.
+    let screen: CGFloat
+}
+
+extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
+    /// What a `barkingScreen` scrolls, from its top.
+    fileprivate static var barkingContent: NamedCoordinateSpace { .named("barkingScreen.content") }
 }
 
 #if DEBUG

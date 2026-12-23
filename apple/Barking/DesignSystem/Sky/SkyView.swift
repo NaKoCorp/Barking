@@ -91,6 +91,7 @@ struct SkyPlayer<ID: Equatable>: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(LockController.self) private var lock: LockController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var shown = false
@@ -99,7 +100,7 @@ struct SkyPlayer<ID: Equatable>: View {
     @State private var clock = SkyClock()
 
     private var stage: SkyStage {
-        SkyStage(shown: shown, seen: seen, active: scenePhase == .active, waits: waits,
+        SkyStage(shown: shown, seen: seen, active: scenePhase == .active && lock?.covered != true, waits: waits,
                  reduceMotion: reduceMotion, lowPower: lowPower, testsOff: Motion.testsOff)
     }
 
@@ -489,7 +490,7 @@ enum SkyCorner: CaseIterable {
 struct SkyStage: Equatable {
     /// The view is on a screen, and half of it in its scroll view.
     var shown = false, seen = false
-    /// The app is in front.
+    /// The app is in front, and not under the cover of its lock.
     var active = false
     /// Another scene of the screen plays first.
     var waits = false
@@ -500,8 +501,10 @@ struct SkyStage: Equatable {
     var runs: Bool { shown && seen && active && !waits && !isStill }
 
     /// At least half of a view of this size is within `bounds`, what its
-    /// scroll view shows; nil when it is in none.
+    /// scroll view shows; nil when it is in none. A sky that did not fit has
+    /// no size, and nobody sees it.
     static func sees(_ size: CGSize, in bounds: CGRect?) -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
         guard let bounds else { return true }
         let part = CGRect(origin: .zero, size: size).intersection(bounds)
         return !part.isNull && part.width * part.height * 2 >= size.width * size.height

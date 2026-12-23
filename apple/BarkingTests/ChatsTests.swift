@@ -149,6 +149,8 @@ final class AddContactModelTests: XCTestCase {
         XCTAssertEqual(try me.contacts().count, 1)
         // The sheet goes on to this contact's safety code.
         XCTAssertEqual(m.added, try me.contacts().first?.fingerprint)
+        let read = try XCTUnwrap(me.contacts().first)
+        XCTAssertEqual(m.known, KnownContact(name: read.alias ?? read.displayName, verified: false), "its page opens as it stays")
         XCTAssertNotNil(m.added)
     }
 

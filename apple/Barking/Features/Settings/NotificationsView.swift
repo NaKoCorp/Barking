@@ -7,8 +7,8 @@ struct NotificationsView: View {
     @Environment(\.openURL) private var openURL
     @State private var model: NotificationsModel
 
-    init(core: CoreService) {
-        _model = State(initialValue: NotificationsModel(core: core))
+    init(core: CoreService, push: PushToken = .shared) {
+        _model = State(initialValue: NotificationsModel(core: core, push: push))
     }
 
     private var switchEnabled: Bool { model.state == .on || model.state == .off }

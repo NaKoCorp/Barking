@@ -78,7 +78,7 @@ struct ContactsView: View {
                 switch route {
                 case .contact(let fingerprint):
                     SafetyCodeView(core: core, contact: fingerprint,
-                                   verified: model.rows.first { $0.fingerprint == fingerprint }?.verified) {
+                                   known: model.known(fingerprint)) {
                         router.openConversation(with: fingerprint)
                     }
                 case .invitations:

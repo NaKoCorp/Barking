@@ -34,6 +34,16 @@ struct SafetyCodeView: View {
     @State private var showsMyCode = false
     /// A resend is under way: a second tap must not start another.
     @State private var resending = false
+    /// Where the safety code ends, under this name, and the room its scene
+    /// takes above it.
+    @State private var codeEnd: FirstScreenSpot<String>?
+    @State private var sceneHeight: CGFloat = 0
+    /// The most the screen showed: the keyboard of the alias takes a part of
+    /// it, and must not send the scene away.
+    @State private var screenHeight: CGFloat = 0
+    /// The scene had no room under the name the page had: another name does
+    /// not bring it in above what the person is typing.
+    @State private var sceneLeftOut = false
     /// The invitation sent with the add, when shown right after it.
     private let inviteResult: AddContactModel.InviteResult?
     /// Opened from Contacts: "Send a message" opens the conversation.
@@ -43,13 +53,12 @@ struct SafetyCodeView: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
-    /// `verified`: the contact's mark, where it is known already.
-    init(core: CoreService, contact: String, verified: Bool? = nil,
+    init(core: CoreService, contact: String, known: KnownContact? = nil,
          inviteResult: AddContactModel.InviteResult? = nil, onMessage: (() -> Void)? = nil) {
         self.core = core
         self.inviteResult = inviteResult
         self.onMessage = onMessage
-        _model = State(initialValue: ContactModel(contact: contact, core: core, verified: verified))
+        _model = State(initialValue: ContactModel(contact: contact, core: core, known: known))
     }
 
     var body: some View {
@@ -58,7 +67,8 @@ struct SafetyCodeView: View {
                 AvatarEditor(name: model.name, fingerprint: model.contact)
                 ScreenTitle("Compare with \(model.name)", size: 22)
                 VStack(alignment: .leading, spacing: 0) {
-                    DataScene("same-code", shown: model.drawsScene(after: inviteResult), gap: Space.s3)
+                    DataScene("same-code", shown: model.drawsScene(after: inviteResult), fits: sceneFits, gap: Space.s3)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sceneHeight = $0 }
                     Text("Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you.")
                         .font(.bBody).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -183,6 +193,15 @@ struct SafetyCodeView: View {
         .sheet(isPresented: $showsMyCode) { myCode }
     }
 
+    /// The scene gives way to the code: a long name can leave room for only
+    /// one of the two on the first screen. Nil until the page is laid out
+    /// under the contact's name. The same answer with the scene and without.
+    private var sceneFits: Bool? {
+        if sceneLeftOut { return false }
+        guard let codeEnd, !codeEnd.id.isEmpty, codeEnd.id == model.name, screenHeight > 0 else { return nil }
+        return codeEnd.end - sceneHeight + DataScene.room("same-code", gap: Space.s3) <= screenHeight
+    }
+
     /// What came of the invitation sent with the add (design decision 5);
     /// nothing when it went.
     @ViewBuilder private var inviteNotice: some View {
@@ -265,6 +284,10 @@ struct SafetyCodeView: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("Verify")
             CodeGrid(groups: model.groups)
+                .onFirstScreen(id: model.name) { spot in
+                    codeEnd = spot
+                    screenHeight = max(screenHeight, spot.screen)
+                }
             HStack {
                 Rectangle().fill(Color.border).frame(height: 1)
                 Text("fingerprint").font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
@@ -371,6 +394,7 @@ extension SafetyCodeView {
     /// "Saved" only once the core holds the alias; otherwise say so.
     fileprivate func saveAlias() async {
         let wanted = aliasDraft.trimmingCharacters(in: .whitespaces)
+        if sceneFits == false { sceneLeftOut = true }
         await model.rename(aliasDraft)
         aliasSaved = model.alias == wanted
         aliasFailed = !aliasSaved
