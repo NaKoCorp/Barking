@@ -319,12 +319,14 @@ final class AddContactModel {
             } else if let text {
                 fp = try await core.addContact(text: text, alias: a.isEmpty ? nil : a)
             }
-            // The invitation is settled before `added` is set: the safety
-            // code then opens with its notice, not one that pops in.
-            if invites, let fp { inviteResult = await invite(fp) }
+            // Before the invitation, whose sync takes the database: a read
+            // that begins just then waits for it, and gives up (`Locked`).
             if let contact = try? await core.contacts().first(where: { $0.fingerprint == fp }) {
                 known = KnownContact(name: contact.alias ?? contact.displayName, verified: contact.verified)
             }
+            // The invitation is settled before `added` is set: the safety
+            // code then opens with its notice, not one that pops in.
+            if invites, let fp { inviteResult = await invite(fp) }
             added = fp
             preview = nil
             return true

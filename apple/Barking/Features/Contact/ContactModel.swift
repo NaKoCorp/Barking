@@ -53,6 +53,9 @@ final class ContactModel {
     /// Whether the mark is known: nil until the contact is read, false when
     /// it cannot be.
     private var markKnown: Bool?
+    /// The contact was read, whatever came of it: its name, which may be
+    /// empty, is the one the page keeps.
+    var wasRead: Bool { markKnown != nil }
 
     init(contact: String, core: CoreService, known: KnownContact? = nil, now: @escaping () -> Date = Date.init,
          slowAfter: Duration = .seconds(1)) {

@@ -175,6 +175,18 @@ final class AddContactModelTests: XCTestCase {
         XCTAssertEqual(m.inviteResult, .sent)
     }
 
+    /// The sync that carries the invitation takes the database: a read that
+    /// comes as it starts waits for it, and gives up. The contact is read first.
+    func testAddReadsTheContactBeforeTheInvitationsSync() async throws {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "fp-new", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
+        d.onInvite = { [weak d] _ in d?.contactsError = BarkingError.Locked }
+        let m = try await previewing(d)
+        _ = await m.add(alias: "")
+        XCTAssertEqual(d.invited, ["fp-new"])
+        XCTAssertEqual(m.known, KnownContact(name: "Bob", verified: false))
+    }
+
     func testAddWithoutInvitation() async throws {
         let d = FakeDevice()
         let m = try await previewing(d)

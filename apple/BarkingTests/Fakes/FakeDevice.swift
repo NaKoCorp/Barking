@@ -132,7 +132,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         if let addError { throw addError }
         return "fp-new"
     }
-    func addContact(card: String, alias: String?) throws -> String { "fp-new" }
+    func addContact(card: String, alias: String?) throws -> String {
+        Thread.sleep(forTimeInterval: addDelay)
+        return "fp-new"
+    }
     func contactCardBytes() throws -> Data { Data([1, 2, 3]) }
     func contactCard(displayName: String) throws -> String { "barking1:abc" }
     func setAlias(contact: String, alias: String) throws {}

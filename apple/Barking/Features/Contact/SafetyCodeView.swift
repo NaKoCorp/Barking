@@ -35,14 +35,14 @@ struct SafetyCodeView: View {
     /// A resend is under way: a second tap must not start another.
     @State private var resending = false
     /// Where the safety code ends, under this name, and the room its scene
-    /// takes above it.
+    /// takes above it: nil until each is measured.
     @State private var codeEnd: FirstScreenSpot<String>?
-    @State private var sceneHeight: CGFloat = 0
+    @State private var sceneHeight: CGFloat?
     /// The most the screen showed: the keyboard of the alias takes a part of
     /// it, and must not send the scene away.
     @State private var screenHeight: CGFloat = 0
-    /// The scene had no room under the name the page had: another name does
-    /// not bring it in above what the person is typing.
+    /// The scene had no room, and stays out for this visit: neither another
+    /// name nor a keyboard that goes brings it in above what is being read.
     @State private var sceneLeftOut = false
     /// The invitation sent with the add, when shown right after it.
     private let inviteResult: AddContactModel.InviteResult?
@@ -65,7 +65,7 @@ struct SafetyCodeView: View {
         Group {
             VStack(alignment: .leading, spacing: Space.s3) {
                 AvatarEditor(name: model.name, fingerprint: model.contact)
-                ScreenTitle("Compare with \(model.name)", size: 22)
+                ScreenTitle(model.name.isEmpty ? "Compare with this contact" : "Compare with \(model.name)", size: 22)
                 VStack(alignment: .leading, spacing: 0) {
                     DataScene("same-code", shown: model.drawsScene(after: inviteResult), fits: sceneFits, gap: Space.s3)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sceneHeight = $0 }
@@ -119,6 +119,12 @@ struct SafetyCodeView: View {
             }
         }
         .barkingScreen()
+        // Once the page is laid out: it is measured more than once as it opens.
+        .task(id: sceneFits) {
+            guard sceneFits == false, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            // Not when it leaves for another reason: it may come back.
+            if model.drawsScene(after: inviteResult) != false { sceneLeftOut = true }
+        }
         // The contact's name (§11.1), never empty: with an empty title iOS 26
         // draws no bar behind the back button, and the scrolled content runs
         // under the status bar unblurred.
@@ -198,7 +204,7 @@ struct SafetyCodeView: View {
     /// under the contact's name. The same answer with the scene and without.
     private var sceneFits: Bool? {
         if sceneLeftOut { return false }
-        guard let codeEnd, !codeEnd.id.isEmpty, codeEnd.id == model.name, screenHeight > 0 else { return nil }
+        guard model.wasRead, let sceneHeight, let codeEnd, codeEnd.id == model.name, screenHeight > 0 else { return nil }
         return codeEnd.end - sceneHeight + DataScene.room("same-code", gap: Space.s3) <= screenHeight
     }
 
@@ -394,7 +400,6 @@ extension SafetyCodeView {
     /// "Saved" only once the core holds the alias; otherwise say so.
     fileprivate func saveAlias() async {
         let wanted = aliasDraft.trimmingCharacters(in: .whitespaces)
-        if sceneFits == false { sceneLeftOut = true }
         await model.rename(aliasDraft)
         aliasSaved = model.alias == wanted
         aliasFailed = !aliasSaved

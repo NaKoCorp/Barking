@@ -140,6 +140,8 @@ struct AddContactView: View {
             // second tap while it runs is ignored.
             PrimaryButton("Add", isLoading: model.isAdding) {
                 guard !model.isAdding else { return }
+                // The contact's page comes next: it opens on the whole screen.
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 Task {
                     guard await model.add(alias: alias), let contact = model.added else { return }
                     Haptic.success.play()

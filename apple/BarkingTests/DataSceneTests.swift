@@ -274,11 +274,14 @@ final class DataSceneTests: XCTestCase {
     private static let longName = "Maximilienne Alexandrina Montenegro de Albuquerque Cavalcanti II"
 
     /// The screen of a 375 × 667 iPhone, whose status bar is 20 pt high,
-    /// whatever the simulator: under a taller bar, a window as much taller.
-    private func small(_ root: some View) throws -> UIWindow {
-        let window = try window(root, width: 375, height: 667)
-        window.frame.size.height += window.safeAreaInsets.top - 20
-        window.layoutIfNeeded()
+    /// whatever the simulator: under a taller bar, a window as much taller,
+    /// from its first layout.
+    private func small(_ root: some View, covered: CGFloat = 0) throws -> UIWindow {
+        let probe = try window(Color.clear, width: 375, height: 667)
+        let bar = probe.safeAreaInsets.top
+        probe.isHidden = true
+        let window = try window(root, width: 375, height: 667 + bar - 20, covered: covered)
+        XCTAssertEqual(window.safeAreaInsets.top, bar)
         XCTAssertEqual(window.safeAreaInsets.bottom, 0)
         return window
     }
@@ -288,11 +291,13 @@ final class DataSceneTests: XCTestCase {
         element.accessibilityFrame.maxY - window.safeAreaInsets.top + 20
     }
 
-    private func safetyCode(_ name: String, _ locale: Locale, known: KnownContact? = nil) throws -> UIWindow {
+    /// `covered`: what a keyboard takes of its foot as it opens.
+    private func safetyCode(_ name: String, _ locale: Locale, known: KnownContact? = nil,
+                            covered: CGFloat = 0) throws -> UIWindow {
         let d = FakeDevice()
         d.contactList = [Contact(fingerprint: contact, alias: nil, displayName: name, verified: false, inviteLine: .none)]
         let page = NavigationStack { SafetyCodeView(core: core(d), contact: contact, known: known, onMessage: {}) }
-        return try small(page.environment(\.locale, locale))
+        return try small(page.environment(\.locale, locale), covered: covered)
     }
 
     private let code = Array(repeating: "12345", count: 12).joined(separator: ", ")
@@ -359,6 +364,68 @@ final class DataSceneTests: XCTestCase {
             try await Task.sleep(for: .seconds(0.05))
             XCTAssertNotNil(AccessibilityProbe.find(title, in: small), "it leaves")
         }
+    }
+
+    /// A page that opens while the keyboard of the add sheet is still up: once
+    /// it goes, the page has room for the scene, and nothing moves.
+    func testAPageOpenedAboveTheKeyboardStaysAsItIs() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let title = try XCTUnwrap(SkyScene.load("same-code")).title(en)
+        let small = try safetyCode("Sam", en, known: KnownContact(name: "Sam", verified: false), covered: 300)
+        defer { small.isHidden = true }
+        try await until("the page is not drawn") { AccessibilityProbe.find(self.code, in: small) != nil }
+        XCTAssertNil(AccessibilityProbe.find(title, in: small), "no room for it")
+        let place = AccessibilityProbe.find(code, in: small)?.accessibilityFrame.minY
+        // The keyboard takes longer than this to go.
+        try await Task.sleep(for: .seconds(0.2))
+        small.rootViewController?.additionalSafeAreaInsets.bottom = 0
+        for _ in 0..<10 {
+            small.layoutIfNeeded()
+            try await Task.sleep(for: .seconds(0.05))
+            XCTAssertNil(AccessibilityProbe.find(title, in: small), "it comes in")
+            XCTAssertEqual(AccessibilityProbe.find(code, in: small)?.accessibilityFrame.minY, place)
+        }
+    }
+
+    /// A contact may have no name: read, the page says so in words and draws
+    /// its scene, instead of keeping its room empty for good.
+    func testAContactWithoutANameHasItsScene() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        for (locale, heading) in [(en, "Compare with this contact"), (fr, "Compare avec ce contact")] {
+            let title = try XCTUnwrap(SkyScene.load("same-code")).title(locale)
+            for known in [nil, KnownContact(name: "", verified: false)] {
+                let small = try safetyCode("", locale, known: known)
+                defer { small.isHidden = true }
+                try await until("\(locale.identifier): its room stays empty") {
+                    AccessibilityProbe.find(title, in: small) != nil && AccessibilityProbe.find(heading, in: small) != nil
+                }
+            }
+        }
+    }
+
+    /// Add closes the keyboard at once, so that the contact's page opens on
+    /// the whole screen.
+    func testAddClosesTheKeyboard() async throws {
+        _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
+        let d = FakeDevice()
+        d.addDelay = 1
+        let card = try tempDevice("Bob").contactCard(displayName: "Bob")
+        let sheet = try hosted(AddContactView(core: core(d), link: card, onDone: {}))
+        defer { sheet.isHidden = true }
+        try await until("no alias field") { self.field(in: sheet) != nil }
+        let field = try XCTUnwrap(field(in: sheet))
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await until("no Add") { AccessibilityProbe.find("Add", in: sheet) != nil }
+        XCTAssertEqual(AccessibilityProbe.find("Add", in: sheet)?.accessibilityActivate(), true)
+        for _ in 0..<10 where field.isFirstResponder { try await Task.sleep(for: .seconds(0.05)) }
+        XCTAssertNotNil(field.window, "still on the sheet: the add runs")
+        XCTAssertFalse(field.isFirstResponder)
+    }
+
+    private func field(in view: UIView) -> UITextField? {
+        if let field = view as? UITextField { return field }
+        for child in view.subviews { if let hit = field(in: child) { return hit } }
+        return nil
     }
 
     /// The first element with this identifier.
@@ -495,11 +562,13 @@ final class DataSceneTests: XCTestCase {
 
     // MARK: Once per opening
 
-    private func window(_ root: some View, width: CGFloat = 335, height: CGFloat = 132) throws -> UIWindow {
+    private func window(_ root: some View, width: CGFloat = 335, height: CGFloat = 132,
+                        covered: CGFloat = 0) throws -> UIWindow {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = UIWindow(windowScene: try XCTUnwrap(scenes.first))
         window.frame = CGRect(x: 0, y: 0, width: width, height: height)
         window.rootViewController = UIHostingController(rootView: root.environment(\.scenePhase, .active))
+        window.rootViewController?.additionalSafeAreaInsets.bottom = covered
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         return window

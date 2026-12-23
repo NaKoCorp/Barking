@@ -1307,3 +1307,5 @@
 "relay where the message was left" = "relais où le message a été laissé";
 "path taken" = "chemin parcouru";
 "message" = "message";
+/* The safety code of a contact whose card has no name. */
+"Compare with this contact" = "Compare avec ce contact";
