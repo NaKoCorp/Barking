@@ -62,6 +62,9 @@ struct MainTabView: View {
     /// Prepares and sends albums: app-level, so that leaving a conversation
     /// does not stop them (plan, Decisions "preparation runs in the app").
     @State private var sender: AttachmentSender
+    /// Whether this device was removed from the account, for the three
+    /// screens that say so.
+    @State private var removal: RemovalWatch
     /// Plays voice messages, one at a time, app-wide. It lives with its
     /// core: a player that outlived it would play an erased file (F16).
     @State private var player: VoicePlayer
@@ -94,6 +97,7 @@ struct MainTabView: View {
         _expiry = State(initialValue: ExpiryTimer(core: core))
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
+        _removal = State(initialValue: RemovalWatch(core: core))
         let holder = VoicePlayerHolder()
         let shown = NowPlaying(handler: .driving(holder))
         let made = VoicePlayer(core: core, focus: focus, nowPlaying: shown)
@@ -125,6 +129,8 @@ struct MainTabView: View {
         .environment(sender)
         .environment(player)
         .environment(voiceDrafts)
+        .environment(removal)
+        .task { await removal.watch() }
         // A wipe stops the voice before its files go.
         .onAppear { router.player = player }
         #if BARKING_DEV

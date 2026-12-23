@@ -771,6 +771,30 @@ final class DevicesUITests: XCTestCase {
         }
     }
 
+    /// A device removed from the account says so, with the way out, on Chats,
+    /// Settings and Linked devices; "Reset this device" asks, then erases.
+    func testARemovedDeviceIsToldSo() throws {
+        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestRemoved"])
+        app.launch()
+        let told = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "This device was removed from your account")).firstMatch
+        let reset = app.buttons["Reset this device"].firstMatch
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(told.waitForExistence(timeout: 5), "Chats")
+        XCTAssertTrue(reset.isHittable, "Chats")
+        app.tabBars.buttons["Settings"].tap()
+        XCTAssertTrue(told.waitUntil { $0.exists && $0.isHittable }, "Settings")
+        XCTAssertTrue(reset.isHittable, "Settings")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Linked devices")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Linked devices"].waitForExistence(timeout: 5))
+        XCTAssertTrue(told.waitUntil { $0.exists && $0.isHittable }, "Linked devices")
+        XCTAssertFalse(app.buttons["devices.disconnect"].exists, "a removed device has nobody to leave")
+        reset.tap()
+        XCTAssertTrue(app.staticTexts["Its chats and history will be erased."].waitForExistence(timeout: 5))
+        app.buttons.matching(identifier: "Reset this device").allElementsBoundByIndex.last?.tap()
+        XCTAssertTrue(app.buttons["Create my identity"].waitForExistence(timeout: 10))
+    }
+
     /// The administrator alone: "Disconnect this device" is the wipe, with
     /// its warning, and leads back to the welcome screen.
     func testDisconnectingTheOnlyDeviceErasesIt() throws {

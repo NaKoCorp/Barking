@@ -94,14 +94,14 @@ final class MomentTests: XCTestCase {
         let device = FakeDevice()
         let core = CoreService(device: device, runner: DirectRunner())
         let words = ["Add someone from their code, or show them yours.", "Add a contact"]
-        let alone = try await top(of: "No chats yet", with: words, in: ChatsView(core: core))
+        let alone = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)))
         device.requestList = [request(hidden: true)]
-        var crowded = try await top(of: "No chats yet", with: words + ["Invitations, 1"], in: ChatsView(core: core))
+        var crowded = try await top(of: "No chats yet", with: words + ["Invitations, 1"], in: ChatsView(core: core).environment(RemovalWatch(core: core)))
         XCTAssertLessThan(crowded, alone - 60, "under the Invitations entry")
         device.requestList = []
         device.summary.networkUp = false
         _ = await core.sync(reason: .pull)
-        crowded = try await top(of: "No chats yet", with: words, in: ChatsView(core: core))
+        crowded = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)))
         // The banner is taller than the entry, and still shorter than the sky.
         XCTAssertLessThan(crowded, alone - 60, "under a banner")
     }
@@ -148,7 +148,10 @@ final class MomentTests: XCTestCase {
     }
 
     private func chats(_ core: CoreService, patience: Duration) throws -> UIWindow {
-        try window(ChatsView(core: core, patience: patience).environment(AppRouter(start: .onboarding))
+        // As the app does: one watch beside the core, running on its own.
+        let removal = RemovalWatch(core: core)
+        let list = ChatsView(core: core, patience: patience).task { await removal.watch() }
+        return try window(list.environment(removal).environment(AppRouter(start: .onboarding))
             .environment(\.locale, en))
     }
 

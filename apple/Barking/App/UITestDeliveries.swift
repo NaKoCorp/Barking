@@ -77,6 +77,9 @@ import Foundation
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
 ///   ones in `myDevices` (the provider's warning counts them).
 ///
+/// - `-BarkingUITestRemoved`: this device reads as removed from the account
+///   (`removed`).
+///
 /// - `-BarkingUITestGifResults`: search and trending answer a fixed page of
 ///   four results of the tab's kind, without contacting any provider, and
 ///   only while Klipy is on in the real core (otherwise `notEnabled`, as the
@@ -141,6 +144,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let device: any DeviceHandle
     /// `-BarkingUITestLinkedDevices n`: other devices added to `myDevices`.
     private let linkedDevices: Int
+    /// `-BarkingUITestRemoved`.
+    private let readsAsRemoved: Bool
     /// `-BarkingUITestGifResults`.
     private let gifResults: Bool
     /// `-BarkingUITestFakeGifs`.
@@ -227,8 +232,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
-         albumSent: Bool = false) {
+         albumSent: Bool = false, removed: Bool = false) {
         self.device = device
+        self.readsAsRemoved = removed
         self.albumSent = albumSent
         self.linkedDevices = linkedDevices
         self.gifResults = gifResults
@@ -311,7 +317,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let fakeGifs = arguments.contains("-BarkingUITestFakeGifs")
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
         let albumSent = arguments.contains("-BarkingUITestAlbumSent")
-        guard seeded || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
+        let removed = arguments.contains("-BarkingUITestRemoved")
+        guard seeded || removed || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
             return device
@@ -322,7 +329,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
-                                albumSent: albumSent)
+                                albumSent: albumSent, removed: removed)
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -975,7 +982,11 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func finishLink(package: Data) throws { try device.finishLink(package: package) }
     func transferAdmin(deviceId: String) throws { try device.transferAdmin(deviceId: deviceId) }
     func adminTransferPending() throws -> String? { try device.adminTransferPending() }
-    func removed() throws -> RemovedInfo? { try device.removed() }
+    /// `-BarkingUITestRemoved`: removed by the device list that follows.
+    func removed() throws -> RemovedInfo? {
+        guard readsAsRemoved else { return try device.removed() }
+        return RemovedInfo(version: 2, at: UInt64(Date().timeIntervalSince1970))
+    }
     func removeDevice(deviceId: String) throws { try device.removeDevice(deviceId: deviceId) }
     func leave() throws { try device.leave() }
     func transferAndLeave(deviceId: String) throws { try device.transferAndLeave(deviceId: deviceId) }
