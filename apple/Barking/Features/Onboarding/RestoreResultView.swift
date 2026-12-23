@@ -2,7 +2,8 @@ import BarkingKit
 import SwiftUI
 
 /// What happened to the contacts after a restore by phrase (spec §11.4):
-/// the backup was found, there was none, or the nodes did not answer. It
+/// the backup was found, there was none, the nodes did not answer, or the
+/// identity stayed locked. It
 /// comes before the chats, so the notification alert cannot cover it.
 struct RestoreResultView: View {
     let state: RestoreState
@@ -21,8 +22,28 @@ struct RestoreResultView: View {
             String(localized: "Your backup was found but couldn’t be opened. Try again later.", bundle: bundle, locale: locale)
         case .unreachable:
             String(localized: "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost.", bundle: bundle, locale: locale)
+        case .locked:
+            String(localized: "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.", bundle: bundle, locale: locale)
         }
     }
+
+    enum Picture: Equatable {
+        case blanche(Blanche.Pose)
+        /// The scene of the contacts coming back: only once some have.
+        case contactsBack
+    }
+
+    static func picture(for state: RestoreState) -> Picture {
+        switch state {
+        case .searching: .blanche(.attentive)
+        case .found(let n): n > 0 ? .contactsBack : .blanche(.sitting)
+        case .noBackup: .blanche(.sitting)
+        case .unreadable, .unreachable, .locked: .blanche(.worried)
+        }
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.locale) private var locale
 
     private static func title(_ action: RestoreState.Action) -> LocalizedStringKey {
         switch action {
@@ -50,6 +71,26 @@ struct RestoreResultView: View {
         }
     }
 
+    private var content: some View {
+        VStack(spacing: Space.s4) {
+            switch Self.picture(for: state) {
+            case .blanche(let pose): if !typeSize.isAccessibilitySize { Blanche(pose) }
+            case .contactsBack: StepScene("contacts-back")
+            }
+            if state == .searching {
+                ProgressView().accessibilityHidden(true)
+            }
+            Text(verbatim: Self.message(for: state, bundle: .strings(for: locale), locale: locale))
+                .font(.bBody)
+                .foregroundStyle(Color.fg)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("restore.message")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, Space.gutter)
+        .padding(.vertical, Space.section)
+    }
+
     /// VoiceOver hears the answer when the search ends.
     private func announce(_ old: RestoreState, _ new: RestoreState) {
         guard old == .searching, new != .searching else { return }
@@ -57,17 +98,12 @@ struct RestoreResultView: View {
     }
 
     private var screen: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            if state == .searching {
-                ProgressView().accessibilityHidden(true)
-            }
-            Text(verbatim: Self.message(for: state))
-                .font(.bBody)
-                .foregroundStyle(Color.fg)
-                .accessibilityIdentifier("restore.message")
+        ViewThatFits(in: .vertical) {
+            content.frame(maxHeight: .infinity)
+            ScrollView { content }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .barkingScreen()
+        .frame(maxWidth: .infinity)
+        .background(Color.surface)
         .navigationBarBackButtonHidden()
         .onChange(of: state) { announce($0, $1) }
     }

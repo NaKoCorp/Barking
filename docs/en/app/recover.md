@@ -13,20 +13,23 @@ Your identity lives in your recovery phrase. With the 24 words, a new iPhone bec
 
 ## Recover with your 24 words
 
-![Recover with 24 words: 24 numbered fields, Paste the 24 words and the device name](../../assets/screens/en/recover-light.png)
+![Recover with 24 words: what comes back and what does not, then 24 numbered fields](../../assets/screens/en/recover-light.png)
 
 1. **On the welcome screen, tap I already have an identity, then I only have my 24 words.**
 2. **Enter your words.** Type them in the 24 fields, in order. A word that is not in the word list is marked. If the phrase is in the clipboard, **Paste the 24 words** fills the fields and clears the clipboard.
 3. **Check the device name.** **This device's name** is what your other devices and contacts will see.
-4. **Tap Recover.** The button shows how many words are filled in, such as **Recover (24/24)**. If the words do not match an identity, the app says so: check your copy.
+4. **Tap Recover.** The button counts the words that are in the word list, such as **Recover (24/24)**, and the small marks above it fill in with them. If the words do not match an identity, the app says so: check your copy.
 
 ## What comes back
+
+The screen says it before you type: your identity comes back, your contacts too if you had turned on their backup, your message history does not.
 
 The app then looks for a contacts backup on the nodes (see [Contacts backup](settings.md#contacts-backup)), and says what it found:
 
 - Contacts found: your contacts come back, and Barking sends them your new card. **Continue** opens the app.
 - No backup: your contacts were not backed up. Those who write to you will appear in Invitations; add the others with their code. **Add a contact** or **Later**.
 - The nodes did not answer, or the backup could not be opened: nothing is lost. **Try again**, or **Continue without** and retry later from Settings › Contacts backup.
+- Your identity is still locked, because Face ID was cancelled for example: Barking needs it to look for the backup. **Try again** asks for it again; **Continue without** leaves the search for later, in Settings › Contacts backup.
 
 Whatever the result, your message history does not come back. Without a backup, your contacts can still reach you: their messages arrive as rescue copies (see [Settings](settings.md#rescue-key-and-identity)).
 

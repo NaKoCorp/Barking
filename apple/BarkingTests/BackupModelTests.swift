@@ -256,22 +256,90 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(d.enableDeadlines, [])
 
         d.restoreAnswers = [.unreachable]
-        await m.retryRestore()
+        await m.retryRestore { _ in true }
         XCTAssertEqual(m.restoreOutcome, .unreachable)
         XCTAssertEqual(m.phase, .restorePending)
 
         d.restoreError = BarkingError.BackupUnreadable
-        await m.retryRestore()
+        await m.retryRestore { _ in true }
         XCTAssertEqual(m.restoreOutcome, .unreadable)
         XCTAssertEqual(m.phase, .restorePending)
 
         d.restoreError = nil
         d.restoreAnswers = [.found(contacts: 3)]
-        await m.retryRestore()
+        await m.retryRestore { _ in true }
         XCTAssertEqual(m.restoreOutcome, .found(3))
         XCTAssertEqual(m.phase, .on(.notYet), "found: the backup is on again")
         XCTAssertEqual(d.restoreDeadlines.count, 3)
         XCTAssertEqual(d.abandonCalls, 0)
+    }
+
+    /// Reading the backup needs the identity open, and the core does not ask
+    /// for it (`NotAdmin`): "Retry restore" opens it first. Refused, nothing
+    /// is read and the screen keeps its buttons.
+    func testRetryRestoreOpensTheIdentityFirst() async {
+        let d = FakeDevice()
+        d.backup = status(pending: true)
+        let key = Data(repeating: 1, count: 32)
+        d.rootKey = key
+        d.root = .locked
+        d.restoreError = BarkingError.NotAdmin
+        d.restoreAnswers = [.found(contacts: 3)]
+        let keys = RootProtectionTests.FakeRootKeys(stored: key)
+        keys.readError = RootKey.Cancelled()
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        let open: (CoreService) async -> Bool = { core in
+            let isOpen = await root.unlockOnDemand(core)
+            if isOpen { d.restoreError = nil }
+            return isOpen
+        }
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+
+        await m.retryRestore(open: open)
+        XCTAssertEqual(keys.reads, 1)
+        XCTAssertEqual(d.restoreDeadlines, [], "nothing is read with the identity closed")
+        XCTAssertNil(m.restoreOutcome)
+        XCTAssertFalse(m.failed)
+        XCTAssertFalse(m.busy)
+        XCTAssertEqual(m.phase, .restorePending)
+
+        keys.readError = nil
+        await m.retryRestore(open: open)
+        XCTAssertEqual(keys.reads, 2)
+        XCTAssertEqual(m.restoreOutcome, .found(3))
+        XCTAssertEqual(m.phase, .on(.notYet))
+    }
+
+    /// "Try again" after a failed write: a sync writes the backup only with
+    /// the identity open, and does not ask for it. Refused, nothing is sent.
+    func testRetryWriteOpensTheIdentityFirst() async {
+        let d = FakeDevice()
+        d.backup = status(enabled: true, error: .unreachable)
+        let key = Data(repeating: 1, count: 32)
+        d.rootKey = key
+        d.root = .locked
+        let keys = RootProtectionTests.FakeRootKeys(stored: key)
+        keys.readError = RootKey.Cancelled()
+        let root = RootController(keys: keys)
+        root.mayPrompt = { true }
+        let m = model(d, OwnerStub(allow: true))
+        await m.load()
+        let syncs = d.syncCalls
+
+        await m.retryWrite { await root.unlockOnDemand($0) }
+        XCTAssertEqual(keys.reads, 1)
+        XCTAssertEqual(d.syncCalls, syncs, "nothing can be written with the identity closed")
+        XCTAssertFalse(m.failed)
+        XCTAssertFalse(m.busy)
+        XCTAssertEqual(m.phase, .on(.notYet))
+
+        keys.readError = nil
+        await m.retryWrite { await root.unlockOnDemand($0) }
+        XCTAssertEqual(keys.reads, 2)
+        XCTAssertEqual(d.root, .unlocked)
+        XCTAssertEqual(d.syncCalls, syncs + 1)
     }
 
     /// "Go on without your backup" (R46): the owner refuses, nothing is
@@ -322,7 +390,7 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(BackupModel.subtitle(d.backup, now: now, bundle: bundle, locale: fr),
                        "Pas encore sauvegardée · aucun nœud joignable")
         let syncs = d.syncCalls
-        await m.retryWrite()
+        await m.retryWrite { _ in true }
         XCTAssertEqual(d.syncCalls, syncs + 1)
 
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5, error: .unreachable)

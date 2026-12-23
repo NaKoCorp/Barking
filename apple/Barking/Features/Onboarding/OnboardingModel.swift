@@ -12,6 +12,9 @@ enum RestoreState: Equatable {
     case unreachable
     /// A backup was served but does not open (the restore stays pending).
     case unreadable
+    /// The identity stayed closed (Face ID cancelled): nothing was read, and
+    /// the restore stays pending.
+    case locked
 
     enum Action: Equatable { case `continue`, addContact, later, retry, continueWithout }
 
@@ -21,15 +24,16 @@ enum RestoreState: Equatable {
         case .searching: []
         case .found: [.continue]
         case .noBackup: [.addContact, .later]
-        case .unreachable, .unreadable: [.retry, .continueWithout]
+        case .unreachable, .unreadable, .locked: [.retry, .continueWithout]
         }
     }
 }
 
 extension RestoreState {
     /// What a restore call came to (R42, R44); nil when no restore is
-    /// pending (`NotFound`, `NotAdmin`): nothing to explain. Unreadable and
-    /// unreachable leave the restore pending in the core: retrying works.
+    /// pending (`NotFound`): nothing to explain. The others leave the restore
+    /// pending in the core: retrying works. `NotAdmin`: a device that waits
+    /// for a restore holds the identity, so it is closed.
     @MainActor static func outcome(_ restore: () async throws -> RestoreSummary) async -> RestoreState? {
         do {
             switch try await restore() {
@@ -37,8 +41,10 @@ extension RestoreState {
             case .noBackup: return .noBackup
             case .unreachable: return .unreachable
             }
-        } catch BarkingError.NotFound, BarkingError.NotAdmin {
+        } catch BarkingError.NotFound {
             return nil
+        } catch BarkingError.NotAdmin {
+            return .locked
         } catch BarkingError.BackupUnreadable {
             return .unreadable
         } catch {
@@ -109,7 +115,7 @@ final class OnboardingModel {
     /// A button of the ready page: "Add a contact" or "Later".
     func leaveReady(adding: Bool, exits: RestoreExits) {
         guard let core = locking?.core else { return }
-        leave(core, adding: adding, exits: exits)
+        exits.leave(core, adding: adding)
     }
 
     static let confirmedKey = "barking.phraseConfirmed"
@@ -204,7 +210,7 @@ final class OnboardingModel {
 
     var invalidRecoveryIndexes: [Int] {
         recoveryWords.indices.filter {
-            let w = normalized(recoveryWords[$0])
+            let w = Self.normalized(recoveryWords[$0])
             return !w.isEmpty && !wordSet.contains(w)
         }
     }
@@ -214,7 +220,14 @@ final class OnboardingModel {
     enum RecoverBlocker: Equatable { case missing(Int), unknownWord(Int) }
 
     /// Fields with a word in them.
-    var filledRecoveryWords: Int { recoveryWords.filter { !normalized($0).isEmpty }.count }
+    var filledRecoveryWords: Int { recoveryWords.filter { !Self.normalized($0).isEmpty }.count }
+
+    /// Fields whose word is in the BIP-39 list.
+    var validRecoveryWords: Int { Self.validWords(recoveryWords, in: wordSet) }
+
+    static func validWords(_ words: [String], in list: Set<String>) -> Int {
+        words.filter { list.contains(normalized($0)) }.count
+    }
 
     var recoverBlocker: RecoverBlocker? {
         if let i = invalidRecoveryIndexes.first { return .unknownWord(i + 1) }
@@ -223,13 +236,13 @@ final class OnboardingModel {
     }
 
     /// The 24 words as one phrase, trimmed and lowercased.
-    var recoveryPhrase: String { recoveryWords.map(normalized).joined(separator: " ") }
+    var recoveryPhrase: String { recoveryWords.map(Self.normalized).joined(separator: " ") }
 
     /// Forgets the typed words (they are the phrase).
     func clearRecoveryWords() { recoveryWords = Array(repeating: "", count: recoveryWords.count) }
 
     var canRecover: Bool {
-        recoveryWords.allSatisfy { !normalized($0).isEmpty } && invalidRecoveryIndexes.isEmpty
+        recoveryWords.allSatisfy { !Self.normalized($0).isEmpty } && invalidRecoveryIndexes.isEmpty
     }
 
     /// What a paste did: filled the 24 fields, found another count of
@@ -241,7 +254,7 @@ final class OnboardingModel {
     @discardableResult
     func paste(_ text: String) -> PasteResult {
         let words = text.split(whereSeparator: \.isWhitespace)
-            .map { normalized(String($0)) }
+            .map { Self.normalized(String($0)) }
             .filter { !$0.isEmpty && !$0.allSatisfy { $0.isNumber || $0 == "." || $0 == ")" } }
         guard !words.isEmpty else { return .empty }
         guard words.count == 24 else { return .wrongCount(words.count) }
@@ -250,12 +263,12 @@ final class OnboardingModel {
     }
 
     func suggestions(for prefix: String) -> [String] {
-        let p = normalized(prefix)
+        let p = Self.normalized(prefix)
         guard p.count >= 2 else { return [] }
         return Array(wordSet.filter { $0.hasPrefix(p) }.sorted().prefix(4))
     }
 
-    private func normalized(_ w: String) -> String {
+    private static func normalized(_ w: String) -> String {
         w.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
@@ -291,6 +304,18 @@ final class OnboardingModel {
         var requestAddContact: () -> Void
         var askNotifications: (CoreService) -> Void
         var askNotificationsAfterSheet: (CoreService) -> Void
+
+        /// The app opens, on the add sheet if asked. The notification prompt
+        /// comes last, and never over that sheet.
+        func leave(_ core: CoreService, adding: Bool) {
+            becomeReady(core)
+            if adding {
+                requestAddContact()
+                askNotificationsAfterSheet(core)
+            } else {
+                askNotifications(core)
+            }
+        }
     }
 
     /// After a recovery: reads the backup and, unless no restore is pending,
@@ -298,7 +323,7 @@ final class OnboardingModel {
     /// pending there is nothing to say: straight to ready.
     func recovered(_ core: CoreService, exits: RestoreExits) async {
         guard await startRestore(core: core) else {
-            leave(core, adding: false, exits: exits)
+            exits.leave(core, adding: false)
             return
         }
     }
@@ -311,21 +336,9 @@ final class OnboardingModel {
         case .retry:
             _ = await retryRestore()
         case .addContact:
-            leave(core, adding: true, exits: exits)
+            exits.leave(core, adding: true)
         case .continue, .later, .continueWithout:
-            leave(core, adding: false, exits: exits)
-        }
-    }
-
-    /// The app opens, on the add sheet if asked. The notification prompt
-    /// comes last, and never over that sheet.
-    private func leave(_ core: CoreService, adding: Bool, exits: RestoreExits) {
-        exits.becomeReady(core)
-        if adding {
-            exits.requestAddContact()
-            exits.askNotificationsAfterSheet(core)
-        } else {
-            exits.askNotifications(core)
+            exits.leave(core, adding: false)
         }
     }
 
@@ -349,26 +362,27 @@ final class OnboardingModel {
         return shown
     }
 
-    /// "Try again" on the Unreachable screen: the same call, the same screen.
-    /// Without an answer (the identity stayed closed), the screen comes back
-    /// as it was: a search shows no button.
+    /// "Try again": the same call, the same screen, one search at a time.
+    /// No restore pending any more, the screen comes back as it was: a search
+    /// shows no button.
     func retryRestore() async -> Bool {
-        guard let core = restoredCore else { return false }
+        guard let core = restoredCore, restoreState != .searching else { return restoreState != nil }
         let before = restoreState
         restoreState = .searching
         restoreState = await readBackup(core) ?? before
         return restoreState != nil
     }
 
-    /// Nil when no restore is pending, or the identity stayed closed.
+    /// Nil when no restore is pending; `locked` when the identity stayed closed.
     private func readBackup(_ core: CoreService) async -> RestoreState? {
         var answer: RestoreState?
         repeat {
-            guard await openIfClosed(core) else { return nil }
+            guard await openIfClosed(core) else { return .locked }
             answer = await RestoreState.outcome { try await core.restoreContacts() }
-            // Closed just before the read: the core found no root, which is
-            // not "no restore pending". Once open, it is asked again.
-        } while answer == nil && closed
+            // Closed just before the read: once open, it is asked again.
+        } while answer == .locked && closed
+        // Refused at the lock step: "Try again" asks for the identity.
+        if answer == .locked { closed = true }
         return answer
     }
 

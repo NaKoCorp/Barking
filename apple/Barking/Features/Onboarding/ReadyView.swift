@@ -26,6 +26,9 @@ struct ReadyFacts: Equatable {
     let origin: Origin
     let phrase: Phrase
     let lock: Lock
+    /// What a link brought, when this phone holds some.
+    var contacts = false
+    var messages = false
 
     /// Never beside a step put off, nor a lock that is not there.
     var showsBlanche: Bool {
@@ -50,6 +53,8 @@ struct ReadyFacts: Equatable {
         case .created: lines.append(Line(icon: "key", text: text("Created on this iPhone")))
         case .linked: lines.append(Line(icon: "device", text: text("Linked to your identity")))
         }
+        if contacts { lines.append(Line(icon: "people", text: text("Your contacts are here"))) }
+        if messages { lines.append(Line(icon: "chat", text: text("Messages from your other device are here"))) }
         switch phrase {
         case .checked: lines.append(Line(icon: "words", text: text("Phrase written down and checked")))
         case .notChecked: lines.append(Line(icon: "words", text: text("Phrase not checked yet"), isDone: false))

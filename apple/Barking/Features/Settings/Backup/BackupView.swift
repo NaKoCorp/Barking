@@ -5,6 +5,7 @@ import SwiftUI
 /// before it is on, then how the last write went and a single way out.
 struct BackupView: View {
     let model: BackupModel
+    @Environment(RootController.self) private var root
 
     var body: some View {
         Group {
@@ -116,7 +117,7 @@ struct BackupView: View {
                         .font(.bBodySmall.weight(.semibold)).foregroundStyle(Color.warnFg)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                TextLink("Try again", glyph: "›") { Task { await model.retryWrite() } }
+                TextLink("Try again", glyph: "›") { Task { await model.retryWrite { await root.unlockOnDemand($0) } } }
                     .disabled(model.busy)
                     .accessibilityIdentifier("backup.retry")
             case .tooLarge:
@@ -156,7 +157,7 @@ struct BackupView: View {
             restoreBanner
             VStack(spacing: Space.s3) {
                 PrimaryButton("Retry restore", isLoading: model.busy, identifier: "backup.retryRestore") {
-                    Task { await model.retryRestore() }
+                    Task { await model.retryRestore { await root.unlockOnDemand($0) } }
                 }
                 SecondaryButton("Go on without your backup", enabled: !model.busy) {
                     Task { await model.requestAbandon() }

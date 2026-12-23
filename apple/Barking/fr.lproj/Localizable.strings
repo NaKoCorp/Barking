@@ -75,7 +75,6 @@
 "Node" = "Nœud";
 "None" = "Aucun";
 "OK" = "OK";
-"On your other device: Settings, Linked devices, Link a new device. Scan its code." = "Sur ton autre appareil : Réglages, Appareils liés, Lier un nouvel appareil. Scanne son code.";
 "One identity on several devices." = "Une seule identité sur plusieurs appareils.";
 "One of the words is wrong. Check your copy." = "Un des mots est faux. Vérifie ta copie.";
 "Open the link file" = "Ouvrir le fichier de liaison";
@@ -93,7 +92,6 @@
 "Safety code" = "Code de sécurité";
 "Scan" = "Scanner";
 "Scan the new device's code" = "Scanner le code du nouvel appareil";
-"Scan this code with your other device." = "Scanne ce code avec ton autre appareil.";
 "Screenshot taken" = "Capture d’écran prise";
 "Search" = "Rechercher";
 "Send" = "Envoyer";
@@ -125,7 +123,6 @@
 "This relay could not be added." = "Ce relais n’a pas pu être ajouté.";
 "Transfer encrypted history" = "Transférer l’historique chiffré";
 "Valid for 10 minutes and usable once." = "Valable 10 minutes, utilisable une seule fois.";
-"Valid for 10 minutes and usable once. Hand the file to the new device over a channel you control." = "Valable 10 minutes, utilisable une seule fois. Transmets le fichier au nouvel appareil par un canal que tu contrôles.";
 "Waiting for your other device" = "En attente de ton autre appareil";
 "Word %lld" = "Mot %lld";
 "Write it down offline." = "Note-la hors ligne";
@@ -341,7 +338,6 @@
 /* UI review B5 */
 "Pasted." = "Collé";
 "Link this device" = "Lier cet appareil";
-"On the new device, tap I already have an identity, then I still have my other device. Scan this code." = "Sur le nouvel appareil, touche J’ai déjà une identité, puis J’ai encore mon autre appareil. Scanne ce code.";
 "Then tap Scan the new device's code and scan the code it shows." = "Puis touche Scanner le code du nouvel appareil et scanne le code qu’il affiche.";
 "Expires in %@ · usable once" = "Expire dans %@ · utilisable une seule fois";
 "Valid until %@ and usable once." = "Valable jusqu’à %@, utilisable une seule fois.";
@@ -896,9 +892,9 @@
 "Another provider" = "Un autre fournisseur";
 "Looking for your backup on the nodes…" = "Recherche de ta sauvegarde sur les nœuds…";
 "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code." = "Tes contacts n’étaient pas sauvegardés. Ceux qui t’écrivent arriveront dans Invitations. Ajoute les autres avec leur code.";
+"Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup." = "Tes contacts n’ont pas été restaurés : Barking a besoin de ton identité pour chercher leur sauvegarde, et elle est encore verrouillée. Réessaie, ou plus tard dans Réglages › Sauvegarde des contacts.";
 "The nodes didn’t answer. Your backup couldn’t be read, nothing is lost." = "Les nœuds n’ont pas répondu. Ta sauvegarde n’a pas pu être lue, rien n’est perdu.";
 "Continue without" = "Continuer sans";
-"Your message history doesn’t come back. Your contacts do if you had turned on their backup." = "Ton historique de messages ne revient pas. Tes contacts reviennent si tu avais activé leur sauvegarde.";
 "Your backup was found but couldn’t be opened. Try again later." = "Ta sauvegarde a été trouvée mais n’a pas pu être ouverte. Réessaie plus tard.";
 
 /* Settings › Contacts backup, Security › rescue key */
@@ -1254,3 +1250,31 @@
 "Locked with Optic ID" = "Verrouillée avec Optic ID";
 "Locked with the iPhone passcode" = "Verrouillée avec le code de l’iPhone";
 "Protected like the phone’s data" = "Protégée comme les données du téléphone";
+
+/* The track of a link, on both phones, then what to do and where. */
+"1st code" = "1er code";
+"2nd code" = "2e code";
+"file" = "fichier";
+"On this device" = "Sur cet appareil";
+"On your other device" = "Sur ton autre appareil";
+"Then on the new device" = "Puis sur le nouvel appareil";
+"Tap I already have an identity, then I still have my other device. Scan this code." = "Touche J’ai déjà une identité, puis J’ai encore mon autre appareil. Scanne ce code.";
+"Open Settings, Linked devices, Link a new device." = "Ouvre Réglages, Appareils liés, Lier un nouvel appareil.";
+"Scan the code it shows." = "Scanne le code qu’il affiche.";
+"Tap Scan the new device's code, then scan this code." = "Touche Scanner le code du nouvel appareil, puis scanne ce code.";
+"Scan the code the new device shows." = "Scanne le code que le nouvel appareil affiche.";
+"Open the link file once your other device has sent it." = "Ouvre le fichier de liaison une fois que ton autre appareil l’a envoyé.";
+"Send the file to the new device over a channel you control." = "Envoie le fichier au nouvel appareil, par un moyen que tu maîtrises.";
+"Open the file you received: it opens in Barking." = "Ouvre le fichier reçu : il s’ouvre dans Barking.";
+"Usable once, within a day." = "Utilisable une seule fois, pendant un jour.";
+"Link code. Your other device scans it." = "Code de liaison. Ton autre appareil le scanne.";
+"The camera is not available. Linking needs it to scan the new device's code." = "La caméra n’est pas disponible. Elle est nécessaire pour scanner le code du nouvel appareil.";
+
+/* What a link brought, on the last page of the new device. */
+"Your contacts are here" = "Tes contacts sont là";
+"Messages from your other device are here" = "Des messages de ton autre appareil sont là";
+
+/* What a recovery brings back. */
+"Your identity comes back" = "Ton identité revient";
+"Your contacts too, if you had turned on their backup" = "Tes contacts aussi, si tu avais activé leur sauvegarde";
+"Your message history does not come back" = "Ton historique de messages ne revient pas";

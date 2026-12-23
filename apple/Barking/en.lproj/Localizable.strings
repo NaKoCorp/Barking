@@ -39,7 +39,6 @@
 "Your contacts, if you had turned on their backup" = "Your contacts, if you had turned on their backup";
 "Your history does not come back" = "Your history does not come back";
 "If you have both, use your other device: it transfers the most." = "If you have both, use your other device: it transfers the most.";
-"On the new device, tap I already have an identity, then I still have my other device. Scan this code." = "On the new device, tap I already have an identity, then I still have my other device. Scan this code.";
 
 /* My code, on a device that does not hold the admin role. */
 "Show your code from your admin device" = "Show your code from your admin device";
@@ -67,3 +66,32 @@
 "Locked with Optic ID" = "Locked with Optic ID";
 "Locked with the iPhone passcode" = "Locked with the iPhone passcode";
 "Protected like the phone’s data" = "Protected like the phone’s data";
+
+/* The track of a link, on both phones, then what to do and where. */
+"1st code" = "1st code";
+"2nd code" = "2nd code";
+"file" = "file";
+"On this device" = "On this device";
+"On your other device" = "On your other device";
+"Then on the new device" = "Then on the new device";
+"Tap I already have an identity, then I still have my other device. Scan this code." = "Tap I already have an identity, then I still have my other device. Scan this code.";
+"Open Settings, Linked devices, Link a new device." = "Open Settings, Linked devices, Link a new device.";
+"Scan the code it shows." = "Scan the code it shows.";
+"Tap Scan the new device's code, then scan this code." = "Tap Scan the new device's code, then scan this code.";
+"Scan the code the new device shows." = "Scan the code the new device shows.";
+"Open the link file once your other device has sent it." = "Open the link file once your other device has sent it.";
+"Send the file to the new device over a channel you control." = "Send the file to the new device over a channel you control.";
+"Open the file you received: it opens in Barking." = "Open the file you received: it opens in Barking.";
+"Usable once, within a day." = "Usable once, within a day.";
+"Link code. Your other device scans it." = "Link code. Your other device scans it.";
+"The camera is not available. Linking needs it to scan the new device's code." = "The camera is not available. Linking needs it to scan the new device's code.";
+
+/* What a link brought, on the last page of the new device. */
+"Your contacts are here" = "Your contacts are here";
+"Messages from your other device are here" = "Messages from your other device are here";
+
+/* What a recovery brings back. */
+"Your identity comes back" = "Your identity comes back";
+"Your contacts too, if you had turned on their backup" = "Your contacts too, if you had turned on their backup";
+"Your message history does not come back" = "Your message history does not come back";
+"Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup." = "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.";

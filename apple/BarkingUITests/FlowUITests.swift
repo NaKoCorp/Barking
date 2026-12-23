@@ -144,6 +144,44 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertTrue(value.contains("zzzz") && value.contains("Not in the word list"), "value: \(value)")
     }
 
+    /// A whole recovery: the words of an identity just made, typed on a fresh
+    /// install, then what became of the contacts, before the app opens.
+    func testRecoveryEndsOnItsResult() throws {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        createIdentity(app)
+        XCTAssertTrue(app.staticTexts["Your recovery phrase"].waitForExistence(timeout: 10))
+        let words = (1...24).map { app.staticTexts.matching(identifier: "phrase.word.\($0)").firstMatch.label }
+        app.terminate()
+
+        let again = XCUIApplication.fresh()
+        again.launch()
+        chooseExisting("existing.words", in: again)
+        XCTAssertTrue(again.textFields["recover.word.1"].waitForExistence(timeout: 5))
+        again.textFields["recover.word.1"].tap()
+        for (i, word) in words.enumerated() {
+            // Return goes to the next field.
+            let field = again.textFields["recover.word.\(i + 1)"]
+            XCTAssertTrue(field.waitUntil({ $0.hasKeyboardFocus }), "word \(i + 1)")
+            field.typeText(word + "\n")
+            if i == 8 {
+                XCTAssertTrue(again.buttons["Recover (9/24)"].waitForExistence(timeout: 5))
+            }
+        }
+        let recover = again.buttons["Recover (24/24)"]
+        XCTAssertTrue(recover.waitForExistence(timeout: 5))
+        recover.tap()
+        passLockStep(again)
+        // No node answers a UI test: the backup cannot be read.
+        XCTAssertTrue(again.staticTexts["restore.message"].waitForExistence(timeout: 20), "no result")
+        let without = again.buttons["Continue without"]
+        XCTAssertTrue(without.waitForExistence(timeout: 60))
+        XCTAssertTrue(again.staticTexts["restore.message"].label.contains("nothing is lost"))
+        XCTAssertFalse(again.tabBars.firstMatch.exists, "the app opened before a button")
+        without.tap()
+        XCTAssertTrue(again.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+    }
+
     /// The phrase screen shows its checkbox and Continue at once, on every
     /// iPhone: the words above them scroll, they do not. No picture there.
     func testThePhraseBarIsAlwaysInSight() throws {
@@ -701,6 +739,36 @@ final class DevicesUITests: XCTestCase {
         filter.buttons["Keys and devices"].tap()
         XCTAssertTrue(filter.buttons["Keys and devices"].isSelected)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys and devices: key changes")).firstMatch.exists)
+    }
+
+    /// The first code and its button are in sight at once on every iPhone,
+    /// the whole code above the button; then the camera's step.
+    func testTheLinkSheetShowsItsCodeAndItsButton() throws {
+        for (language, linked, link, step) in [
+            ("en", "Linked devices", "Link a new device", "Step 1 of 3: 1st code"),
+            ("fr", "Appareils liés", "Lier un nouvel appareil", "Étape 1 sur 3\u{a0}: 1er code"),
+        ] {
+            let app = XCUIApplication.seeded(card: nil, language: language)
+            app.launch()
+            let settings = app.tabBars.buttons[language == "fr" ? "Réglages" : "Settings"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            settings.tap()
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", linked)).firstMatch.tap()
+            XCTAssertTrue(app.buttons[link].waitForExistence(timeout: 5))
+            app.buttons[link].tap()
+            let code = app.images["link.code"]
+            XCTAssertTrue(code.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.descendants(matching: .any)[step].exists, step)
+            let scan = app.buttons[language == "fr" ? "Scanner le code du nouvel appareil" : "Scan the new device's code"]
+            XCTAssertTrue(scan.isHittable)
+            XCTAssertLessThanOrEqual(code.frame.maxY, scan.frame.minY, "the code is under the button")
+            scan.tap()
+            XCTAssertTrue(code.waitUntil({ !$0.exists }))
+            let camera = language == "fr" ? "Scanne le code que le nouvel appareil affiche." : "Scan the code the new device shows."
+            XCTAssertTrue(app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@", camera)).firstMatch.waitForExistence(timeout: 5))
+            app.terminate()
+        }
     }
 
     /// The administrator alone: "Disconnect this device" is the wipe, with
