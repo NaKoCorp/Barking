@@ -721,8 +721,9 @@ final class LocalizationTests: XCTestCase {
             "I still have my other device": "J’ai encore mon autre appareil",
             "Your identity and your contacts": "Ton identité et tes contacts",
             "Your history, if you choose it": "Ton historique, si tu le choisis",
-            "It must be your admin device: the one where you created or recovered your identity, unless you handed that role over.":
-                "Ce doit être ton appareil administrateur\u{a0}: celui où tu as créé ou restauré ton identité, sauf si tu as transmis ce rôle.",
+            "It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to.":
+                "Ce doit être ton appareil administrateur\u{a0}: celui où tu as créé ou restauré ton identité, ou celui à qui tu as transmis ce rôle.",
+            "Show your code from your admin device": "Affiche ton code depuis ton appareil administrateur",
             "I only have my 24 words": "Je n’ai que mes 24 mots",
             "Your identity": "Ton identité",
             "Your contacts, if you had turned on their backup": "Tes contacts, si tu avais activé leur sauvegarde",
@@ -733,6 +734,9 @@ final class LocalizationTests: XCTestCase {
         for (key, french) in expected {
             XCTAssertEqual(en[key] as? String, key)
             XCTAssertEqual(fr[key] as? String, french)
+        }
+        for gone in ["Only your first device can link new ones", "Show your code from your first device"] {
+            XCTAssertNil(fr[gone], "false once the role was handed over")
         }
         let step = "On the new device, tap I already have an identity, then I still have my other device. Scan this code."
         let steps = try XCTUnwrap(fr[step] as? String)

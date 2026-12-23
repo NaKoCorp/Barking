@@ -220,7 +220,7 @@ func chooseExisting(_ choice: String, in app: XCUIApplication, file: StaticStrin
 }
 
 /// No dot of the sky lies over Welcome's header, text or buttons: the sky's
-/// frame, which clips its dots, stays between them. True where there is no
+/// frame, which clips its dots, stays between them. Passes where there is no
 /// sky (accessibility sizes); returns whether there is one.
 @MainActor
 @discardableResult

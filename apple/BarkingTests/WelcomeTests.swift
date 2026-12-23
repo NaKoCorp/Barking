@@ -69,7 +69,7 @@ final class WelcomeTests: XCTestCase {
     func testEachChoiceIsOneButton() throws {
         let screen = IdentityChoiceView(onDevice: {}, onWords: {}).environment(\.locale, en)
         let device = ["I still have my other device", "Your identity and your contacts", "Your history, if you choose it",
-                      "It must be your admin device: the one where you created or recovered your identity, unless you handed that role over."]
+                      "It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to."]
         let words = ["I only have my 24 words", "Your identity", "Your contacts, if you had turned on their backup",
                      "Your history does not come back"]
         for lines in [device, words] {

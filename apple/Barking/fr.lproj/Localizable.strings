@@ -79,7 +79,6 @@
 "On your other device: Settings, Linked devices, Link a new device. Scan its code." = "Sur ton autre appareil : Réglages, Appareils liés, Lier un nouvel appareil. Scanne son code.";
 "One identity on several devices." = "Une seule identité sur plusieurs appareils.";
 "One of the words is wrong. Check your copy." = "Un des mots est faux. Vérifie ta copie.";
-"Only your first device can link new ones" = "Seul ton premier appareil peut en lier de nouveaux";
 "Open the link file" = "Ouvrir le fichier de liaison";
 "Paste a relay link" = "Coller un lien de relais";
 "Paste the 24 words" = "Coller les 24 mots";
@@ -103,7 +102,7 @@
 "Settings" = "Réglages";
 "Share my card" = "Partager ma carte";
 "Share my link" = "Partager mon lien";
-"Show your code from your first device" = "Affiche ton code depuis ton premier appareil";
+"Show your code from your admin device" = "Affiche ton code depuis ton appareil administrateur";
 "Something went wrong. Your data is safe." = "Un problème est survenu. Tes données sont intactes.";
 "Start again" = "Recommencer";
 "Status" = "État";
@@ -1229,7 +1228,7 @@
 "I still have my other device" = "J’ai encore mon autre appareil";
 "Your identity and your contacts" = "Ton identité et tes contacts";
 "Your history, if you choose it" = "Ton historique, si tu le choisis";
-"It must be your admin device: the one where you created or recovered your identity, unless you handed that role over." = "Ce doit être ton appareil administrateur : celui où tu as créé ou restauré ton identité, sauf si tu as transmis ce rôle.";
+"It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to." = "Ce doit être ton appareil administrateur : celui où tu as créé ou restauré ton identité, ou celui à qui tu as transmis ce rôle.";
 "I only have my 24 words" = "Je n’ai que mes 24 mots";
 "Your identity" = "Ton identité";
 "Your contacts, if you had turned on their backup" = "Tes contacts, si tu avais activé leur sauvegarde";

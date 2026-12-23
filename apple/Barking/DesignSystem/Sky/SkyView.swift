@@ -29,7 +29,8 @@ struct SkyView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var shown = false
-    @State private var seen = true
+    /// False until its place is known: a scene below the fold has not begun.
+    @State private var seen = false
     @State private var clock = SkyClock()
     @State private var measured = SkyMeasuredPlates()
 
@@ -68,6 +69,13 @@ struct SkyView: View {
             } action: { seen = $0 }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
                 .receive(on: RunLoop.main)) { _ in lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled }
+            // A story cut short by leaving the screen is over: on the way back
+            // it would move along with the one that follows it.
+            .onChange(of: shown && seen) { _, inView in
+                guard !inView, play == .once, clock.hasBegun else { return }
+                clock.finish()
+                onEnd()
+            }
             // Another scene in the same place tells its own story.
             .onChange(of: scene.id) {
                 clock = SkyClock()
@@ -431,17 +439,22 @@ struct SkyStage: Equatable {
     }
 }
 
-/// The time a scene is at. It goes on only while it runs: out of sight or in
-/// the background it waits, so a story is never told from the start again.
+/// The time a scene is at. It goes on only while it runs: in the background,
+/// or out of sight if it repeats, it waits, so a story is never told from the
+/// start again.
 struct SkyClock: Equatable {
     /// The person's own Pause.
     private(set) var isPaused = false
     /// What was played before the last stop.
     private var played: TimeInterval = 0
     private var resumed: Date?
+    /// Nothing more to play: the still, for good.
+    private var isOver = false
+
+    var hasBegun: Bool { resumed != nil || played > 0 }
 
     /// When the story would have begun had it never stopped; nil at rest.
-    var origin: Date? { isPaused ? nil : resumed?.addingTimeInterval(-played) }
+    var origin: Date? { isPaused || isOver ? nil : resumed?.addingTimeInterval(-played) }
 
     mutating func run(_ runs: Bool, at now: Date) {
         if runs {
@@ -454,13 +467,15 @@ struct SkyClock: Equatable {
 
     mutating func pause() { isPaused = true }
 
+    mutating func finish() { isOver = true }
+
     /// From the beginning, as soon as it runs.
     mutating func play() { self = SkyClock() }
 
     /// The time in the cycle, or infinity on the still. `story` is when the
     /// last thing of the story happens.
     func time(at date: Date, play: SkyPlay, story: TimeInterval) -> TimeInterval {
-        guard !isPaused else { return .infinity }
+        guard !isPaused, !isOver else { return .infinity }
         let elapsed = max(0, origin.map(date.timeIntervalSince) ?? played)
         // To the millisecond, as the files: a date is a rounded number.
         let time = SkyDrawing.milliseconds(elapsed) / 1000

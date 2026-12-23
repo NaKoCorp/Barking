@@ -71,7 +71,8 @@ final class TourUITests: XCTestCase {
         }
 
         // UI review B5 (U-32): no dot over the text, in every pass.
-        assertNoDotOverWelcomeText(app)
+        let sky = assertNoDotOverWelcomeText(app)
+        if size.isEmpty { XCTAssertTrue(sky, "no sky at the default size") }
         snap(app, "welcome")
         // Onboarding side branches: first screens of recover and link.
         app.buttons["welcome.existing"].tap()

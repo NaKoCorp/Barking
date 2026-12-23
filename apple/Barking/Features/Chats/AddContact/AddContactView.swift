@@ -247,7 +247,7 @@ struct MyCodeView: View {
                         }
                     }
             } else if notAdmin {
-                Text("Show your code from your first device").foregroundStyle(Color.fgMuted)
+                Text("Show your code from your admin device").foregroundStyle(Color.fgMuted)
             } else if keyGone {
                 Text("Your identity is locked: the key that opened it on this iPhone is gone.")
                     .foregroundStyle(Color.fgMuted)

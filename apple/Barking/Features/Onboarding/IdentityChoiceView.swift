@@ -27,7 +27,7 @@ struct IdentityChoiceView: View {
             } lines: {
                 Line("Your identity and your contacts", icon: "check")
                 Line("Your history, if you choose it", icon: "check")
-                Line("It must be your admin device: the one where you created or recovered your identity, unless you handed that role over.",
+                Line("It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to.",
                      icon: "key")
             }
             .accessibilityIdentifier("existing.device")

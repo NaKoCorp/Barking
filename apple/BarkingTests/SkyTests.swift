@@ -321,6 +321,19 @@ final class SkyTests: XCTestCase {
         XCTAssertEqual(clock.time(at: at(600.5), play: .once, story: 3), .infinity)
     }
 
+    /// A story cut short stays on its still, whatever runs after it.
+    func testAFinishedStoryStaysOnItsStill() {
+        var clock = SkyClock()
+        XCTAssertFalse(clock.hasBegun)
+        clock.run(true, at: start)
+        clock.run(false, at: at(1))
+        XCTAssertTrue(clock.hasBegun)
+        clock.finish()
+        clock.run(true, at: at(5))
+        XCTAssertNil(clock.origin)
+        XCTAssertEqual(clock.time(at: at(5.1), play: .once, story: 3), .infinity)
+    }
+
     /// Pause shows the still at once; Play starts from the beginning.
     func testPauseShowsTheStill() {
         var clock = SkyClock()
@@ -663,7 +676,60 @@ final class SkyTests: XCTestCase {
         XCTAssertEqual(UIHostingController(rootView: sky(335)).sizeThatFits(in: size).height, 164 + 12)
     }
 
-    @Observable @MainActor final class Turn { var ended = false }
+    /// Scrolled away in the middle of its story, a scene is over: the other
+    /// one has its turn, and nothing moves in the first on the way back.
+    /// Behind another app it only waits.
+    func testASceneScrolledAwayIsOver() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let (scene, _, _) = try words(endingAt: 600_000)
+        let turn = Turn()
+        let plates = SkyPlate.placed(of: scene, locale: en, typeSize: .large)
+        func picture(_ time: TimeInterval) throws -> UIWindow {
+            try window(Scrolled(turn: turn) { SkyPicture(drawing: scene.drawing, time: time, play: .once, plates: plates) })
+        }
+        let (first, last) = (try picture(0), try picture(.infinity))
+        let screen = try window(Scrolled(turn: turn) {
+            SkyView(scene, play: .once, showsKey: false, onEnd: { turn.ended = true }).environment(\.locale, en)
+        })
+        defer { for window in [first, last, screen] { window.isHidden = true } }
+        try await until("the story does not begin") { self.pixels(screen) == self.pixels(first) }
+        try await Task.sleep(for: .seconds(0.3))
+        turn.phase = .background
+        try await Task.sleep(for: .seconds(0.3))
+        turn.phase = .active
+        try await Task.sleep(for: .seconds(0.3))
+        XCTAssertFalse(turn.ended, "the background ends it")
+        XCTAssertEqual(pixels(screen), pixels(first))
+        let scroll = try XCTUnwrap(scrollView(in: screen))
+        scroll.setContentOffset(CGPoint(x: 0, y: 400), animated: false)
+        try await until("the turn is kept") { turn.ended }
+        scroll.setContentOffset(.zero, animated: false)
+        try await until("it is not on its still") { self.pixels(screen) == self.pixels(last) }
+    }
+
+    private func scrollView(in view: UIView) -> UIScrollView? {
+        view as? UIScrollView ?? view.subviews.lazy.compactMap { self.scrollView(in: $0) }.first
+    }
+
+    private struct Scrolled<Sky: View>: View {
+        let turn: Turn
+        @ViewBuilder let sky: Sky
+        var body: some View {
+            ScrollView {
+                VStack(spacing: 0) {
+                    sky
+                    Color.clear.frame(height: 800)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .environment(\.scenePhase, turn.phase)
+        }
+    }
+
+    @Observable @MainActor final class Turn {
+        var ended = false
+        var phase = ScenePhase.active
+    }
 
     private struct Waiting: View {
         let scene: SkyScene
