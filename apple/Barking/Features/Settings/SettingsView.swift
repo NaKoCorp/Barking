@@ -18,6 +18,8 @@ struct SettingsView: View {
     /// My own identity excluded: the banner heads the screen and opens its screen.
     @State private var exclusion: ExclusionWatch
     @State private var showingExclusion = false
+    /// This device removed from the account: its banner comes first.
+    @Environment(RemovalWatch.self) private var removal
 
     init(core: CoreService, openNetwork: @escaping () -> Void = {}) {
         self.core = core
@@ -31,7 +33,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                RemovedBanner(core: core)
+                if removal.removed { RemovedBanner() }
                 if exclusion.excluded { ExcludedBanner { showingExclusion = true } }
                 VStack(alignment: .leading, spacing: Space.s2) {
                     SectionLabel("Appearance")
@@ -254,6 +256,7 @@ struct MyIdentityView: View {
 struct DevicesView: View {
     let core: CoreService
     @Environment(AppRouter.self) private var router
+    @Environment(RemovalWatch.self) private var removal
     @State private var model: DevicesModel
     @State private var linking = false
     @State private var transferTarget: MyDeviceInfo?
@@ -270,7 +273,8 @@ struct DevicesView: View {
 
     var body: some View {
         Group {
-            RemovedBanner(core: core)
+            // While it erases itself, its own row below says how that goes.
+            if removal.removed, !model.erasesItself { RemovedBanner() }
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text("One identity on several devices.").font(.bBody).foregroundStyle(Color.fgMuted)
                 FormCard {

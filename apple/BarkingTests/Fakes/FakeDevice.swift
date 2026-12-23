@@ -31,6 +31,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var contactDeviceList: [String: [MyDeviceInfo]] = [:]
     var devicesList: [MyDeviceInfo] = []
     var removedInfo: RemovedInfo?
+    var removedError: Error?
     private var _transferredTo: [String] = []
     var transferredTo: [String] { lock.withLock { _transferredTo } }
     var pending = false
@@ -474,7 +475,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         if let readError { throw readError }
         return lock.withLock { transferExpired ? nil : _transferredTo.last }
     }
-    func removed() throws -> RemovedInfo? { removedInfo }
+    func removed() throws -> RemovedInfo? {
+        if let removedError { throw removedError }
+        return removedInfo
+    }
     private var _removedIds: [String] = []
     var removedIds: [String] { lock.withLock { _removedIds } }
     func removeDevice(deviceId: String) throws { lock.withLock { _removedIds.append(deviceId) } }

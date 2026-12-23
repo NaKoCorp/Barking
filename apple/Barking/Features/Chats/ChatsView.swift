@@ -33,8 +33,8 @@ struct ChatsView: View {
     /// The notifications' subscriptions, beside the stamp in "Getting
     /// Barking ready".
     @State private var wake: WakeWatch
-    /// `RemovedBanner` shows.
-    @State private var removed = false
+    /// This device removed from the account: its banner heads the list.
+    @Environment(RemovalWatch.self) private var removal
     @State private var adding = false
     /// The "New message" picker is open.
     @State private var composing = false
@@ -66,7 +66,9 @@ struct ChatsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                RemovedBanner(core: core) { removed = $0 }.listRowSeparator(.hidden).listRowBackground(Color.surface)
+                if removal.removed {
+                    RemovedBanner().listRowSeparator(.hidden).listRowBackground(Color.surface)
+                }
                 if exclusion.excluded {
                     ExcludedBanner { showingExclusion = true }
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
@@ -245,14 +247,16 @@ extension ChatsView {
     private var showsSetup: Bool { stamp.preparing || wake.pending }
 
     private var cards: ChatsCards {
-        ChatsCards(removed: removed, excluded: exclusion.excluded, setup: showsSetup,
+        ChatsCards(removed: removal.removed, excluded: exclusion.excluded, setup: showsSetup,
                    phrase: PhraseBanner.current != .hidden, offline: model.offline,
                    invitations: model.hiddenCount > 0)
     }
 
     /// Whether every card that could come has been heard of, or waited for.
     private var settled: Bool {
-        waited || (exclusion.answered && stamp.answered && wake.answered && model.synced)
+        if waited { return true }
+        guard removal.answered, exclusion.answered else { return false }
+        return stamp.answered && wake.answered && model.synced
     }
 
     /// A blocked contact leaves the chats: its open conversation closes.

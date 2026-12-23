@@ -368,6 +368,15 @@ final class DevicesModel {
         device.thisDevice && !removed && pendingTarget == nil && departure == .idle
     }
 
+    /// On its way out by its own choice, up to the wipe: being removed is what
+    /// it asked for, not news to tell.
+    var erasesItself: Bool {
+        switch departure {
+        case .handingOver, .sending, .wipeFailed, .wiped: true
+        case .idle, .handoverFailed, .notSent, .failed: false
+        }
+    }
+
     var disconnectPlan: DisconnectPlan {
         guard isAdmin else { return .leave }
         let others = devices.filter { !$0.thisDevice }
@@ -377,7 +386,8 @@ final class DevicesModel {
     func load() async {
         devices = (try? await core.myDevices()) ?? []
         pendingTarget = try? await core.adminTransferPending()
-        removed = ((try? await core.removed()) ?? nil) != nil
+        // An error keeps what was known: a removed device stays one.
+        do { removed = try await core.removed() != nil } catch {}
         // Killed after `leave` or after the handover's ack: the request is
         // queued, the departure finishes here.
         if departure == .idle, (try? await core.leaveReady()) == true {
