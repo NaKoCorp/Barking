@@ -15,7 +15,7 @@ Your identity lives in your recovery phrase. With the 24 words, a new iPhone bec
 
 ![Recover with 24 words: 24 numbered fields, Paste the 24 words and the device name](../../assets/screens/en/recover-light.png)
 
-1. **On the welcome screen, tap Recover with 24 words.**
+1. **On the welcome screen, tap I already have an identity, then I only have my 24 words.**
 2. **Enter your words.** Type them in the 24 fields, in order. A word that is not in the word list is marked. If the phrase is in the clipboard, **Paste the 24 words** fills the fields and clears the clipboard.
 3. **Check the device name.** **This device's name** is what your other devices and contacts will see.
 4. **Tap Recover.** The button shows how many words are filled in, such as **Recover (24/24)**. If the words do not match an identity, the app says so: check your copy.

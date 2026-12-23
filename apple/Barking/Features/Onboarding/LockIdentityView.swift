@@ -75,7 +75,7 @@ struct LockIdentityView: View {
             }
             .padding(24)
         }
-        .background(Color.surfaceWelcome)
+        .background(Color.surface)
         .navigationTitle(Text("Lock your identity"))
         .toolbarTitleDisplayMode(.inline)
         // The identity exists now: going back to the words would only loop.

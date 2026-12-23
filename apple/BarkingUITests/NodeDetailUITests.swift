@@ -52,8 +52,16 @@ final class NodeDetailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["How Barking judges a relay"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "your iPhone alone"))
             .firstMatch.exists)
+        // This explanation has a scene; the next one has none.
+        let sky = app.images["When a relay goes offline"]
+        XCTAssertTrue(sky.exists)
         app.buttons["explain.close"].tap()
         XCTAssertTrue(app.staticTexts["How Barking judges a relay"].waitUntil({ !$0.exists }))
+        app.buttons["node.latency"].tap()
+        XCTAssertTrue(app.buttons["explain.close"].waitForExistence(timeout: 5))
+        XCTAssertFalse(sky.exists)
+        app.buttons["explain.close"].tap()
+        XCTAssertTrue(app.buttons["explain.close"].waitUntil({ !$0.exists }))
         for element in app.descendants(matching: .any).allElementsBoundByIndex where element.label.contains("%") {
             XCTFail("percentage in \(element.label)")
         }

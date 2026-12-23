@@ -202,7 +202,7 @@ final class LinkModelTests: XCTestCase {
 
     func testExpiredShowsExpiredText() {
         XCTAssertEqual(LinkModel.text(for: .expired), "This offer has expired. Start again.")
-        XCTAssertEqual(LinkModel.text(for: .notAdmin), "Only your first device can link new ones")
+        XCTAssertEqual(LinkModel.text(for: .notAdmin), "Only your admin device can link new ones")
     }
 
     func testNotAdminHidesLinkButton() async {

@@ -50,7 +50,7 @@ extension RestoreState {
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, recover, link, restoreResult, lock }
+    enum Step: Hashable { case create, phrase, confirm, existing, recover, link, restoreResult, lock }
 
     /// What follows the lock step: the app (a new identity) or the restore
     /// of the contacts (a recovered one).

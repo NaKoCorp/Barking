@@ -45,7 +45,7 @@ final class LinkModel {
         case .mismatch: "These codes do not belong together. Start again."
         case .unreadable: "This is not a Barking link file."
         case .noPending: "This device is not waiting for a link."
-        case .notAdmin: "Only your first device can link new ones"
+        case .notAdmin: "Only your admin device can link new ones"
         }
     }
 

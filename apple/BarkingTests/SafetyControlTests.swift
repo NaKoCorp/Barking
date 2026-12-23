@@ -202,7 +202,7 @@ enum AccessibilityProbe {
         return find(label, in: host.view)
     }
 
-    private static func find(_ label: String, in o: NSObject) -> NSObject? {
+    static func find(_ label: String, in o: NSObject) -> NSObject? {
         if o.isAccessibilityElement, o.accessibilityLabel == label { return o }
         let count = o.accessibilityElementCount()
         if count != NSNotFound {

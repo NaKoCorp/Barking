@@ -23,3 +23,23 @@
 "file.state.downloaded" = "downloaded";
 "file.state.sent" = "sent";
 "file.state.expired" = "expired";
+
+/* The Pause button of a sky scene, named after the scene. */
+"Pause: %@" = "Pause: %@";
+"Play: %@" = "Play: %@";
+
+/* The choice of a way back: this iPhone gets an identity that exists. */
+"I already have an identity" = "I already have an identity";
+"I still have my other device" = "I still have my other device";
+"Your identity and your contacts" = "Your identity and your contacts";
+"Your history, if you choose it" = "Your history, if you choose it";
+"It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to." = "It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to.";
+"I only have my 24 words" = "I only have my 24 words";
+"Your identity" = "Your identity";
+"Your contacts, if you had turned on their backup" = "Your contacts, if you had turned on their backup";
+"Your history does not come back" = "Your history does not come back";
+"If you have both, use your other device: it transfers the most." = "If you have both, use your other device: it transfers the most.";
+"On the new device, tap I already have an identity, then I still have my other device. Scan this code." = "On the new device, tap I already have an identity, then I still have my other device. Scan this code.";
+
+/* My code, on a device that does not hold the admin role. */
+"Show your code from your admin device" = "Show your code from your admin device";

@@ -23,7 +23,7 @@ Il vous faut les deux appareils sous la main. L'échange se déroule ainsi : off
 <!-- figure: link-device -->
 
 1. **Sur l'appareil administrateur, ouvrez Réglages › Appareils liés › Lier un nouvel appareil.** Il affiche un code, valable 10 minutes et utilisable une seule fois.
-2. **Sur le nouvel iPhone, touchez Lier à un appareil existant.** Le bouton se trouve sur l'écran d'accueil. Donnez un nom à l'appareil, puis scannez le code de l'appareil administrateur. Le nouvel iPhone affiche alors son propre code.
+2. **Sur le nouvel iPhone, touchez J'ai déjà une identité sur l'écran d'accueil, puis J'ai encore mon autre appareil.** Donnez un nom à l'appareil, puis scannez le code de l'appareil administrateur. Le nouvel iPhone affiche alors son propre code.
 3. **Sur l'appareil administrateur, touchez Scanner le code du nouvel appareil** et scannez-le.
 4. **Confirmez la liaison.** L'appareil administrateur demande **Lier** suivi du nom du nouvel appareil. Cochez **Transférer l'historique chiffré** pour emporter vos messages, puis touchez **Lier**.
 5. **Envoyez le fichier de liaison.** Touchez **Envoyer le fichier de liaison** et transmettez le fichier `.barkinglink` au nouvel appareil par un canal que vous contrôlez : AirDrop entre vos propres appareils, par exemple. Sur le nouvel appareil, le fichier s'ouvre dans Barking, ou touchez **Ouvrir le fichier de liaison**.

@@ -86,7 +86,7 @@ final class DesignSystemTests: XCTestCase {
                 let r = Self.ratio(resolved(dot, style), color("surface", style))
                 XCTAssertGreaterThanOrEqual(r, 3, "\(name) on surface in \(mode): \(r)")
             }
-            for ground in ["surface", "surfaceWelcome", "surfaceCard", "surfaceAlt", "field", "segment"] {
+            for ground in ["surface", "surfaceCard", "surfaceAlt", "field", "segment"] {
                 let r = Self.ratio(resolved(DotSkyColor.borderControl, style), color(ground, style))
                 XCTAssertGreaterThanOrEqual(r, 3, "borderControl on \(ground) in \(mode): \(r)")
             }
