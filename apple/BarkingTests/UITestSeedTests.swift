@@ -330,19 +330,13 @@ final class UITestSeedTests: XCTestCase {
             .map { ($0.lastPathComponent, try String(contentsOf: $0, encoding: .utf8)) }
     }
 
-    /// A test waits for the element the next screen shows; the only `sleep(`
-    /// left is the gap between two screenshots in assertNoDotOverWelcomeText.
+    /// A test waits for the element the next screen shows, never a time.
     func testNoSleepInUITests() throws {
         let files = try uiTestSources()
         XCTAssertTrue(files.contains { $0.name == "TourUITests.swift" }, "BarkingUITests not scanned")
         for file in files {
-            var inAllowed = false
             for (i, line) in file.text.components(separatedBy: "\n").enumerated() {
-                if line.contains("func assertNoDotOverWelcomeText") { inAllowed = true }
-                else if inAllowed, line.hasPrefix("}") { inAllowed = false; continue }
-                if !inAllowed, line.contains("sleep(") {
-                    XCTFail("\(file.name):\(i + 1): sleep( outside assertNoDotOverWelcomeText")
-                }
+                if line.contains("sleep(") { XCTFail("\(file.name):\(i + 1): sleep(") }
             }
         }
     }
@@ -356,7 +350,7 @@ final class UITestSeedTests: XCTestCase {
             "testCreateIdentityAndConfirmPhrase": ["onboard("],
             "testFieldFooterIsReadOnce": ["Create my identity"],
             "testWelcomeDotsStayOffTheText": ["-BarkingUITestKeepAnimations"],
-            "testRecoverTileSaysItsWord": ["Recover with 24 words"],
+            "testRecoverTileSaysItsWord": ["existing.words"],
             "testLaterKeepsTheBanner": ["onboard("],
             "testAppearanceChosenOnWelcomeIsKept": ["appearance.dark"]]
         XCTAssertEqual(walks.count, 6)

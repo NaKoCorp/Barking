@@ -23,7 +23,7 @@ You need both devices in hand. The exchange goes offer, request, acceptance, the
 <!-- figure: link-device -->
 
 1. **On the admin device, open Settings › Linked devices › Link a new device.** It shows a code, valid for 10 minutes and usable once.
-2. **On the new iPhone, tap Link to an existing device.** It is on the welcome screen. Give the device a name, then scan the code on the admin device. The new iPhone then shows a code of its own.
+2. **On the new iPhone, tap I already have an identity on the welcome screen, then I still have my other device.** Give the device a name, then scan the code on the admin device. The new iPhone then shows a code of its own.
 3. **On the admin device, tap Scan the new device's code** and scan it.
 4. **Confirm the link.** The admin device asks **Link** with the new device's name. Tick **Transfer encrypted history** to bring your messages along, then tap **Link**.
 5. **Send the link file.** Tap **Send the link file** and hand the `.barkinglink` file to the new device over a channel you control: AirDrop between your own devices, for example. On the new device, the file opens in Barking, or tap **Open the link file**.

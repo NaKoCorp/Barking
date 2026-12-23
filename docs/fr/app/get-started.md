@@ -8,11 +8,11 @@ description: Créer votre identité dans l'app iPhone, noter votre phrase de ré
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe, et les relais voient l'adresse IP des clients qui s'y connectent. Voir [Limites](../start/limits.md).
 
-![L'écran d'accueil, avec Créer mon identité, Restaurer avec 24 mots et Lier à un appareil existant](../../assets/screens/fr/welcome-light.png)
+![L'écran d'accueil, avec un message en route vers trois relais, Créer mon identité et J'ai déjà une identité](../../assets/screens/fr/welcome-light.png)
 
 ## Créer votre identité
 
-1. **Touchez Créer mon identité.** L'écran d'accueil propose aussi **Restaurer avec 24 mots** et **Lier à un appareil existant**.
+1. **Touchez Créer mon identité.** Si vous en avez déjà une, touchez plutôt **J'ai déjà une identité**. L'app demande alors ce qu'il vous reste : **J'ai encore mon autre appareil** lie cet iPhone à celui-ci, **Je n'ai que mes 24 mots** restaure votre identité à partir d'eux.
 2. **Indiquez votre nom.** Il voyage dans votre carte de contact : vos contacts le voient, vos autres appareils aussi. Ni numéro de téléphone, ni adresse e-mail. Vous pourrez le changer dans Réglages › Mon identité.
 3. **Vérifiez le nom de l'appareil.** **Nom de cet appareil** est prérempli avec le modèle de l'iPhone. Vos autres appareils l'affichent dans leur liste d'appareils liés.
 4. **Touchez Créer mon identité.** L'app crée votre identité sur cet iPhone et affiche votre phrase de récupération.

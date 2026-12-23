@@ -1,27 +1,22 @@
 import BarkingKit
 import SwiftUI
 
-/// Screen 1 of the mockup. The galaxy lives in the gap between the header
-/// and the text, never over them (UI review B5, U-32). When the text is too
-/// tall for the screen (accessibility sizes, French), the screen scrolls
-/// instead of truncating. The terms line sits above the three buttons: at
-/// any text size it is read before a button that goes on.
+/// The first screen. The sky lives in the gap between the header and the
+/// text, never over them. When the text is too tall for the screen
+/// (accessibility sizes, French), the screen scrolls instead of truncating,
+/// and has no sky. The terms line sits above the buttons: at any text size
+/// it is read before a button that goes on.
 struct WelcomeView: View {
     let onCreate: () -> Void
-    let onRecover: () -> Void
-    let onLink: () -> Void
+    let onExisting: () -> Void
     @Environment(\.locale) private var locale
-
-    /// The galaxy's band, in the content's coordinates.
-    @State private var bandTop: CGFloat = 0
-    @State private var bandBottom: CGFloat = 0
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             content
             ScrollView { content }.scrollBounceBehavior(.basedOnSize)
         }
-        .background(Color.surfaceWelcome.ignoresSafeArea())
+        .background(Color.surface.ignoresSafeArea())
     }
 
     private var content: some View {
@@ -33,8 +28,7 @@ struct WelcomeView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("welcome.header")
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { bandTop = $0 }
-            Spacer(minLength: Space.danger)
+            WelcomeSkyGap()
             VStack(alignment: .leading, spacing: 16) {
                 Eyebrow("welcome")
                 Text(verbatim: "Barking")
@@ -54,7 +48,6 @@ struct WelcomeView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("welcome.text")
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { bandBottom = $0 }
             VStack(spacing: 12) {
                 // Both links leave the app for the browser.
                 Text(Self.terms(bundle: .strings(for: locale), locale: locale))
@@ -64,15 +57,9 @@ struct WelcomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 4)
                     .accessibilityIdentifier("welcome.terms")
-                PrimaryButton("Create my identity", action: onCreate)
-                SecondaryButton("Recover with 24 words", action: onRecover)
-                Button(action: onLink) {
-                    Text("Link to an existing device")
-                        .font(BarkingFont.mono(.footnote, size: 13))
-                        .foregroundStyle(Color.accent)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
+                PrimaryButton("Create my identity", identifier: "welcome.create", action: onCreate)
+                SecondaryButton("I already have an identity", action: onExisting)
+                    .accessibilityIdentifier("welcome.existing")
                 Text("by NakoCorp · AGPL-3.0")
                     .font(BarkingFont.mono(.caption2, size: 11))
                     .foregroundStyle(Color.fgMuted)
@@ -85,11 +72,7 @@ struct WelcomeView: View {
         .padding(.horizontal, 24)
         .padding(.top, 16)
         .padding(.bottom, 20)
-        .background { Galaxy(top: bandTop, bottom: bandBottom) }
-        .coordinateSpace(.named(Self.space))
     }
-
-    private static let space = "welcome"
 
     /// Creating, recovering or linking an identity accepts the terms: the
     /// line says so, and that abuse is not tolerated, with the two pages in
@@ -117,5 +100,51 @@ struct WelcomeView: View {
             }
             .font(BarkingFont.mono(.footnote, size: 12.5))
         }
+    }
+}
+
+/// The gap between the header and the text, with the largest sky it holds.
+private struct WelcomeSkyGap: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        GeometryReader { geometry in
+            let id = WelcomeSky.choose(free: geometry.size.height) {
+                WelcomeSky.fits($0, width: geometry.size.width, locale: locale, typeSize: typeSize)
+            }
+            if let scene = WelcomeSky.scenes.first(where: { $0.id == id }) {
+                SkyView(scene, play: .repeats, showsKey: false)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("welcome.sky")
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(minHeight: WelcomeSky.gap, idealHeight: WelcomeSky.gap, maxHeight: .infinity)
+    }
+}
+
+/// Which sky Welcome shows: the one of a message on its way, with Blanche,
+/// or its low version without her.
+enum WelcomeSky {
+    /// The room kept above a sky, and under it.
+    static let margin: CGFloat = Space.s3
+    /// Between the header and the text when there is no sky.
+    static let gap: CGFloat = Space.danger
+    static let heights: [(id: String, height: CGFloat)] = [("route", 164), ("welcome-low", 68)]
+    /// Read once, when Welcome is first shown: each is a whole file.
+    static let scenes = heights.compactMap { SkyScene.load($0.id) }
+
+    /// The first sky that holds in `free` points of height with its margins,
+    /// and that `fits` otherwise; nil when none does.
+    static func choose(free: CGFloat, fits: (String) -> Bool = { _ in true }) -> String? {
+        heights.first { free >= $0.height + 2 * margin && fits($0.id) }?.id
+    }
+
+    /// The file reads, and its labels hold in this width at this text size.
+    static func fits(_ id: String, width: CGFloat, locale: Locale, typeSize: DynamicTypeSize) -> Bool {
+        guard !typeSize.isAccessibilitySize, let scene = scenes.first(where: { $0.id == id }) else { return false }
+        let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
+        return SkyPlate.width(for: plates.map(\.frame), over: scene.drawing).map { $0 <= width } ?? false
     }
 }

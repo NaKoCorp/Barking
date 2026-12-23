@@ -703,11 +703,42 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(fr["Nothing was pasted."] as? String, "Rien n’a été collé")
         XCTAssertEqual(fr["The clipboard holds no words."] as? String, "Le presse-papiers ne contient aucun mot.")
         for key in ["Pasted.", "Expires in %@ · usable once", "Valid until %@ and usable once.", "This code has expired.", "New code",
-                    "On the new device, tap Link to an existing device and scan this code.",
+                    "On the new device, tap I already have an identity, then I still have my other device. Scan this code.",
                     "Then tap Scan the new device's code and scan the code it shows.",
                     "Link code. The new device scans it.",
                     "everything: it is the sender.", "everything: it is the recipient."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
+        }
+    }
+
+    /// The choice of a way back, in both tables, and the buttons the link
+    /// sheet names are those of the screens.
+    func testIdentityChoiceStrings() throws {
+        let en = try XCTUnwrap(table("en"))
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "I already have an identity": "J’ai déjà une identité",
+            "I still have my other device": "J’ai encore mon autre appareil",
+            "Your identity and your contacts": "Ton identité et tes contacts",
+            "Your history, if you choose it": "Ton historique, si tu le choisis",
+            "It must be your admin device: the one where you created or recovered your identity, unless you handed that role over.":
+                "Ce doit être ton appareil administrateur\u{a0}: celui où tu as créé ou restauré ton identité, sauf si tu as transmis ce rôle.",
+            "I only have my 24 words": "Je n’ai que mes 24 mots",
+            "Your identity": "Ton identité",
+            "Your contacts, if you had turned on their backup": "Tes contacts, si tu avais activé leur sauvegarde",
+            "Your history does not come back": "Ton historique ne revient pas",
+            "If you have both, use your other device: it transfers the most.":
+                "Si tu as les deux, prends ton autre appareil\u{a0}: c’est lui qui transfère le plus.",
+        ]
+        for (key, french) in expected {
+            XCTAssertEqual(en[key] as? String, key)
+            XCTAssertEqual(fr[key] as? String, french)
+        }
+        let step = "On the new device, tap I already have an identity, then I still have my other device. Scan this code."
+        let steps = try XCTUnwrap(fr[step] as? String)
+        for button in ["I already have an identity", "I still have my other device"] {
+            XCTAssertTrue(step.contains(button))
+            XCTAssertTrue(steps.contains(try XCTUnwrap(expected[button])), steps)
         }
     }
 

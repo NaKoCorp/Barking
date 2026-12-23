@@ -8,11 +8,11 @@ The first time you open Barking, you choose how this iPhone gets an identity. Mo
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited, and relays can see the IP addresses of the clients that connect to them. See [Limits](../start/limits.md).
 
-![The welcome screen, with Create my identity, Recover with 24 words and Link to an existing device](../../assets/screens/en/welcome-light.png)
+![The welcome screen, with a message on its way to three relays, Create my identity and I already have an identity](../../assets/screens/en/welcome-light.png)
 
 ## Create your identity
 
-1. **Tap Create my identity.** The welcome screen also offers **Recover with 24 words** and **Link to an existing device**.
+1. **Tap Create my identity.** If you have one already, tap **I already have an identity** instead. The app then asks what you still have: **I still have my other device** links this iPhone to it, **I only have my 24 words** recovers your identity from them.
 2. **Type your name.** It travels in your contact card and is shown to your contacts and on your other devices. There is no phone number and no email. You can change it later in Settings › My identity.
 3. **Check the device name.** **This device's name** is filled in with the iPhone's model. Your other devices show it in their list of linked devices.
 4. **Tap Create my identity.** The app creates your identity on this iPhone and shows your recovery phrase.

@@ -345,7 +345,7 @@
 /* UI review B5 */
 "Pasted." = "Collé";
 "Link this device" = "Lier cet appareil";
-"On the new device, tap Link to an existing device and scan this code." = "Sur le nouvel appareil, touche Lier à un appareil existant et scanne ce code.";
+"On the new device, tap I already have an identity, then I still have my other device. Scan this code." = "Sur le nouvel appareil, touche J’ai déjà une identité, puis J’ai encore mon autre appareil. Scanne ce code.";
 "Then tap Scan the new device's code and scan the code it shows." = "Puis touche Scanner le code du nouvel appareil et scanne le code qu’il affiche.";
 "Expires in %@ · usable once" = "Expire dans %@ · utilisable une seule fois";
 "Valid until %@ and usable once." = "Valable jusqu’à %@, utilisable une seule fois.";
@@ -1223,3 +1223,15 @@
 /* The Pause button of a sky scene, named after the scene. */
 "Pause: %@" = "Pause : %@";
 "Play: %@" = "Lecture : %@";
+
+/* The choice of a way back: this iPhone gets an identity that exists. */
+"I already have an identity" = "J’ai déjà une identité";
+"I still have my other device" = "J’ai encore mon autre appareil";
+"Your identity and your contacts" = "Ton identité et tes contacts";
+"Your history, if you choose it" = "Ton historique, si tu le choisis";
+"It must be your admin device: the one where you created or recovered your identity, unless you handed that role over." = "Ce doit être ton appareil administrateur : celui où tu as créé ou restauré ton identité, sauf si tu as transmis ce rôle.";
+"I only have my 24 words" = "Je n’ai que mes 24 mots";
+"Your identity" = "Ton identité";
+"Your contacts, if you had turned on their backup" = "Tes contacts, si tu avais activé leur sauvegarde";
+"Your history does not come back" = "Ton historique ne revient pas";
+"If you have both, use your other device: it transfers the most." = "Si tu as les deux, prends ton autre appareil : c’est lui qui transfère le plus.";

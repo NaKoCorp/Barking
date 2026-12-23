@@ -4,144 +4,83 @@ import XCTest
 @testable import Barking
 import BarkingKit
 
-/// UI review B5: the welcome galaxy (placement, mask, colours, pause), the
-/// link sheet's countdown, the recover paste and the copy polish.
+/// Welcome and its sky, the choice of a way back, the link sheet's
+/// countdown, the recover paste and the copy polish.
 @MainActor
 final class WelcomeTests: XCTestCase {
-    private func hex(_ name: String, _ style: UIUserInterfaceStyle) -> String {
-        let traits = UITraitCollection(userInterfaceStyle: style)
-        guard let c = UIColor(named: name, in: Bundle.main, compatibleWith: traits)?.resolvedColor(with: traits) else {
-            XCTFail("missing color \(name)")
-            return ""
-        }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    private let en = Locale(identifier: "en_US")
+    private let fr = Locale(identifier: "fr_FR")
+
+    // MARK: The sky
+
+    /// The large sky from its 164 pt and its margins, the low one from its
+    /// 68 pt and its margins, else none: never a sky cut or squeezed.
+    func testTheSkyFollowsTheFreeHeight() {
+        let margins = 2 * WelcomeSky.margin
+        XCTAssertEqual(WelcomeSky.choose(free: 400), "route")
+        XCTAssertEqual(WelcomeSky.choose(free: 164 + margins), "route")
+        XCTAssertEqual(WelcomeSky.choose(free: 163 + margins), "welcome-low")
+        XCTAssertEqual(WelcomeSky.choose(free: 68 + margins), "welcome-low")
+        XCTAssertNil(WelcomeSky.choose(free: 67 + margins))
+        XCTAssertNil(WelcomeSky.choose(free: 0))
     }
 
-    // MARK: Galaxy
+    /// A sky whose labels do not fit would leave a hole: the next one takes
+    /// its place.
+    func testASkyWhoseLabelsDoNotFitGivesWay() {
+        XCTAssertEqual(WelcomeSky.choose(free: 400) { $0 != "route" }, "welcome-low")
+        XCTAssertNil(WelcomeSky.choose(free: 400) { _ in false })
+    }
 
-    /// Screens from an SE to a Pro Max, at a normal and a large text size
-    /// (where the text starts high and the band is thin or empty).
-    private let layouts: [GalaxyLayout] = [
-        GalaxyLayout(size: CGSize(width: 393, height: 790), top: 62, bottom: 440),
-        GalaxyLayout(size: CGSize(width: 320, height: 548), top: 52, bottom: 250),
-        GalaxyLayout(size: CGSize(width: 440, height: 880), top: 64, bottom: 500),
-        GalaxyLayout(size: CGSize(width: 393, height: 1400), top: 120, bottom: 150),
-        GalaxyLayout(size: CGSize(width: 393, height: 1400), top: 120, bottom: 100),
-    ]
-
-    /// U-32: no dot ever shows over the text. Every orbiter, at every moment
-    /// of two minutes, is drawn with the mask's alpha at each of its pixel
-    /// rows; any row inside the text rectangle (or the header) has alpha 0.
-    func testNoDotReachesTheText() {
-        for layout in layouts {
-            for step in 0..<240 {
-                let t = Double(step) * 0.5
-                for o in Galaxy.orbiters {
-                    let p = layout.point(Galaxy.position(o, at: t))
-                    let r = Galaxy.dotRadius * layout.scale
-                    for y in stride(from: p.y - r, through: p.y + r, by: 0.5)
-                    where y >= layout.bottom || y <= layout.top {
-                        XCTAssertEqual(layout.alpha(atY: y), 0, "dot row \(y) visible, text from \(layout.bottom)")
-                    }
-                }
-            }
-            // The mask is clear over the whole text and header.
-            for y in stride(from: layout.bottom, through: layout.size.height, by: 1) {
-                XCTAssertEqual(layout.alpha(atY: y), 0)
-            }
-            for y in stride(from: 0, through: layout.top, by: 1) {
-                XCTAssertEqual(layout.alpha(atY: y), 0)
-            }
+    func testTheHeightsAreThoseOfTheScenes() throws {
+        XCTAssertEqual(WelcomeSky.heights.map(\.id), ["route", "welcome-low"])
+        for (id, height) in WelcomeSky.heights {
+            let scene = try XCTUnwrap(SkyScene.load(id), id)
+            XCTAssertEqual(CGFloat(scene.drawing.rows) * DotSky.pitch, height, id)
         }
     }
 
-    /// The gradient the view draws says the same as `alpha(atY:)`.
-    func testMaskStopsMatchTheAlpha() {
-        for layout in layouts {
-            let stops = layout.maskStops
-            XCTAssertEqual(stops.map(\.location), stops.map(\.location).sorted(), "stops out of order")
-            XCTAssertEqual(stops.first?.opacity, 0)
-            XCTAssertEqual(stops.last?.opacity, 0)
-            for s in stops {
-                XCTAssertEqual(layout.alpha(atY: s.location * layout.size.height), s.opacity, accuracy: 0.001)
-            }
-            XCTAssertLessThanOrEqual(stops.last?.location ?? 1, layout.bottom / layout.size.height + 0.0001)
+    /// The height Welcome needs without its sky, at a width, in a language.
+    private func height(width: CGFloat, _ locale: Locale) -> CGFloat {
+        let screen = WelcomeView(onCreate: {}, onExisting: {})
+            .environment(AppSettings(defaults: UserDefaults(suiteName: "test.\(UUID())")!))
+            .environment(\.locale, locale)
+            .dynamicTypeSize(.large)
+            .fixedSize(horizontal: false, vertical: true)
+        return UIHostingController(rootView: screen).sizeThatFits(in: CGSize(width: width, height: 5000)).height
+    }
+
+    /// The smallest iPhone (375 × 667, 20 pt of status bar) keeps the low sky
+    /// at the default text size, in both languages; a current one (393 × 852,
+    /// 59 pt above and 34 below) has the large one.
+    func testEveryPhoneHasItsSkyAtTheDefaultSize() {
+        for locale in [en, fr] {
+            let small = 667 - 20 - height(width: 375, locale) + WelcomeSky.gap
+            XCTAssertEqual(WelcomeSky.choose(free: small), "welcome-low", "\(small) pt free in \(locale.identifier)")
+            let current = 852 - 59 - 34 - height(width: 393, locale) + WelcomeSky.gap
+            XCTAssertEqual(WelcomeSky.choose(free: current), "route", "\(current) pt free in \(locale.identifier)")
         }
     }
 
-    /// U-32: the centre sits at about (62 %, 26 %), inside the band, and on
-    /// a normal screen the dots are seen most of the time.
-    func testGalaxyIsCentredAboveTheText() {
-        let l = layouts[0]
-        XCTAssertEqual(l.centre.x, 0.62 * 393, accuracy: 0.5)
-        XCTAssertEqual(l.centre.y, 0.26 * 790, accuracy: 0.5)
-        var seen = 0
-        for step in 0..<120 {
-            for o in Galaxy.orbiters where l.alpha(atY: l.point(Galaxy.position(o, at: Double(step))).y) > 0.5 {
-                seen += 1
-            }
-        }
-        XCTAssertGreaterThan(seen, 120, "the dots are almost never visible")
-        // A band thinner than the centre's place: the centre is clamped into it.
-        let thin = layouts[3]
-        XCTAssertGreaterThanOrEqual(thin.centre.y, thin.top)
-        XCTAssertLessThanOrEqual(thin.centre.y, thin.bottom)
-        // ...and a band that thin shows nothing (no slivers of rings).
-        XCTAssertFalse(thin.isShown)
-        XCTAssertEqual(thin.alpha(atY: 135), 0)
-        XCTAssertTrue(l.isShown)
-    }
+    // MARK: The choice of a way back
 
-    /// B5 (user): every coloured dot rides one of the drawn rings, exactly,
-    /// at every moment and on every layout (the rings and the dots share one
-    /// centre and one scale, so text size cannot move one without the other).
-    func testDotsSitOnTheirRings() {
-        let radii = Galaxy.rings.map(\.radius)
-        for o in Galaxy.orbiters {
-            XCTAssertTrue(radii.contains(o.radius), "orbit \(o.radius) is not a drawn ring \(radii)")
+    /// Each choice is one button: its title, then what comes back. Its scene
+    /// is not read on top.
+    func testEachChoiceIsOneButton() throws {
+        let screen = IdentityChoiceView(onDevice: {}, onWords: {}).environment(\.locale, en)
+        let device = ["I still have my other device", "Your identity and your contacts", "Your history, if you choose it",
+                      "It must be your admin device: the one where you created or recovered your identity, unless you handed that role over."]
+        let words = ["I only have my 24 words", "Your identity", "Your contacts, if you had turned on their backup",
+                     "Your history does not come back"]
+        for lines in [device, words] {
+            let label = lines.joined(separator: ", ")
+            let button = try XCTUnwrap(AccessibilityProbe.element(labelled: label, in: screen), label)
+            XCTAssertTrue(button.accessibilityTraits.contains(.button))
         }
-        for layout in layouts {
-            for step in 0..<240 {
-                for o in Galaxy.orbiters {
-                    let p = layout.point(Galaxy.position(o, at: Double(step) * 0.5))
-                    let d = hypot(p.x - layout.centre.x, p.y - layout.centre.y)
-                    XCTAssertEqual(d, o.radius * layout.scale, accuracy: 0.001)
-                }
-            }
+        for id in ["second-device", "key-again"] {
+            let title = try XCTUnwrap(SkyScene.load(id)).title(en)
+            XCTAssertNil(AccessibilityProbe.element(labelled: title, in: screen), "\(title) is read on top")
         }
-    }
-
-    /// U-32: the dots use the transport tokens, light and dark.
-    func testDotsUseTransportTokens() {
-        XCTAssertEqual(Galaxy.orbiters.map(\.token), ["transportBle", "transportLora", "transportWifi", "transportNet"])
-        let expected: [String: (String, String)] = [
-            "transportBle": ("#5AB0FF", "#5AB0FF"),
-            "transportLora": ("#D9A920", "#F2C94C"),
-            "transportWifi": ("#3DBB85", "#3DDC97"),
-            "transportNet": ("#9B6BE0", "#C59BFF"),
-        ]
-        for (name, (light, dark)) in expected {
-            XCTAssertEqual(hex(name, .light), light, name)
-            XCTAssertEqual(hex(name, .dark), dark, name)
-        }
-    }
-
-    /// U-32: the galaxy stops after 60 s and while the scene is not active;
-    /// under Reduce Motion it never starts (time 0, paused).
-    func testGalaxyClock() {
-        XCTAssertEqual(GalaxyClock.time(elapsed: 12, reduceMotion: false), 12)
-        XCTAssertEqual(GalaxyClock.time(elapsed: 95, reduceMotion: false), 60)
-        XCTAssertEqual(GalaxyClock.time(elapsed: 12, reduceMotion: true), 0)
-        XCTAssertFalse(GalaxyClock.paused(elapsed: 12, reduceMotion: false, active: true))
-        XCTAssertTrue(GalaxyClock.paused(elapsed: 12, reduceMotion: false, active: false))
-        XCTAssertTrue(GalaxyClock.paused(elapsed: 60, reduceMotion: false, active: true))
-        XCTAssertTrue(GalaxyClock.paused(elapsed: 0, reduceMotion: true, active: true))
-        // Review B5 #4: the stop is timed from the start, so turning Reduce
-        // Motion off later still stops the redraws at the minute.
-        XCTAssertEqual(GalaxyClock.remaining(elapsed: 12), 48)
-        XCTAssertEqual(GalaxyClock.remaining(elapsed: 95), 0)
     }
 
     // MARK: Link a new device (U-28)

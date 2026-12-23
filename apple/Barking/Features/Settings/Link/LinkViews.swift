@@ -72,7 +72,7 @@ private struct LinkOfferPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            LinkStep(1, "On the new device, tap Link to an existing device and scan this code.")
+            LinkStep(1, "On the new device, tap I already have an identity, then I still have my other device. Scan this code.")
             LinkStep(2, "Then tap Scan the new device's code and scan the code it shows.")
         }
         if let expiry = LinkOfferExpiry.date(of: offer) {

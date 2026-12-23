@@ -100,7 +100,7 @@ struct PhraseView: View {
             }
             .padding(24)
         }
-        .background(Color.surfaceWelcome)
+        .background(Color.surface)
         // A short inline title, never an empty one: with an empty title iOS 26
         // draws no bar behind the back button and the words scroll under it.
         .navigationTitle(Text("Recovery phrase"))
@@ -247,7 +247,7 @@ struct PhraseConfirmView: View {
             }
             .padding(24)
         }
-        .background(Color.surfaceWelcome)
+        .background(Color.surface)
         // A short inline title, never an empty one (B2 rule): the headline is
         // in the content.
         .navigationTitle(Text("Recovery phrase"))

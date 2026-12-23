@@ -341,6 +341,7 @@ final class SkyTests: XCTestCase {
         XCTAssertFalse(SkyStage(shown: false, seen: true, active: true).runs)
         XCTAssertFalse(SkyStage(shown: true, seen: false, active: true).runs)
         XCTAssertFalse(SkyStage(shown: true, seen: true, active: false).runs)
+        XCTAssertFalse(SkyStage(shown: true, seen: true, active: true, waits: true).runs, "another scene plays")
         let stills = [SkyStage(shown: true, seen: true, active: true, reduceMotion: true),
                       SkyStage(shown: true, seen: true, active: true, lowPower: true),
                       SkyStage(shown: true, seen: true, active: true, testsOff: true)]
@@ -627,5 +628,55 @@ final class SkyTests: XCTestCase {
         try await Task.sleep(for: .seconds(1.5))
         XCTAssertEqual(pixels(live), pixels(first), "it plays unseen")
         XCTAssertNotEqual(pixels(first), pixels(last))
+    }
+
+    /// Two scenes on one screen: the second stands on its first picture until
+    /// the first is over, then plays.
+    func testASceneWaitsForAnother() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let (scene, first, last) = try words(endingAt: 500)
+        let turn = Turn()
+        let before = try window(SkyView(scene, play: .once, showsKey: false, onEnd: { turn.ended = true }).environment(\.locale, en))
+        let after = try window(Waiting(scene: scene, turn: turn).environment(\.locale, en))
+        defer { for window in [first, last, before, after] { window.isHidden = true } }
+        while !turn.ended, pixels(before) != pixels(last) {
+            XCTAssertNotEqual(pixels(after), pixels(last), "both move")
+            try await Task.sleep(for: .seconds(0.05))
+        }
+        try await until("the end is not told") { turn.ended }
+        try await until("it never plays") { self.pixels(after) == self.pixels(last) }
+    }
+
+    /// A scene that cannot be drawn has no story to wait for, and leaves no
+    /// gap where it would be.
+    func testASceneThatDoesNotFitGivesItsTurnAndItsRoom() async throws {
+        let turn = Turn()
+        let scene = try scene("route")
+        func sky(_ width: CGFloat) -> some View {
+            SkyView(scene, play: .once, showsKey: false, gap: 12, onEnd: { turn.ended = true }).frame(width: width)
+        }
+        let narrow = try window(sky(200))
+        defer { narrow.isHidden = true }
+        try await until("the turn is kept") { turn.ended }
+        let size = CGSize(width: 1000, height: 1000)
+        XCTAssertEqual(UIHostingController(rootView: sky(200)).sizeThatFits(in: size).height, 0)
+        XCTAssertEqual(UIHostingController(rootView: sky(335)).sizeThatFits(in: size).height, 164 + 12)
+    }
+
+    @Observable @MainActor final class Turn { var ended = false }
+
+    private struct Waiting: View {
+        let scene: SkyScene
+        let turn: Turn
+        var body: some View { SkyView(scene, play: .once, showsKey: false, waits: !turn.ended) }
+    }
+
+    /// The explanation of a relay's reliability shows one going offline; the
+    /// other explanations have no scene.
+    func testOnlyReliabilityHasAScene() {
+        XCTAssertEqual(NodeExplainSheet.scene(for: .reliability)?.id, "relay-down")
+        for topic in [ExplainTopic.latency, .origin, .fill, .subscriptions, .pushLink, .mySubscriptions] {
+            XCTAssertNil(NodeExplainSheet.scene(for: topic), topic.rawValue)
+        }
     }
 }

@@ -43,26 +43,65 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Shown on your other devices, and to your contacts in your card."].exists)
     }
 
-    /// UI review B5 (U-32): the galaxy's dots never show over Welcome's
-    /// header, text or buttons, at the default size and at AX3.
+    /// The sky never covers Welcome's header, text or buttons, while it plays
+    /// at the default size; at an accessibility size there is none.
     func testWelcomeDotsStayOffTheText() throws {
-        // Two launches and six screenshot scans with the animations on: ~28 s alone,
-        // past the plan's allowance when three parallel simulators saturate the CPU.
-        executionTimeAllowance = 180
-        // The dots move: animations stay on, as the test looks at them.
+        // The dots move: animations stay on.
         let app = XCUIApplication.fresh(extra: ["-BarkingUITestKeepAnimations"])
         app.launch()
-        assertNoDotOverWelcomeText(app)
+        XCTAssertTrue(assertNoDotOverWelcomeText(app), "no sky")
         app.terminate()
         let large = XCUIApplication.fresh(extra: ["-BarkingUITestKeepAnimations",
                                                   "-UIPreferredContentSizeCategoryName",
                                                   "UICTContentSizeCategoryAccessibilityXL"])
         large.launch()
-        assertNoDotOverWelcomeText(large, shots: 2)
+        XCTAssertFalse(assertNoDotOverWelcomeText(large), "a sky at an accessibility size")
+    }
+
+    /// At the default size Welcome holds on one screen, on every iPhone and
+    /// in both languages: the sky, the two buttons, and nothing to scroll.
+    func testWelcomeHoldsOnOneScreen() throws {
+        for (language, title) in [("en", "How a message travels"), ("fr", "Comment voyage un message")] {
+            let app = XCUIApplication.fresh(language: language)
+            app.launch()
+            XCTAssertTrue(app.images[title].waitForExistence(timeout: 5), "no sky in \(language)")
+            XCTAssertTrue(assertNoDotOverWelcomeText(app))
+            for id in ["welcome.create", "welcome.existing"] {
+                XCTAssertTrue(app.buttons[id].isHittable, "\(id) in \(language)")
+            }
+            XCTAssertEqual(app.scrollViews.count, 0, "Welcome scrolls in \(language)")
+            app.terminate()
+        }
+    }
+
+    /// "I already have an identity" asks which way back; each choice opens
+    /// its screen, and Back returns to the choice.
+    func testExistingIdentityAsksWhichWayBack() throws {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.buttons["I already have an identity"].tap()
+        let device = app.buttons["existing.device"]
+        let words = app.buttons["existing.words"]
+        XCTAssertTrue(device.waitForExistence(timeout: 5))
+        for part in ["I still have my other device", "Your identity and your contacts", "Your history, if you choose it"] {
+            XCTAssertTrue(device.label.contains(part), device.label)
+        }
+        for part in ["I only have my 24 words", "Your contacts, if you had turned on their backup", "Your history does not come back"] {
+            XCTAssertTrue(words.label.contains(part), words.label)
+        }
+        for (choice, field) in [(device, "link.deviceName"), (words, "recover.word.1")] {
+            for _ in 0..<4 where !choice.isHittable { app.swipeUp() }
+            choice.tap()
+            XCTAssertTrue(app.textFields[field].waitForExistence(timeout: 5), field)
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "Back does not return to the choice")
+        }
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["welcome.create"].waitForExistence(timeout: 5))
     }
 
     /// App Review 1.2: Welcome says that going on accepts the terms and that
-    /// abuse is not tolerated, above the three buttons, in the app's
+    /// abuse is not tolerated, above the buttons, in the app's
     /// language and still at the largest text size (where Welcome scrolls).
     func testWelcomeSaysTheTermsBeforeTheButtons() throws {
         let ax5 = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -92,7 +131,7 @@ final class OnboardingUITests: XCTestCase {
     func testRecoverTileSaysItsWord() throws {
         let app = XCUIApplication.fresh()
         app.launch()
-        app.buttons["Recover with 24 words"].firstMatch.tap()
+        chooseExisting("existing.words", in: app)
         let tile = app.textFields["recover.word.1"]
         XCTAssertTrue(tile.waitForExistence(timeout: 5))
         tile.tap()
@@ -472,7 +511,7 @@ final class AccessibilityUITests: XCTestCase {
                                                 "UICTContentSizeCategoryAccessibilityXXL"])
         app.launch()
         let window = app.windows.firstMatch.frame
-        for title in ["Create my identity", "Recover with 24 words"] {
+        for title in ["Create my identity", "I already have an identity"] {
             let b = app.buttons[title].firstMatch
             XCTAssertTrue(b.waitForExistence(timeout: 5), title)
             for _ in 0..<4 where !window.contains(b.frame) { app.swipeUp() }

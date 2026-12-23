@@ -18,7 +18,7 @@ struct Rooster: View {
             let white = Self.path("M41 36 C46 26 53 19 62 18 C59 27 53 34 46 40 Z")
             ctx.fill(white, with: .color(.white))
             // In dark mode the white stripe is outlined in the ground colour.
-            ctx.stroke(white, with: .color(scheme == .dark ? Color.surfaceWelcome : body),
+            ctx.stroke(white, with: .color(scheme == .dark ? Color.surface : body),
                        style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
             ctx.fill(Self.path("M42 41 C49 36 56 35 62 37 C57 44 49 48 42 47 Z"), with: .color(Self.red))
             ctx.fill(Self.path("M26 21 C30 25 34 28 40 31 C46 34 47 44 42 50 C37 56 26 56 21 51 C16 46 16 38 19 32 C20 29 20 26 19 24 Z"),

@@ -7,7 +7,10 @@ import UIKit
 enum SkyPlay { case once, repeats }
 
 /// A sky scene: one image for VoiceOver, its labels on plates, its key if
-/// asked. `pose` changes Blanche's. When its labels do not fit (large text),
+/// asked. `pose` changes Blanche's. `waits` keeps it on its first picture
+/// while another scene of the screen plays, and `onEnd` says that nothing in
+/// it moves any more, or that it does not fit. `gap` is room under it, which
+/// goes with it when it is not drawn. When its labels do not fit (large text),
 /// the key alone names the shapes, and a scene without a key is not drawn;
 /// nor is any scene at the accessibility text sizes: the text beside it says
 /// what it shows.
@@ -16,6 +19,9 @@ struct SkyView: View {
     private let play: SkyPlay
     private let showsKey: Bool
     private let pose: String?
+    private let waits: Bool
+    private let gap: CGFloat
+    private let onEnd: () -> Void
 
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -27,15 +33,19 @@ struct SkyView: View {
     @State private var clock = SkyClock()
     @State private var measured = SkyMeasuredPlates()
 
-    init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil) {
+    init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil,
+         waits: Bool = false, gap: CGFloat = 0, onEnd: @escaping () -> Void = {}) {
         self.scene = scene
         self.play = play
         self.showsKey = showsKey
         self.pose = pose
+        self.waits = waits
+        self.gap = gap
+        self.onEnd = onEnd
     }
 
     private var stage: SkyStage {
-        SkyStage(shown: shown, seen: seen, active: scenePhase == .active,
+        SkyStage(shown: shown, seen: seen, active: scenePhase == .active, waits: waits,
                  reduceMotion: reduceMotion, lowPower: lowPower, testsOff: Motion.testsOff)
     }
 
@@ -49,7 +59,7 @@ struct SkyView: View {
                 if showsKey {
                     sky([]).frame(idealWidth: CGFloat(scene.drawing.cols) * DotSky.pitch, maxWidth: .infinity)
                 }
-                EmptyView()
+                Color.clear.frame(width: 0, height: 0).onAppear(perform: onEnd)
             }
             .onAppear { shown = true }
             .onDisappear { shown = false }
@@ -74,6 +84,7 @@ struct SkyView: View {
                 let time = stage.isStill ? .infinity
                     : clock.time(at: context.date, play: play, story: scene.drawing.instants.last ?? 0)
                 SkyPicture(drawing: scene.drawing, time: time, play: play, plates: plates, mascot: scene.mascot, pose: pose)
+                    .onChange(of: time == .infinity, initial: true) { _, ended in if ended { onEnd() } }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: scene.title(locale)))
@@ -87,6 +98,7 @@ struct SkyView: View {
         }
         .background(Color.surface, ignoresSafeAreaEdges: [])
         .accessibilityIgnoresInvertColors()
+        .padding(.bottom, gap)
     }
 
     private func pauseButton(clear plates: [CGRect]) -> some View {
@@ -402,11 +414,13 @@ struct SkyStage: Equatable {
     var shown = false, seen = false
     /// The app is in front.
     var active = false
+    /// Another scene of the screen plays first.
+    var waits = false
     var reduceMotion = false, lowPower = false, testsOff = false
 
     /// The still, and no Pause button.
     var isStill: Bool { reduceMotion || lowPower || testsOff }
-    var runs: Bool { shown && seen && active && !isStill }
+    var runs: Bool { shown && seen && active && !waits && !isStill }
 
     /// At least half of a view of this size is within `bounds`, what its
     /// scroll view shows; nil when it is in none.

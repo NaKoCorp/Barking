@@ -19,7 +19,7 @@ final class TourUITests: XCTestCase {
 
     private struct Labels {
         let create, phraseTitle, cont, confirm, later, add, message, send: String
-        let chats, network, settings, linked, identity, security, recover, link, pdf, linkNew, close, cancel: String
+        let chats, network, settings, linked, identity, security, pdf, linkNew, close, cancel: String
         let lockedTitle, deleteContact, erase, immediately, match, mismatch, sync: String
 
         static let en = Labels(
@@ -27,7 +27,7 @@ final class TourUITests: XCTestCase {
             phraseTitle: "Your recovery phrase", cont: "Continue", confirm: "Confirm", later: "Later",
             add: "Add", message: "Message", send: "Send", chats: "Chats", network: "Network",
             settings: "Settings", linked: "Linked devices", identity: "My identity", security: "Security",
-            recover: "Recover with 24 words", link: "Link to an existing device", pdf: "Encrypted PDF",
+            pdf: "Encrypted PDF",
             linkNew: "Link a new device", close: "Close", cancel: "Cancel", lockedTitle: "Barking is locked",
             deleteContact: "Delete this contact", erase: "Erase", immediately: "Immediately",
             match: "The numbers match", mismatch: "They don't match", sync: "Sync now")
@@ -36,7 +36,7 @@ final class TourUITests: XCTestCase {
             phraseTitle: "Ta phrase de récupération", cont: "Continuer", confirm: "Confirmer", later: "Plus tard",
             add: "Ajouter", message: "Message", send: "Envoyer", chats: "Discussions", network: "Réseau",
             settings: "Réglages", linked: "Appareils liés", identity: "Mon identité", security: "Sécurité",
-            recover: "Restaurer avec 24 mots", link: "Lier à un appareil existant", pdf: "PDF chiffré",
+            pdf: "PDF chiffré",
             linkNew: "Lier un nouvel appareil", close: "Fermer", cancel: "Annuler", lockedTitle: "Barking est verrouillé",
             deleteContact: "Supprimer ce contact", erase: "Effacer", immediately: "Immédiatement",
             match: "Les chiffres sont identiques", mismatch: "Ils ne correspondent pas", sync: "Synchroniser")
@@ -74,12 +74,15 @@ final class TourUITests: XCTestCase {
         assertNoDotOverWelcomeText(app)
         snap(app, "welcome")
         // Onboarding side branches: first screens of recover and link.
-        app.buttons[L.recover].firstMatch.tap()
+        app.buttons["welcome.existing"].tap()
+        _ = app.buttons["existing.device"].waitForExistence(timeout: 10)
+        snap(app, "existing-identity", numbered: false); back()
+        chooseExisting("existing.words", in: app)
         _ = app.textFields["recover.word.1"].waitForExistence(timeout: 10)
-        snap(app, "recover-24-words"); back()
-        app.buttons[L.link].firstMatch.tap()
+        snap(app, "recover-24-words"); back(); back()
+        chooseExisting("existing.device", in: app)
         _ = app.textFields["link.deviceName"].waitForExistence(timeout: 10)
-        snap(app, "link-to-existing-device"); back()
+        snap(app, "link-to-existing-device"); back(); back()
         // Create.
         app.buttons[L.create].firstMatch.tap()
         let name = app.textFields["create.name"]

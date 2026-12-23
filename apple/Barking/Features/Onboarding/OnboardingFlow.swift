@@ -3,7 +3,7 @@ import SwiftUI
 import UserNotifications
 
 /// Onboarding navigation: welcome, then create (names, phrase, confirmation),
-/// recover, or link (Task 11).
+/// or the choice of a way back, which leads to link or recover.
 struct OnboardingFlow: View {
     @Environment(AppRouter.self) private var router
     @State private var model = OnboardingModel()
@@ -11,8 +11,7 @@ struct OnboardingFlow: View {
     var body: some View {
         NavigationStack(path: $model.path) {
             WelcomeView(onCreate: { model.path.append(.create) },
-                        onRecover: { model.path.append(.recover) },
-                        onLink: { model.path.append(.link) })
+                        onExisting: { model.path.append(.existing) })
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: OnboardingModel.Step.self) { step in
                     switch step {
@@ -22,6 +21,8 @@ struct OnboardingFlow: View {
                         PhraseView(model: model) { model.path.append(.confirm) }
                     case .confirm:
                         PhraseConfirmView(model: model) { finish() }
+                    case .existing:
+                        IdentityChoiceView(onDevice: { model.path.append(.link) }, onWords: { model.path.append(.recover) })
                     case .recover:
                         RecoverView(model: model) { core in model.lock(core, then: .restore) }
                     case .lock:
