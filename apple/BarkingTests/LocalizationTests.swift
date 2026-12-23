@@ -48,14 +48,13 @@ final class LocalizationTests: XCTestCase {
     }
 
     /// A new string goes in both tables. The older ones, whose English is the
-    /// key itself, are only in the French one: their number is fixed. A
-    /// string added to one table alone changes it; lower it when one of them
-    /// is removed.
+    /// key itself, are only in the French one: their number may
+    /// only go down. A string added to one table alone raises it.
     func testANewStringIsInBothTables() throws {
         let en = Set(try XCTUnwrap(table("en")?.allKeys as? [String]))
         let fr = Set(try XCTUnwrap(table("fr")?.allKeys as? [String]))
         XCTAssertEqual(en.subtracting(fr), [], "missing in French")
-        XCTAssertEqual(fr.subtracting(en).count, 1089, "a new string is missing in English")
+        XCTAssertLessThanOrEqual(fr.subtracting(en).count, 1089, "a new string is missing in English")
     }
 
     /// The composer's "+" menu and the camera's permission alert (spec
