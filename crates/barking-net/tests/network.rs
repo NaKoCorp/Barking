@@ -694,15 +694,18 @@ async fn slow_network_puts_first_copy_before_maintenance() {
     assert!(r.network_up && r.maintenance_done);
 
     // Every response now waits `DELAY`; the message deposits get
-    // `55 * DELAY`, the sync `INTRO_RESERVE` more for its introductions
-    // (`barking_net::sync::INTRO_RESERVE`). Worst
-    // case before the last first copy: 4 session groups on 4 nodes (8
-    // delays), as many cross-checks on 4 other nodes (8), 30 first copies
-    // and a connection (31): 47. Best case before maintenance: one group
-    // (2), the cross-check of the new send mailbox (1), the first copies
-    // (30), the extra copies (30), one introduction fetch (1): 64.
-    const DELAY: Duration = Duration::from_millis(300);
-    const MESSAGES: usize = 30;
+    // `BUDGET * DELAY`, the sync `INTRO_RESERVE` more for its introductions
+    // (`barking_net::sync::INTRO_RESERVE`).
+    // Worst case before the last first copy: a connection to each of the 8
+    // nodes (8 delays), a session group on each (8), a cross-check on each
+    // (8), the first copies (60): 84. The 30 delays left (12 s) pay for the
+    // real work of a slow machine, about 140 ms per exchange.
+    // Best case before maintenance: one group (2), its cross-check (1), the
+    // first copies (60), the extra copies (60), one introduction fetch (1):
+    // 124, when the sync stops at 119 (114 and `INTRO_RESERVE`).
+    const DELAY: Duration = Duration::from_millis(400);
+    const MESSAGES: usize = 60;
+    const BUDGET: u32 = 114;
     let nodes = restart_all(halt_all(nodes).await, Some(DELAY)).await;
     for i in 0..MESSAGES {
         alice
@@ -711,7 +714,7 @@ async fn slow_network_puts_first_copy_before_maintenance() {
             .unwrap();
     }
     let mut opts = options(seed(&nodes[3]));
-    opts.deadline = DELAY * 55 + barking_net::sync::INTRO_RESERVE;
+    opts.deadline = DELAY * BUDGET + barking_net::sync::INTRO_RESERVE;
     let r = sync(&mut alice.core, &QuicDialer, opts).await;
     assert!(r.network_up, "{r:?}");
     assert!(r.polled_all_sessions, "{r:?}");
