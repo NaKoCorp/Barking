@@ -577,6 +577,54 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(m.days.flatMap(\.rows).count, 150, "the journal keeps its pages")
     }
 
+    /// Holds the first call until `release`, then fails every other call, as
+    /// a read that waited for the core's lock and did not get it.
+    private final class LateRunner: CallRunner, @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var calls = 0
+        private var failing = false
+        var isHolding: Bool { lock.withLock { waiting != nil } }
+
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            if lock.withLock({ calls += 1; return calls == 1 }) {
+                await withCheckedContinuation { c in lock.withLock { waiting = c } }
+            }
+            if lock.withLock({ failing }) { throw BarkingError.Locked }
+            return try body()
+        }
+
+        func release() {
+            let c = lock.withLock { failing = true; defer { waiting = nil }; return waiting }
+            c?.resume()
+        }
+    }
+
+    /// The person left while the first read waited for the lock, and came
+    /// back: it ends last, and does not undo what the second one read.
+    func testALateReadDoesNotReplaceANewerOne() async throws {
+        let d = FakeDevice(), runner = LateRunner()
+        d.gifSettingsInfo.enabled = true
+        d.prefs.lastWake = noon
+        d.wakeStatusValue = WakeStatus(configSet: true, nodes: [
+            WakeNode(node: "K7QX2M4A", mailboxes: 1, messages: true, acks: false, expiresDay: 20_405)])
+        let m = TransparencyModel(core: CoreService(device: d, runner: runner), push: Self.push(.authorized),
+                                  protection: { "keychain" }, calendar: utc, locale: Locale(identifier: "en_US_POSIX"))
+        let first = Task { await m.readSettings() }
+        for _ in 0..<500 where !runner.isHolding { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(runner.isHolding)
+        await m.readSettings()
+        let read = DataMap.make(wake: .on, subscribed: true, media: true, provider: "Klipy", backup: .notHeld)
+        XCTAssertEqual(m.map, read)
+        runner.release()
+        await first.value
+        XCTAssertEqual(m.map, read)
+        XCTAssertFalse(m.prefsFailed)
+        XCTAssertFalse(m.nodesFailed)
+        XCTAssertEqual(m.wakeRows.count, 1)
+        XCTAssertNotNil(m.lastWake)
+    }
+
     func testASettingNotReadIsUnavailable() async {
         let d = FakeDevice()
         let error = BarkingError.Storage(detail: "locked")

@@ -916,6 +916,7 @@
 "Go on without your backup" = "Continuer sans ta sauvegarde";
 "Go on without your backup?" = "Continuer sans ta sauvegarde ?";
 "The contacts in your backup won’t come back. You can then turn on a new backup." = "Les contacts de ta sauvegarde ne reviendront pas. Tu pourras ensuite activer une nouvelle sauvegarde.";
+"Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days." = "Rien n’est effacé des nœuds : ils peuvent garder l’ancienne copie chiffrée jusqu’à 90 jours.";
 "Erase backup" = "Effacer la sauvegarde";
 "Lock, wipe, rescue key" = "Verrou, effacement, clé de secours";
 "Rescue key and identity" = "Clé de secours et identité";

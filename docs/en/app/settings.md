@@ -41,7 +41,7 @@ Off by default. When you turn it on with **Turn on backup**, the app keeps an en
 
 The copy is kept 90 days after the last write, and is written while the app is open on the iPhone that holds your phrase. A contact list over 1 MB cannot be backed up. Whoever has your phrase can read your contact list.
 
-**Turn off and erase from the network** asks the nodes to erase it. A node that cannot be reached may keep the encrypted copy up to 90 days. **Who sees what ›** opens the [Transparency](#transparency) page on the relays.
+**Turn off and erase from the network** asks the nodes to erase it. A node that cannot be reached may keep the encrypted copy up to 90 days. After a recovery, **Go on without your backup** erases nothing from the nodes: they may keep the old encrypted copy up to 90 days. **Who sees what ›** opens the [Transparency](#transparency) page on the relays.
 
 ## Security
 

@@ -442,4 +442,48 @@ final class DataMapTests: XCTestCase {
         phase.now = .active
         XCTAssertEqual(media(), "off")
     }
+
+    private final class Opening: ObservableObject {
+        @Published var map: DataMap?
+        @Published var size = DynamicTypeSize.large
+        @Published var toReveal: DataPoint? = .apple
+        var revealed: [DataPoint] = []
+    }
+
+    private struct Opened: View {
+        @ObservedObject var state: Opening
+        @State private var selected = DataPoint.apple
+        var body: some View {
+            ScrollView {
+                DataMapView(map: state.map, selected: $selected, toReveal: $state.toReveal) { state.revealed.append($0) }
+                    .padding(.horizontal, 20)
+            }
+            .frame(width: 375)
+            .dynamicTypeSize(state.size)
+        }
+    }
+
+    /// A link brings its card into view as the page opens, and never again:
+    /// not when the cards replace the map later, nor when they come back.
+    func testTheCardIsRevealedOnlyAsThePageOpens() {
+        func wait() { RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
+        for (size, expected) in [(DynamicTypeSize.large, []), (.accessibility3, [.apple])] as [(DynamicTypeSize, [DataPoint])] {
+            let state = Opening()
+            state.size = size
+            let host = AccessibilityProbe.host(Opened(state: state).environment(\.locale, en))
+            XCTAssertEqual(state.toReveal, .apple, "\(size): kept until the settings are read")
+            XCTAssertEqual(state.revealed, [])
+            state.map = map()
+            wait()
+            XCTAssertEqual(state.revealed, expected, "\(size)")
+            XCTAssertNil(state.toReveal, "\(size)")
+            for next in [DynamicTypeSize.accessibility3, .large, .accessibility3] {
+                state.size = next
+                wait()
+                let isMap = AccessibilityProbe.find("Apple", in: host)?.accessibilityTraits.contains(.button)
+                XCTAssertEqual(isMap, next == .large)
+                XCTAssertEqual(state.revealed, expected, "opened at \(size), then \(next)")
+            }
+        }
+    }
 }

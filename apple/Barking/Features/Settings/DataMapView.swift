@@ -9,7 +9,8 @@ struct DataMapView: View {
     /// Nil until the settings are read: its room is kept.
     let map: DataMap?
     @Binding var selected: DataPoint
-    /// The card to open on where the seven follow one another, nil once done.
+    /// The card to open on where the seven follow one another, nil once the
+    /// page has opened, whichever is shown.
     var toReveal: Binding<DataPoint?> = .constant(nil)
     var reveal: (DataPoint) -> Void = { _ in }
     @Environment(\.locale) private var locale
@@ -30,6 +31,9 @@ struct DataMapView: View {
                                 DataMapCard(map: shown, point: selected)
                             }
                             .frame(idealWidth: layout.width, maxWidth: .infinity, alignment: .leading)
+                            // Opened on its point: the cards that may replace
+                            // the map later must not scroll the page.
+                            .task(id: map != nil) { if map != nil { toReveal.wrappedValue = nil } }
                         }
                     }
                     cards(shown).frame(idealWidth: 0, maxWidth: .infinity)

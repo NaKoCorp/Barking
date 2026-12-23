@@ -217,6 +217,10 @@ final class TransparencyModel {
     /// This phone's calls to the media providers, by local date (`GifDay`)
     /// and provider.
     private var mediaUsage: [MediaUsageDayInfo] = []
+    /// Reads of the settings started: the last one is the one to publish.
+    private var readings = 0
+    /// The journal's first page is shown.
+    private var journalRead = false
     /// The providers the app uses now, in the order of the kinds: their
     /// names and the order of their lines.
     private var providers: [MediaProviderInfo] = []
@@ -243,23 +247,38 @@ final class TransparencyModel {
 
     /// What the map and "Wake-ups" say, without the journal: also when the
     /// app comes back, as a read may have failed or the permission changed in
-    /// the iPhone's Settings.
+    /// the iPhone's Settings. Read-only: nothing is written to the core. A
+    /// failed read is remembered, never shown as a clean state.
+    ///
+    /// Two reads can overlap, and the first end last (it waited for the
+    /// core's lock): only the latest one is published.
     func readSettings() async {
-        await loadWakeUps()
-        let media = await loadMedia()
-        map = .make(wake: prefsFailed ? nil : wakeState, subscribed: nodesFailed ? nil : !wakeRows.isEmpty,
-                    media: media.on, provider: media.provider, backup: Self.backup(try? await core.backupStatus()))
-    }
-
-    /// The provider of GIFs and whether it is on, nil when not read: the
-    /// consent the core reports is that provider's. And the calls of the last
-    /// 30 days with any provider, whether on now or not.
-    private func loadMedia() async -> (provider: String?, on: Bool?) {
-        providers = (try? await core.mediaProviders()) ?? []
+        readings += 1
+        let reading = readings
+        await push.refreshStatus()
+        let prefs = try? await core.notificationPrefs()
+        let nodes = try? await core.wakeStatus().nodes
+        let providers = (try? await core.mediaProviders()) ?? []
+        // The provider of GIFs and whether it is on: the consent the core
+        // reports is that provider's.
         let gifProvider = try? await core.mediaProvider(for: .gif)
-        let settings = try? await core.mediaSettings()
-        mediaUsage = (try? await core.mediaUsage(days: 30)) ?? []
-        return (gifProvider?.name, gifProvider == nil ? nil : settings?.enabled)
+        let media = try? await core.mediaSettings()
+        // The calls of the last 30 days with any provider, on now or not.
+        let usage = (try? await core.mediaUsage(days: 30)) ?? []
+        let backup = Self.backup(try? await core.backupStatus())
+        guard reading == readings else { return }
+
+        prefsFailed = prefs == nil
+        wakeState = .resolve(info: push.info, status: push.status, instant: prefs?.instant ?? false)
+        lastWake = prefs?.lastWake.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        nodesFailed = nodes == nil
+        wakeRows = (nodes ?? []).map { Self.wakeRow($0, calendar: calendar, locale: locale) }
+        self.providers = providers
+        mediaUsage = usage
+        map = .make(wake: prefsFailed ? nil : wakeState, subscribed: nodes.map { !$0.isEmpty },
+                    media: gifProvider == nil ? nil : media?.enabled, provider: gifProvider?.name, backup: backup)
+        // The journal shown counts the calls too.
+        if journalRead { days = withMediaUsage(Self.group(rows, calendar: calendar)) }
     }
 
     /// Whether nodes may hold a copy of the contacts: also after it was
@@ -307,31 +326,6 @@ final class TransparencyModel {
         return days
     }
 
-    /// Reads the permission, the switch, the subscriptions and the last
-    /// wake. Read-only: nothing is written to the core. A failed read is
-    /// remembered, never shown as a clean state.
-    private func loadWakeUps() async {
-        await push.refreshStatus()
-        do {
-            let prefs = try await core.notificationPrefs()
-            prefsFailed = false
-            wakeState = .resolve(info: push.info, status: push.status, instant: prefs.instant)
-            lastWake = prefs.lastWake.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-        } catch {
-            prefsFailed = true
-            wakeState = .resolve(info: push.info, status: push.status, instant: false)
-            lastWake = nil
-        }
-        do {
-            let status = try await core.wakeStatus()
-            nodesFailed = false
-            wakeRows = status.nodes.map { Self.wakeRow($0, calendar: calendar, locale: locale) }
-        } catch {
-            nodesFailed = true
-            wakeRows = []
-        }
-    }
-
     /// "3 mailboxes · messages, receipts · until Nov 13, 2025": `expiresDay`
     /// counts days since the Unix epoch.
     static func wakeRow(_ node: WakeNode, calendar: Calendar, locale: Locale) -> WakeRow {
@@ -371,6 +365,7 @@ final class TransparencyModel {
         days = []
         cursor = nil
         canLoadMore = false
+        journalRead = false
         await fetch(before: nil)
     }
 
@@ -387,6 +382,7 @@ final class TransparencyModel {
         }
         cursor = rows.last?.id
         canLoadMore = page.count == Int(Self.pageSize)
+        journalRead = true
         days = withMediaUsage(Self.group(rows, calendar: calendar))
     }
 

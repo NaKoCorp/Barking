@@ -51,7 +51,8 @@ struct BackupView: View {
                 Task { await model.confirmAbandon() }
             }
         } message: {
-            Text("The contacts in your backup won’t come back. You can then turn on a new backup.")
+            // Going on without it only stops looking for it (`abandon_restore`).
+            Text(verbatim: "\(String(localized: "The contacts in your backup won’t come back. You can then turn on a new backup."))\n\(String(localized: "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days."))")
         }
     }
 

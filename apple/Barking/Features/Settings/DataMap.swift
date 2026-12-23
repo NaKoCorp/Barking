@@ -183,8 +183,12 @@ struct DataMap: Equatable {
                     t("Which mailboxes you ask for, and when."),
                     t("The IP address of whoever leaves a packet and of whoever fetches it.")]
         var keeps = [t("A message: 7 days at most.")]
-        // 9 days: the furthest a node lets a subscription expire
-        // (`barking_node::wake::MAX_EXPIRY_DAYS`).
+        // 9 days: the app subscribes, for messages, mailboxes up to 7 days
+        // ahead (`barking_net::push::HORIZON_DAYS`) until the day after
+        // theirs, and for receipts, mailboxes up to today's until 8 days
+        // after theirs (`expires_day`). Either ends with today + 8 at the
+        // latest. `barking_node::wake::MAX_EXPIRY_DAYS` is only the nodes'
+        // own bound, a day further.
         switch tokenHeld {
         case true?:
             sees.append(t("For instant notifications: a sealed token they cannot open, and the wake-up relay’s address."))

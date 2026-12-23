@@ -211,3 +211,6 @@
 "Limit: a relay run by someone else may keep more." = "Limit: a relay run by someone else may keep more.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content.";
 "Who sees what ›" = "Who sees what ›";
+
+/* Contacts backup: going on without it. */
+"Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days." = "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days.";
