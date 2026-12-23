@@ -533,10 +533,12 @@ final class DataSceneTests: XCTestCase {
     }
 
     func testChatsHandsOverTheRequest() async throws {
+        startWithoutPhrase()
         _ = AccessibilityProbe.element(labelled: "", in: Text(verbatim: "on"))
         let d = lea()
         let core = core(d)
-        let list = try hosted(ChatsView(core: core).environment(RemovalWatch(core: core)))
+        let list = try hosted(ChatsView(core: core).environment(RemovalWatch(core: core))
+            .environment(DevicesModel(core: core)))
         defer { list.isHidden = true }
         try await open({ self.element("chats.request.zab2-2cc", in: list) }) { d.requestsError = .NotFound }
         try await expectScene("invitation", in: list)
