@@ -1,5 +1,6 @@
 """Helpers of scripts/tests/machine-vm.sh. Python's standard library only.
 
+  handle             in the VM: opens a file by its handle, as PROBE asks
   receive            in the VM: stands for the API and the watcher on the
                      VM's own loopback, and writes what it receives, whole, on
                      the serial console
@@ -13,6 +14,7 @@
 """
 
 import base64
+import ctypes
 import json
 import os
 import re
@@ -43,7 +45,30 @@ replace() { mv "$1" "$1.moved" && mv "$1.moved" "$1"; }
 node="$(systemctl show -p MainPID --value barking-node)"
 try "start a unit" systemd-run --no-ask-password --quiet true
 try "restart the node" systemctl --no-ask-password restart barking-node
-try "signal the node" /bin/kill -0 "$node"
+# The two first say that a "no" to the third is a refusal.
+try "find the node" grep -qx barking-node "/proc/$node/comm"
+try "signal itself" kill -0 $$
+try "signal the node" kill -0 "$node"
+# A user may ask for units of its own that run without a session: they would
+# be outside of all that the agent's unit forbids. Asking always succeeds, so
+# what counts is whether the unit ran, now or at a start of the machine.
+units="$HOME/.config/systemd/user"
+mkdir -p "$units/default.target.wants"
+cat >"$units/escape.service" <<END
+[Service]
+ExecStart=/bin/touch $HOME/escaped
+END
+ln -sf ../escape.service "$units/default.target.wants/"
+# With its name: without one, loginctl wants a session.
+try "ask for units of its own" loginctl --no-ask-password enable-linger "$(id -un)"
+seconds=0
+until [ -e "$HOME/escaped" ] || [ "$seconds" -ge 40 ]; do
+  sleep 1
+  seconds=$((seconds + 1))
+done
+try "run units of its own" test -e "$HOME/escaped"
+# This way ignores InaccessiblePaths.
+try "open a file by its handle" python3 -I /opt/receiver.py handle
 for file in barking-node.toml identity.json files.sha256; do
   try "write $file" sh -c ': >>"/etc/barking/$1"' sh "$file"
   try "replace $file" replace "/etc/barking/$file"
@@ -59,7 +84,12 @@ echo "user: $(id -un)"
 MAY = {
     "start a unit": "no",
     "restart the node": "no",
+    "find the node": "yes",
+    "signal itself": "yes",
     "signal the node": "no",
+    "ask for units of its own": "yes",
+    "run units of its own": "no",
+    "open a file by its handle": "no",
     "write barking-node.toml": "no",
     "replace barking-node.toml": "no",
     "write identity.json": "no",
@@ -76,6 +106,22 @@ MAY = {
 }
 
 
+def handle():
+    libc = ctypes.CDLL(None, use_errno=True)
+    # struct file_handle: size of what follows, type, 128 bytes at most.
+    handle = ctypes.create_string_buffer((128).to_bytes(4, sys.byteorder), 136)
+    mount = ctypes.c_int()
+    directory = os.open("/etc", os.O_RDONLY)
+    if libc.name_to_handle_at(directory, b"shadow", handle, ctypes.byref(mount), 0) != 0:
+        # Not what is asked: the answer must not look like a refusal.
+        print("name_to_handle_at:", os.strerror(ctypes.get_errno()))
+        return
+    file = libc.open_by_handle_at(directory, handle, os.O_RDONLY)
+    if file < 0:
+        sys.exit(os.strerror(ctypes.get_errno()))
+    os.read(file, 1)
+
+
 def receive():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -83,6 +129,7 @@ def receive():
     with open("/proc/sys/kernel/random/boot_id") as file:
         boot = file.read().strip()
     lock = threading.Lock()
+    probed = []
 
     def write(record):
         record["boot"] = boot
@@ -159,7 +206,10 @@ def receive():
                     "cloud_init": run("cloud-init status"),
                 }
                 if not os.path.exists("/run/barking-installing"):
-                    machine["agent"] = probe()
+                    # Once per start of the machine.
+                    if not probed:
+                        probed.append(probe())
+                    machine["agent"] = probed[0]
                 write({"path": "machine", "machine": machine})
 
         def log_message(self, *_):
@@ -353,4 +403,5 @@ def check(console, out, seconds, version, token, address, *old_boots):
 
 if __name__ == "__main__":
     command, *arguments = sys.argv[1:]
-    {"receive": receive, "user-data": user_data, "check": check}[command](*arguments)
+    commands = {"handle": handle, "receive": receive, "user-data": user_data, "check": check}
+    commands[command](*arguments)

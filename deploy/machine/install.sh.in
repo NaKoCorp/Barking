@@ -185,7 +185,7 @@ EOF
   step="installing the packages"
   update
   apt install --no-install-recommends nftables unattended-upgrades ca-certificates \
-    systemd-timesyncd iproute2 curl
+    systemd-timesyncd iproute2 curl dbus
   systemctl unmask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
   systemctl enable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
   ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
@@ -200,18 +200,19 @@ EOF
   if systemctl is-active --quiet systemd-resolved; then systemctl restart systemd-resolved; fi
 
   step="locking the accounts"
-  local user
+  local user unit
   while IFS=: read -r user _; do
     usermod -L -s /usr/sbin/nologin "$user"
   done </etc/passwd
   find / -ignore_readdir_race \( -path /proc -o -path /sys -o -path /dev \) -prune -o \
     \( -name authorized_keys -o -name authorized_keys2 \) -exec rm -rf {} +
   if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -mindepth 1 -delete; fi
+  # user@ runs the units of an account, free of the limits of the agent's own.
   # A unit of the provider here would win over the mask, or prevent it.
-  rm -rf /etc/systemd/system/{getty,autovt,serial-getty}@* \
-    /etc/systemd/system/{console-getty,debug-shell,emergency,rescue}.service*
-  systemctl mask getty@.service autovt@.service serial-getty@.service console-getty.service \
-    debug-shell.service emergency.service rescue.service
+  for unit in user@ getty@ autovt@ serial-getty@ console-getty debug-shell emergency rescue; do
+    rm -rf "/etc/systemd/system/$unit"*
+    systemctl mask "$unit.service"
+  done
   systemctl stop 'getty@*' 'autovt@*' 'serial-getty@*' 'console-getty*' 'debug-shell*'
 
   step="installing the programs"

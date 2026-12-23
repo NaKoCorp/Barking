@@ -115,6 +115,14 @@ printf '#!/bin/sh\n' > "$tmp/bin/sleep"
 printf '#!/bin/sh\n' > "$tmp/bin/sync"
 chmod +x "$tmp/bin"/*
 export FAKE_LOG="$tmp/systemctl.log"
+# In a directory mounted noexec, the shell would pass over the fakes and find
+# the real commands, which turn this computer off.
+fakes_found() {
+  : > "$FAKE_LOG"
+  PATH="$tmp/bin:$PATH" systemctl --version >/dev/null 2>&1 || true
+  grep -qx -- --version "$FAKE_LOG" || erreur "the fake commands in $tmp/bin cannot run (noexec?)"
+}
+fakes_found
 sed '/^main() {$/,$d' "$one" > "$tmp/start.sh"
 turned_off() { # $1 = name, $2 = expected systemctl calls, $3 = script
   : > "$FAKE_LOG"
@@ -220,6 +228,7 @@ run_main() { # $1 = /etc/os-release, $2 = token; sets $guarded, leaves the calls
   printf '%s\n' "$1" > "$fake/etc/os-release"
   sed -e "s|@ENROL_TOKEN@|$2|" -e 's|@API_URL@|https://api.example|' \
     -e 's|@WATCHER_URL@|https://watcher.example|' "$tmp/main.in" > "$tmp/main.sh"
+  fakes_found
   : > "$FAKE_LOG"
   PATH="$tmp/bin:$PATH" bash "$tmp/main.sh" >"$tmp/off.out" 2>&1 || true
   guarded=no
