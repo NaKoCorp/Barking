@@ -101,13 +101,15 @@
 "Your iPhone does not know which relay it was picked up from." = "Your iPhone does not know which relay it was picked up from.";
 "Your iPhone does not know which relays %@ used." = "Your iPhone does not know which relays %@ used.";
 "your contact" = "your contact";
-"No relay has confirmed that it took the message for %@." = "No relay has confirmed that it took the message for %@.";
+"No relay is recorded for the message for %@." = "No relay is recorded for the message for %@.";
 "The message for %@ left your iPhone." = "The message for %@ left your iPhone.";
 "The message reached a device of %@." = "The message reached a device of %@.";
 "Your iPhone left the message for %@ at relay %@." = "Your iPhone left the message for %1$@ at relay %2$@.";
 "Your iPhone left the message for %@ at relays %@." = "Your iPhone left the message for %1$@ at relays %2$@.";
 "It reached a device of %@." = "It reached a device of %@.";
 "It can wait there until it is picked up or expires." = "It can wait there until it is picked up or expires.";
+"It can wait at relay %@ until it is picked up or expires." = "It can wait at relay %@ until it is picked up or expires.";
+"It can wait at relays %@ until it is picked up or expires." = "It can wait at relays %@ until it is picked up or expires.";
 "No receipt from %@ is recorded." = "No receipt from %@ is recorded.";
 "Your iPhone received the message from %@." = "Your iPhone received the message from %@.";
 "Your iPhone picked up the message from %@ at relay %@." = "Your iPhone picked up the message from %1$@ at relay %2$@.";

@@ -12,6 +12,11 @@ final class PathSkyTests: XCTestCase {
     private let en = Locale(identifier: "en")
     private let fr = Locale(identifier: "fr")
 
+    /// What the record holds, and not that no relay ever took the message: a
+    /// resend erases the relays of the sending before it.
+    private let noRelay = (en: "No relay is recorded for the message for Alice.",
+                           fr: "Aucun relais n’est enregistré pour le message destiné à Alice.")
+
     // MARK: Fixtures
 
     private func date(_ after: TimeInterval) -> Date {
@@ -27,10 +32,10 @@ final class PathSkyTests: XCTestCase {
                  devicesTried: tried, devicesPending: pending)
     }
 
-    private func sheet(_ d: Delivery, _ nodes: [String] = [], rescueSentAt: UInt64? = nil,
-                       rescueState: DeliveryState? = nil) -> MessageDelivery {
+    private func sheet(_ d: Delivery, _ nodes: [String] = [], devices: [DeviceDelivery] = [], hops: [RelayHop]? = nil,
+                       rescueSentAt: UInt64? = nil, rescueState: DeliveryState? = nil) -> MessageDelivery {
         let relays = nodes.enumerated().map { RelayHop(node: $1, at: t0 + 10 + UInt64($0), size: 1024) }
-        return MessageDelivery(messageId: 7, delivery: d, devices: [], relays: relays,
+        return MessageDelivery(messageId: 7, delivery: d, devices: devices, relays: hops ?? relays,
                                ownCopies: OwnCopies(total: 0, left: 0, waiting: 0),
                                rescueSentAt: rescueSentAt, rescueState: rescueState)
     }
@@ -44,7 +49,9 @@ final class PathSkyTests: XCTestCase {
     }
 
     private func onNetwork(_ nodes: [String], sealed: UInt64? = nil) -> MessageDelivery {
-        sheet(delivery(.onNetwork, sealed: sealed, deposited: t0 + 10, left: 1), nodes)
+        let first = (sealed ?? t0) + 10
+        let hops = nodes.enumerated().map { RelayHop(node: $1, at: first + UInt64($0), size: 1024) }
+        return sheet(delivery(.onNetwork, sealed: sealed, deposited: first, left: 1), hops: hops)
     }
 
     private func relays(_ nodes: [String], keep: Bool) -> [PathSky.Relay] {
@@ -65,8 +72,8 @@ final class PathSkyTests: XCTestCase {
     func testSealedNotDeposited() throws {
         let sky = try sent(sheet(delivery(.pending, pending: 1)))
         XCTAssertEqual(sky, PathSky(direction: .sent, relays: [], others: 0, arrived: false, notes: []))
-        check(sky, "No relay has confirmed that it took the message for Alice.",
-              "Aucun relais n’a confirmé avoir pris le message pour Alice.")
+        check(sky, noRelay.en,
+              noRelay.fr)
         // A deposit whose answer was lost: a relay may have it, which is not known.
         XCTAssertEqual(try sent(sheet(delivery(.pending, tried: 1, pending: 1))), sky)
     }
@@ -155,8 +162,68 @@ final class PathSkyTests: XCTestCase {
     /// here, nothing left.
     func testRescuedWithoutAnyRelay() throws {
         let d = delivery(.rescued, expired: nil)
-        XCTAssertEqual(try sent(sheet(d, rescueSentAt: t0 + 40, rescueState: .onNetwork)).notes, [.relayNotRecorded])
-        XCTAssertEqual(try sent(sheet(d, rescueSentAt: t0 + 40, rescueState: .pending)).notes, [])
+        let gone = try sent(sheet(d, rescueSentAt: t0 + 40, rescueState: .onNetwork))
+        XCTAssertEqual(gone.notes, [.relayNotRecorded])
+        check(gone, "The message for Alice left your iPhone.", "Le message pour Alice a quitté ton iPhone.")
+        let waiting = try sent(sheet(d, rescueSentAt: t0 + 40, rescueState: .pending))
+        XCTAssertEqual(waiting.notes, [])
+        check(waiting, noRelay.en, noRelay.fr)
+    }
+
+    /// A rescue copy fails when no answer came to one a relay took, and when
+    /// it expired before any relay took it: the state does not say which, so
+    /// neither does the sky.
+    func testAFailedRescueCopyProvesNothing() throws {
+        let d = delivery(.notDelivered, expired: t0 + 604_800)
+        let sky = try sent(sheet(d, rescueSentAt: t0 + 40, rescueState: .notDelivered), after: 2 * week)
+        XCTAssertEqual(sky, PathSky(direction: .sent, relays: [], others: 0, arrived: false, notes: []))
+        check(sky, noRelay.en, noRelay.fr)
+    }
+
+    // MARK: Sent again
+
+    /// The relay named before Retry goes with the delivery that failed.
+    func testARetriedMessage() throws {
+        let failed = delivery(.notDelivered, deposited: t0 + 10, expired: t0 + 604_800, left: 1)
+        XCTAssertEqual(try sent(sheet(failed, ["AAAA1111"]), after: week + 60).relays, relays(["AAAA1111"], keep: false))
+        let again = try sent(sheet(delivery(.pending, sealed: t0 + 700_000, pending: 1)), after: 700_010)
+        XCTAssertEqual(again, PathSky(direction: .sent, relays: [], others: 0, arrived: false, notes: []))
+        check(again, noRelay.en, noRelay.fr)
+    }
+
+    private func device(_ name: String, _ state: DeliveryState, sealed: UInt64, node: String) -> DeviceDelivery {
+        DeviceDelivery(device: name, name: name, state: state, sealedAt: sealed, depositedAt: sealed + 10, node: node,
+                       receivedAt: nil, expiredAt: state == .notDelivered ? sealed + 604_800 : nil)
+    }
+
+    /// A device that left the contact's card keeps its failed delivery when
+    /// the message goes again: the age of what was sent since is not its age,
+    /// and its relay has nothing any more.
+    func testAFailedDeviceDoesNotAgeTheNextSending() throws {
+        let again = t0 + 700_000
+        let d = delivery(.onNetwork, sealed: t0, deposited: t0 + 10, devices: 2, left: 2)
+        let devices = [device("Old", .notDelivered, sealed: t0, node: "AAAA1111"),
+                       device("New", .onNetwork, sealed: again, node: "BBBB2222")]
+        let hops = [RelayHop(node: "AAAA1111", at: t0 + 10, size: 0), RelayHop(node: "BBBB2222", at: again + 10, size: 0),
+                    RelayHop(node: "CCCC3333", at: again + 11, size: 0)]
+        let md = sheet(d, devices: devices, hops: hops)
+        let sky = try sent(md, after: 700_060)
+        XCTAssertEqual(sky.relays.map(\.keeps), [false, true, true])
+        check(sky, "Your iPhone left the message for Alice at relays AAAA1111, BBBB2222, and CCCC3333. It can wait at relays BBBB2222 and CCCC3333 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais AAAA1111, BBBB2222 et CCCC3333. Il peut attendre aux relais BBBB2222 et CCCC3333 jusqu’à ce qu’il soit récupéré ou expire.")
+        check(try sent(sheet(d, devices: devices, hops: Array(hops.prefix(2))), after: 700_060),
+              "Your iPhone left the message for Alice at relays AAAA1111 and BBBB2222. It can wait at relay BBBB2222 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais AAAA1111 et BBBB2222. Il peut attendre au relais BBBB2222 jusqu’à ce qu’il soit récupéré ou expire.")
+        XCTAssertEqual(try sent(md, after: 700_000 + week).relays.map(\.keeps), [false, false, false])
+        // The same relay took both: only its first deposit is dated.
+        let same = [device("Old", .notDelivered, sealed: t0, node: "AAAA1111"),
+                    device("New", .onNetwork, sealed: again, node: "AAAA1111")]
+        XCTAssertEqual(try sent(sheet(d, devices: same, hops: [hops[0]]), after: 700_060).relays.map(\.keeps), [true])
+        // Of two on the network, the first sealed decides.
+        let both = [device("A", .onNetwork, sealed: t0, node: "AAAA1111"), device("B", .onNetwork, sealed: t0 + 1200, node: "BBBB2222")]
+        let two = sheet(d, ["AAAA1111", "BBBB2222"], devices: both)
+        XCTAssertEqual(try sent(two, after: week - 1).relays.map(\.keeps), [true, true])
+        XCTAssertEqual(try sent(two, after: week).relays.map(\.keeps), [false, false])
     }
 
     /// The receipt of a rescue copy counts no device: the state alone says it.
@@ -182,8 +249,8 @@ final class PathSkyTests: XCTestCase {
     func testNotDeliveredNeverDeposited() throws {
         let sky = try sent(sheet(delivery(.notDelivered, expired: t0 + 604_800)), after: week + 60)
         XCTAssertEqual(sky, PathSky(direction: .sent, relays: [], others: 0, arrived: false, notes: []))
-        check(sky, "No relay has confirmed that it took the message for Alice.",
-              "Aucun relais n’a confirmé avoir pris le message pour Alice.")
+        check(sky, noRelay.en,
+              noRelay.fr)
     }
 
     // MARK: Relays
