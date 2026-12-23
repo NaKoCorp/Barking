@@ -329,7 +329,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             i + 1 < arguments.count ? arguments[i + 1] : nil
         }
         // What the app kept when the handover began.
-        if leaving == "handover" { UserDefaults.standard.set("iPad", forKey: DevicesModel.handoverKey) }
+        if leaving == "handover", let me = try? device.myDevices().first(where: \.thisDevice) {
+            DevicesModel.keepHandover(by: me.id, to: "iPad", in: .standard)
+        }
         guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {

@@ -301,7 +301,135 @@ final class DepartureTests: XCTestCase {
             _ = await core.sync(reason: .timer)
             try await until("not ended") { expires ? model.departure == .handoverFailed(name: "iPad") : isOnWelcome(router) }
             XCTAssertEqual(erase.runs, expires ? 0 : 1)
-            XCTAssertNil(defaults.string(forKey: DevicesModel.handoverKey))
+            XCTAssertNil(defaults.object(forKey: DevicesModel.handoverKey))
+        }
+    }
+
+    /// The setting comes back with a backup, the identity never does. Linked
+    /// anew, this iPhone never confirmed what the old one had: nothing asks
+    /// for its removal, nothing is erased. So too of the first form, a name.
+    func testAHandoverOfAnotherIdentityIsForgotten() async throws {
+        for kept in [["device": "old", "name": "iPad"], "iPad"] as [Any] {
+            defaults.set(kept, forKey: DevicesModel.handoverKey)
+            let device = FakeDevice()
+            device.devicesList = [linked, tablet]
+            let (router, core, model, erase) = setUp(device)
+            let window = try tabs(router, core, model)
+            defer { window.isHidden = true }
+            for _ in 0..<2 {
+                _ = await core.sync(reason: .timer)
+                try await Task.sleep(for: .seconds(0.5))
+            }
+            XCTAssertEqual(device.leaveCalls, 0, "\(kept)")
+            XCTAssertEqual(erase.runs, 0, "\(kept)")
+            XCTAssertEqual(model.departure, .idle)
+            XCTAssertNil(defaults.object(forKey: DevicesModel.handoverKey))
+        }
+    }
+
+    /// Whose the setting is cannot be read: it waits for a sync that says.
+    func testAHandoverIsKeptWhileItsDeviceCannotBeRead() async throws {
+        for (own, resumed) in [(linked.id, true), ("old", false)] {
+            defaults.set(["device": own, "name": "iPad"], forKey: DevicesModel.handoverKey)
+            let device = FakeDevice()
+            device.devicesList = [admin, tablet]
+            device.devicesError = Boom()
+            let (_, core, model, erase) = setUp(device)
+            let watching = Task { await model.watch() }
+            defer { watching.cancel() }
+            _ = await core.sync(reason: .timer)
+            try await Task.sleep(for: .seconds(0.5))
+            XCTAssertEqual(model.departure, .idle)
+            XCTAssertNotNil(defaults.object(forKey: DevicesModel.handoverKey))
+            XCTAssertEqual(device.leaveCalls + erase.runs, 0)
+            device.devicesError = nil
+            try device.transferAdmin(deviceId: tablet.id)
+            _ = await core.sync(reason: .timer)
+            try await Task.sleep(for: .seconds(0.5))
+            XCTAssertEqual(model.departure, resumed ? .handingOver(name: "iPad") : .idle)
+            XCTAssertEqual(defaults.object(forKey: DevicesModel.handoverKey) != nil, resumed)
+        }
+    }
+
+    /// Kept before the core is asked, so that a kill between the two loses
+    /// nothing; a refusal takes it back. A sync that ends meanwhile must not
+    /// take it for one to resume.
+    func testAHandoverIsKeptBeforeItStarts() async throws {
+        for error in [nil, BarkingError.RootLocked, Boom()] as [Error?] {
+            let device = FakeDevice()
+            device.devicesList = [admin, tablet]
+            let (_, _, model, _) = setUp(device)
+            await model.load()
+            let defaults = defaults!
+            nonisolated(unsafe) var kept = false
+            device.beforeHandover = {
+                kept = defaults.object(forKey: DevicesModel.handoverKey) != nil
+                Thread.sleep(forTimeInterval: 0.3)
+                if let error { throw error }
+            }
+            let starting = Task { await model.handOver(to: tablet) }
+            try await until("not started") { kept }
+            await model.load()
+            await starting.value
+            XCTAssertTrue(kept)
+            XCTAssertEqual(model.departure, error == nil ? .handingOver(name: "iPad") : .idle)
+            XCTAssertEqual(defaults.object(forKey: DevicesModel.handoverKey) != nil, error == nil)
+            defaults.removeObject(forKey: DevicesModel.handoverKey)
+        }
+    }
+
+    /// Killed before the core started it: still the admin, nothing pending.
+    func testAHandoverThatNeverStartedErasesNothing() async throws {
+        defaults.set(["device": admin.id, "name": "iPad"], forKey: DevicesModel.handoverKey)
+        let device = FakeDevice()
+        device.devicesList = [admin, tablet]
+        let (_, core, model, erase) = setUp(device)
+        let watching = Task { await model.watch() }
+        defer { watching.cancel() }
+        try await until("not resumed") { model.departure != .idle }
+        _ = await core.sync(reason: .timer)
+        try await until("not ended") { model.departure == .handoverFailed(name: "iPad") }
+        XCTAssertEqual(device.leaveCalls + erase.runs, 0)
+        XCTAssertNil(defaults.object(forKey: DevicesModel.handoverKey))
+    }
+
+    /// Removed meanwhile, by another way: what the person asked for is done,
+    /// only the erase is left. From each step that asks to be removed.
+    func testARemovalThatCameByAnotherWayEndsTheDeparture() async throws {
+        for step in ["disconnect", "sync", "retry", "handover"] {
+            let device = FakeDevice()
+            device.devicesList = [linked]
+            device.depositFails = true
+            let (_, core, model, erase) = setUp(device)
+            await model.load()
+            switch step {
+            case "disconnect":
+                device.leaveError = BarkingError.DeviceRemoved
+                await model.disconnect()
+            case "handover":
+                device.devicesList = [admin, tablet]
+                await model.load()
+                await model.handOver(to: tablet)
+                device.devicesList = [tablet]
+                device.transferExpired = true
+                device.leaveError = BarkingError.DeviceRemoved
+                await model.pollHandover()
+            default:
+                await model.disconnect()
+                XCTAssertEqual(model.departure, .notSent)
+                device.leaveExpired = true
+                device.leaveError = BarkingError.DeviceRemoved
+                if step == "retry" {
+                    await model.finishLeaving()
+                } else {
+                    let watching = Task { await model.watch() }
+                    defer { watching.cancel() }
+                    _ = await core.sync(reason: .timer)
+                    try await until("\(step): never ended") { model.departure == .wiped }
+                }
+            }
+            XCTAssertEqual(model.departure, .wiped, step)
+            XCTAssertEqual(erase.runs, 1, step)
         }
     }
 

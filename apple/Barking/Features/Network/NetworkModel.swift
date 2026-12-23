@@ -345,9 +345,19 @@ final class DevicesModel {
     /// Where a handover under way is kept, so that it is still told after a
     /// relaunch; nil keeps nothing.
     private let defaults: UserDefaults?
-    /// The name of the device it goes to. Goes with a wipe, as every
-    /// `barking.` setting.
+    /// The name of the device it goes to, and the id of this one, which
+    /// confirmed it: a backup brings the settings back without the identity.
+    /// Goes with a wipe, as every `barking.` setting.
     nonisolated static let handoverKey = "barking.handoverTo"
+    /// The core is asked to start a handover, which is kept already.
+    private var startingHandover = false
+
+    nonisolated static func keepHandover(by device: String, to name: String, in defaults: UserDefaults) {
+        defaults.set(["device": device, "name": name], forKey: handoverKey)
+    }
+
+    /// Also for a new identity: made, recovered or linked.
+    nonisolated static func forgetHandover(in defaults: UserDefaults) { defaults.removeObject(forKey: handoverKey) }
     private(set) var devices: [MyDeviceInfo] = []
     /// The device a root key transfer awaits the ack of.
     private(set) var pendingTarget: String?
@@ -433,12 +443,50 @@ final class DevicesModel {
     /// ack, the request is queued and the departure finishes here; before the
     /// ack, the handover goes on.
     private func resume() async {
-        guard departure == .idle, let ready = try? await core.leaveReady(), departure == .idle else { return }
+        guard canResume, let ready = try? await core.leaveReady(), canResume else { return }
         if ready {
             departure = .sending
             await finishLeaving()
-        } else if let name = defaults?.string(forKey: Self.handoverKey) {
+            return
+        }
+        // Whose handover it was decides; unread, nothing is decided.
+        guard let defaults, defaults.object(forKey: Self.handoverKey) != nil,
+              let me = try? await core.myDevices().first(where: \.thisDevice)?.id, canResume else { return }
+        let kept = defaults.dictionary(forKey: Self.handoverKey) as? [String: String]
+        if let name = kept?["name"], kept?["device"] == me {
             departure = .handingOver(name: name)
+        } else {
+            Self.forgetHandover(in: defaults)
+        }
+    }
+
+    private var canResume: Bool { departure == .idle && !startingHandover }
+
+    /// What became of a request to be removed.
+    private enum Request { case queued, failed, alreadyRemoved }
+
+    /// Asks my other devices to remove this one. Only for a departure that
+    /// was confirmed here. Removed already, by another way (the account
+    /// recovered elsewhere): only the erase is left.
+    private func requestRemoval() async -> Request {
+        do {
+            try await core.leave()
+            return .queued
+        } catch BarkingError.DeviceRemoved {
+            return .alreadyRemoved
+        } catch {
+            return .failed
+        }
+    }
+
+    /// The request, then what follows it, from `.sending`.
+    private func leave() async {
+        let request = await requestRemoval()
+        guard departure == .sending else { return }
+        switch request {
+        case .queued: await finishLeaving()
+        case .alreadyRemoved: await finish()
+        case .failed: departure = .failed
         }
     }
 
@@ -472,7 +520,7 @@ final class DevicesModel {
         case .expired:
             leaving = true
             defer { leaving = false }
-            try? await core.leave()
+            if await requestRemoval() == .alreadyRemoved, departure == .notSent { await finish() }
         default:
             break
         }
@@ -531,12 +579,7 @@ final class DevicesModel {
             await finish()
         case .leave:
             departure = .sending
-            do {
-                try await core.leave()
-                await finishLeaving()
-            } catch {
-                if departure == .sending { departure = .failed }
-            }
+            await leave()
         case .handOver:
             break
         }
@@ -544,16 +587,21 @@ final class DevicesModel {
 
     /// The administrator leaves through `device`.
     func handOver(to device: MyDeviceInfo) async {
-        guard departure == .idle, await SensitiveAction.confirm(.handOver, owner: owner) else { return }
+        guard canResume, await SensitiveAction.confirm(.handOver, owner: owner), canResume else { return }
         transferFailed = false
+        startingHandover = true
+        // Before the core is asked: a kill between the two loses nothing.
+        if let defaults, let me = devices.first(where: \.thisDevice) {
+            Self.keepHandover(by: me.id, to: device.name, in: defaults)
+        }
         do {
             try await core.transferAndLeave(to: device.id)
-            defaults?.set(device.name, forKey: Self.handoverKey)
             departure = .handingOver(name: device.name)
-        } catch BarkingError.RootLocked {
         } catch {
-            transferFailed = true
+            if let defaults { Self.forgetHandover(in: defaults) }
+            if case BarkingError.RootLocked = error {} else { transferFailed = true }
         }
+        startingHandover = false
         await load()
     }
 
@@ -592,7 +640,7 @@ final class DevicesModel {
         }
         // Another look, or an erase, may have ended it during the reads.
         guard departure == .handingOver(name: name), ready || pending == nil else { return }
-        defaults?.removeObject(forKey: Self.handoverKey)
+        if let defaults { Self.forgetHandover(in: defaults) }
         if ready {
             departure = .sending
             await finishLeaving()
@@ -604,12 +652,7 @@ final class DevicesModel {
             // The root moved, but no request could be sealed at the ack: ask
             // to be removed as any linked device does.
             departure = .sending
-            do {
-                try await core.leave()
-                await finishLeaving()
-            } catch {
-                if departure == .sending { departure = .failed }
-            }
+            await leave()
         }
     }
 
@@ -629,11 +672,10 @@ final class DevicesModel {
             state = await syncedLeaveState()
         }
         if state == .expired {
-            do {
-                try await core.leave()
-                state = await syncedLeaveState()
-            } catch {
-                state = .waiting
+            switch await requestRemoval() {
+            case .queued: state = await syncedLeaveState()
+            case .alreadyRemoved: state = .left
+            case .failed: state = .waiting
             }
         }
         // Erased from elsewhere meanwhile: the core is closed.

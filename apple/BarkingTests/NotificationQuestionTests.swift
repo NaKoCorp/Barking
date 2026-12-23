@@ -121,14 +121,24 @@ final class NotificationQuestionTests: XCTestCase {
 
     // MARK: The three ways to an identity
 
+    /// What an earlier identity kept of its handover (a backup brings the
+    /// settings back, not the identity).
+    private func keepHandover() {
+        defaults.set(["device": "old", "name": "iPad"], forKey: DevicesModel.handoverKey)
+    }
+
+    private var keepsHandover: Bool { defaults.object(forKey: DevicesModel.handoverKey) != nil }
+
     /// The identities are the test app's own, erased before and after.
     func testCreationAndRecoveryOweIt() async throws {
         try DeviceFactory.resetIdentity()
         defer { try? DeviceFactory.resetIdentity() }
         let creating = OnboardingModel(defaults: defaults)
         creating.displayName = "Alice"
+        keepHandover()
         let created = await creating.create()
         XCTAssertTrue(NotificationQuestion(defaults: defaults).owed, "creation")
+        XCTAssertFalse(keepsHandover, "creation")
         let words = try XCTUnwrap(creating.phrase)
         await created?.close()
 
@@ -136,9 +146,11 @@ final class NotificationQuestionTests: XCTestCase {
         defaults.removeObject(forKey: NotificationQuestion.key)
         let recovering = OnboardingModel(defaults: defaults)
         recovering.recoveryWords = words
+        keepHandover()
         let recovered = await recovering.recover()
         XCTAssertNotNil(recovered)
         XCTAssertTrue(NotificationQuestion(defaults: defaults).owed, "recovery")
+        XCTAssertFalse(keepsHandover, "recovery")
         await recovered?.close()
     }
 
@@ -147,8 +159,10 @@ final class NotificationQuestionTests: XCTestCase {
         let model = NewDeviceLinkModel(begin: { _, _ in (core, Data([1])) }, reset: {}, defaults: defaults)
         await model.scannedOffer(Data([9]))
         XCTAssertFalse(NotificationQuestion(defaults: defaults).owed)
+        keepHandover()
         await model.received(package: Data([1]))
         XCTAssertTrue(NotificationQuestion(defaults: defaults).owed)
+        XCTAssertFalse(keepsHandover)
     }
 
     /// The erase takes every `barking.` setting.

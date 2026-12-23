@@ -467,7 +467,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         lock.withLock { _pushSettings.append(settings); _order.append("setPush") }
     }
     func pendingCount() throws -> UInt32 { pendingCountValue }
-    func myDevices() throws -> [MyDeviceInfo] { devicesList }
+    /// Thrown by `myDevices` when set.
+    var devicesError: Error?
+    func myDevices() throws -> [MyDeviceInfo] {
+        if let devicesError { throw devicesError }
+        return devicesList
+    }
     func linkOffer() throws -> Data { Data([0xAA]) }
     func linkDevice(request: Data, withHistory: Bool) throws -> Data {
         lock.withLock { _linkCalls += 1 }
@@ -507,7 +512,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     private var _leavingTo: [String] = []
     var leavingTo: [String] { lock.withLock { _leavingTo } }
+    /// Runs first in `transferAndLeave`, which throws what it throws.
+    var beforeHandover: (() throws -> Void)?
     func transferAndLeave(deviceId: String) throws {
+        try beforeHandover?()
         lock.withLock {
             _leavingTo.append(deviceId)
             _transferredTo.append(deviceId)
