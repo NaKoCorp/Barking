@@ -30,6 +30,8 @@ pub enum Error {
 }
 
 /// One minute of a machine. Every field is public: docs/en/server/machine.md lists them.
+///
+/// Parsing does not judge values (version, percentages): the receiver must.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -58,7 +60,8 @@ pub struct System {
     /// For example "13.6".
     pub debian: String,
     pub security_updates: u32,
-    /// When the count last left zero.
+    /// When the count last left zero. Always present, `null` when it never left zero.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub security_updates_since: Option<i64>,
     pub restart_needed: bool,
 }
@@ -93,6 +96,8 @@ pub struct Checks {
     pub no_open_account: Check,
     pub ports_as_expected: Check,
     pub files_unchanged: Check,
+    /// Always present, `null` when unknown.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub gate_seed_days: Option<u32>,
 }
 
@@ -105,6 +110,8 @@ pub enum Check {
 }
 
 /// Once a day and when it changes, to the API only.
+///
+/// Parsing does not judge values (version, sizes): the receiver must.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {
@@ -126,6 +133,8 @@ pub struct Package {
 }
 
 /// A machine's request to be known, signed with its own key.
+///
+/// Parsing does not judge values (number of addresses, key, version strings): the receiver must.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Enrolment {
@@ -194,6 +203,9 @@ fn signed_bytes(kind: Kind, machine: &str, body: &[u8]) -> Vec<u8> {
 }
 
 /// Signs `body` as sent; `machine` is empty for an enrolment. Base64url.
+///
+/// `machine` must not contain a zero byte, which separates the signed fields:
+/// [`verify`] refuses such a machine with [`Error::Invalid`], whatever the signature.
 pub fn sign(kind: Kind, machine: &str, body: &[u8], key: &SigningKey) -> String {
     let sig = key.sign(&signed_bytes(kind, machine, body));
     BASE64URL_NOPAD.encode(&sig.to_bytes())
@@ -207,6 +219,9 @@ pub fn verify(
     signature: &str,
     key: &VerifyingKey,
 ) -> Result<(), Error> {
+    if machine.contains('\0') {
+        return Err(Error::Invalid);
+    }
     let raw = BASE64URL_NOPAD
         .decode(signature.as_bytes())
         .map_err(|_| Error::Malformed)?;
@@ -345,47 +360,174 @@ mod tests {
         );
     }
 
+    fn inventory() -> Inventory {
+        Inventory {
+            version: INVENTORY_VERSION,
+            sent_at: 1_800_000_000,
+            running_kernel: "6.12.57".into(),
+            packages: vec![Package {
+                name: "libssl3".into(),
+                version: "3.5.1-1".into(),
+                source: "openssl".into(),
+                source_version: "3.5.1-1".into(),
+            }],
+        }
+    }
+
+    fn enrolment() -> Enrolment {
+        Enrolment {
+            token: "secret-token".into(),
+            public_key: "AAAA".into(),
+            node_id: "n".into(),
+            gate_id: "g".into(),
+            addresses: vec!["192.0.2.1".parse().unwrap(), "2001:db8::1".parse().unwrap()],
+            barking: "0.18.0".into(),
+            agent: "0.18.0".into(),
+        }
+    }
+
     #[test]
-    fn a_known_report_keeps_its_signature() {
-        let body = br#"{"version":1,"sent_at":1800000000}"#;
+    fn the_whole_wire_format_is_pinned() {
         assert_eq!(
-            sign(Kind::Report, "m1", body, &key()),
-            "tdYAMNs229a_xnQEVKT19ijCpnE5rpJof3_-n7TT89HuUqjKtwHJZ8TE98i2zuxri4KWOevFkJqcGBc8fGVkBg"
+            serde_json::to_string(&sample()).unwrap(),
+            concat!(
+                r#"{"version":1,"sent_at":1800000000,"cpu_percent":12,"memory_percent":40,"#,
+                r#""disk_percent":55,"received_bytes":1000,"sent_bytes":2000,"uptime_secs":86400,"#,
+                r#""system":{"debian":"13.6","security_updates":2,"security_updates_since":1799000000,"#,
+                r#""restart_needed":false},"#,
+                r#""services":{"barking":"0.18.0","agent":"0.18.0","#,
+                r#""node":{"running":true,"restarts":1,"recent_restarts":0},"#,
+                r#""gate":{"running":true,"restarts":0,"recent_restarts":0}},"#,
+                r#""checks":{"no_ssh_server":"ok","no_open_account":"ok","#,
+                r#""ports_as_expected":"alert","files_unchanged":"ok","gate_seed_days":30}}"#,
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&inventory()).unwrap(),
+            concat!(
+                r#"{"version":1,"sent_at":1800000000,"running_kernel":"6.12.57","packages":["#,
+                r#"{"name":"libssl3","version":"3.5.1-1","source":"openssl","source_version":"3.5.1-1"}]}"#,
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&enrolment()).unwrap(),
+            concat!(
+                r#"{"token":"secret-token","public_key":"AAAA","node_id":"n","gate_id":"g","#,
+                r#""addresses":["192.0.2.1","2001:db8::1"],"barking":"0.18.0","agent":"0.18.0"}"#,
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&Enrolled {
+                machine: "m1".into()
+            })
+            .unwrap(),
+            r#"{"machine":"m1"}"#
+        );
+    }
+
+    #[test]
+    fn a_known_message_of_each_kind_keeps_its_signature() {
+        let report = serde_json::to_vec(&sample()).unwrap();
+        let inv = serde_json::to_vec(&inventory()).unwrap();
+        let enrol = serde_json::to_vec(&enrolment()).unwrap();
+        assert_eq!(
+            sign(Kind::Report, "m1", &report, &key()),
+            "lCk_ERZk1G66d1vDAMPSFVm4CJUtPk5AI7i5VIohIsyYftgkBaZKJ84y5Eb5OfdNFSF04y-Bmc81kJwTW0QMBQ"
+        );
+        assert_eq!(
+            sign(Kind::Inventory, "m1", &inv, &key()),
+            "H1u5-Fe6F4PVkQZ9BePOJyZhstOcScIoV-4jhq92CKjYFuSC_cOI5eGaXULDKEWLzK0R6jkdpxYzMGCFixHUCg"
+        );
+        assert_eq!(
+            sign(Kind::Enrolment, "", &enrol, &key()),
+            "Z0EJFQr0rqCjamhZ_4CdV9Upk650Az9y2zyl7T0hmBf32j7OkhLOcIoVHI3kX8yLlvTktl90JDWrC8QH1UvcDg"
         );
     }
 
     #[test]
     fn the_enrolment_token_does_not_leak_through_debug() {
-        let e = Enrolment {
-            token: "secret-token".into(),
-            public_key: "k".into(),
-            node_id: "n".into(),
-            gate_id: "g".into(),
-            addresses: vec!["192.0.2.1".parse().unwrap()],
-            barking: "0.18.0".into(),
-            agent: "0.18.0".into(),
-        };
-        assert!(!format!("{e:?}").contains("secret-token"));
+        assert!(!format!("{:?}", enrolment()).contains("secret-token"));
+    }
+
+    // Adds an unknown field to the object at each pointer and expects a refusal.
+    fn refuses_extra_field_at<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+        value: &impl Serialize,
+        pointers: &[&str],
+    ) {
+        let base = serde_json::to_value(value).unwrap();
+        serde_json::from_value::<T>(base.clone()).expect("the base value parses");
+        for p in pointers {
+            let mut v = base.clone();
+            v.pointer_mut(p)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("x".into(), 1.into());
+            assert!(serde_json::from_value::<T>(v).is_err(), "accepted at {p:?}");
+        }
     }
 
     #[test]
-    fn inventory_and_enrolment_refuse_unknown_fields() {
-        let inv = Inventory {
-            version: INVENTORY_VERSION,
-            sent_at: 1,
-            running_kernel: "6.12".into(),
-            packages: vec![Package {
-                name: "a".into(),
-                version: "1".into(),
-                source: "a".into(),
-                source_version: "1".into(),
-            }],
-        };
-        let mut v = serde_json::to_value(&inv).unwrap();
-        assert_eq!(serde_json::from_value::<Inventory>(v.clone()).unwrap(), inv);
-        v["packages"][0]["x"] = 1.into();
-        assert!(serde_json::from_value::<Inventory>(v).is_err());
-        let v = serde_json::json!({"machine": "m", "x": 1});
-        assert!(serde_json::from_value::<Enrolled>(v).is_err());
+    fn an_unknown_field_is_refused_at_every_level_of_every_message() {
+        refuses_extra_field_at::<Report>(
+            &sample(),
+            &[
+                "",
+                "/system",
+                "/services",
+                "/services/node",
+                "/services/gate",
+                "/checks",
+            ],
+        );
+        refuses_extra_field_at::<Inventory>(&inventory(), &["", "/packages/0"]);
+        refuses_extra_field_at::<Enrolment>(&enrolment(), &[""]);
+        refuses_extra_field_at::<Enrolled>(
+            &Enrolled {
+                machine: "m".into(),
+            },
+            &[""],
+        );
+    }
+
+    #[test]
+    fn an_absent_optional_field_is_refused_but_null_is_accepted() {
+        for p in ["/system/security_updates_since", "/checks/gate_seed_days"] {
+            let mut v = serde_json::to_value(sample()).unwrap();
+            let (parent, field) = p.rsplit_once('/').unwrap();
+            let obj = v.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+            obj.insert(field.into(), serde_json::Value::Null);
+            assert!(
+                serde_json::from_value::<Report>(v.clone()).is_ok(),
+                "null at {p}"
+            );
+            v.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(
+                serde_json::from_value::<Report>(v).is_err(),
+                "absent at {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_machine_containing_a_zero_byte_never_verifies() {
+        let vk = key().verifying_key();
+        // Without the rule, ("a\0b", body) and ("a", "b\0" + body) sign the same bytes.
+        let sig = sign(Kind::Report, "a\0b", b"x", &key());
+        assert_eq!(
+            verify(Kind::Report, "a\0b", b"x", &sig, &vk),
+            Err(Error::Invalid)
+        );
+        let sig = sign(Kind::Report, "a", b"b\0x", &key());
+        assert_eq!(sig, sign(Kind::Report, "a\0b", b"x", &key()));
+        assert_eq!(verify(Kind::Report, "a", b"b\0x", &sig, &vk), Ok(()));
+        assert_eq!(
+            verify(Kind::Report, "a\0b", b"x", &sig, &vk),
+            Err(Error::Invalid)
+        );
     }
 }
