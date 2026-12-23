@@ -16,13 +16,13 @@ Everything that shines is a dot on a fixed grid, like a lit departure board. A d
 | nine lit dots in a 3 × 3 block | a person's phone |
 | a run of lit dots between two shapes | the part of a route the message has travelled |
 | a run of smaller, dimmer dots | the part of a route not travelled yet |
-| a 2 × 2 block of the brightest dots on a route | the message itself, where it is now; in a scene about something else, the sealed thing its key names (a link file, a copy of the contacts) |
-| the plus in the brightest dots, one more dot on each side | a relay that keeps a copy of the message |
-| the 3 × 3 block in the brightest dots, one more dot on each side | a phone that has received the message |
+| a 2 × 2 block of the brightest dots on a route | the message itself, where it is now; in a scene about something else, the thing its key names (a link file, a copy of the contacts, a wake-up signal, a request) |
+| the plus in the brightest dots, one more dot on each side | a relay that keeps a copy of the message, or of what the scene is about |
+| the 3 × 3 block in the brightest dots, one more dot on each side | a phone that has received the message, or what the scene is about; its key says what |
 | a closed rectangle of the brightest dots, at least 4 × 3 | a sealed message shown large; one per layout, in any scene |
 | a rectangle outline of dimmer dots around relays | a provider and the machines it hosts; a hosted machine is a relay (the `your-network` scene only) |
 | a 12 × 12 pictogram drawn in dots | the thing its word names; always labelled; at most three in a scene; never `relay` or `phone` |
-| the same pictogram in smaller, dimmer dots | that thing absent, refused or broken |
+| the same pictogram in smaller, dimmer dots | that thing absent, refused, broken or not open yet |
 
 - The table is closed. A new meaning gets a line here before anyone draws it.
 - Shapes differ by form, never by colour alone. Every shape in a scene is named in its description, and in its key where it has one.
@@ -39,14 +39,14 @@ Every screen has one grade. It says how much of the theme the screen carries.
 |---|---|---|
 | **3, Sky** | where people discover and learn | a sky scene as a major region of the screen, the mascot, route animations, dot pictograms |
 | **2, Moment** | a state inside a working product: empty, error, success, waiting, locked | one tile: a small sky with the mascot in the pose that fits, one sentence, one action; in the app, what the table below gives. The rest of the screen is grade 1 |
-| **1, Work** | where people read, write, pay and administer | the tokens, Fira Code for headings and interface, flat hairline components, pixel icons. No sky, no mascot, but for the path sky of the app's message details (Scenes). The dotted hairline is allowed |
+| **1, Work** | where people read, write, pay and administer | the tokens, Fira Code for headings and interface, flat hairline components, pixel icons. No sky, no mascot, but in the app for the path sky of the message details, the data scenes, the data map and the live drawing of the network (below, and Scenes). The dotted hairline is allowed |
 
 Where each grade goes, to be confirmed screen by screen on the site and the console; the app's screens are listed below:
 
 | Product | Grade 3 | Grade 2 | Grade 1 |
 |---|---|---|---|
 | Site and blog | home, blog index, article covers, docs home, network map, sponsor | not found, no search result, redirect | article body, docs pages, legal, transparency ledger |
-| Barking app | Welcome, the head of each onboarding step, one topic of the relay explainer | lock screen, empty Chats, Contacts and Invitations, open and erase failures, restore result | conversation, lists, settings, sheets |
+| Barking app | Welcome, the head of each onboarding step, one topic of the relay explainer | lock screen, empty Chats, Contacts and Invitations, open and erase failures, restore result | conversation, lists, settings, sheets; five of them with a small scene at the head |
 | Console | sign-up, sign-in, verify, recover, invitation; choosing a plan | sections not released yet, payment return, not found | members, account, billing forms and documents |
 
 **Grade 0, on purpose:** an ended subscription, cancellation, withdrawal, dunning, the legal pages, invoices and credit notes, emails, and every security warning. No sky and no mascot, whatever the product. The mascot never stands next to a threat, an amount of money or a legal step.
@@ -67,10 +67,18 @@ A sky is never wallpaper: text or a form never sits directly on dots.
 | Lock screen, app switcher cover, the lock of the share extension | 2 | none | `locked` |
 | Identity being prepared | 1 | none | no |
 | Message details | 1, with the path sky | the path sky | no |
+| Notifications | 1, a scene at the head | `wake-up`; none in a build without a wake-up relay, or when notifications are refused in iOS | no |
+| Contacts backup, before it is turned on | 1, a scene at the head | `contacts-copy`; none while an erase is pending | no |
+| Safety code, before it is compared | 1, a scene at the head | `same-code`; none once the contact is verified, or when the codes did not match | no |
+| Media, in the settings | 1, a scene at the head | `media-direct`; none until the service is known | no |
+| An invitation | 1, a scene at the head | `invitation`; none when a warning is shown | no |
+| Transparency | 1, with a data map | the map of who sees what | no |
+| Network | 1, with a live data drawing | the live drawing of the network | no |
 | Everything else | 1 | none | no |
 
 - A moment without a sky is Blanche alone on `surface`, above its title.
 - A moment has a sentence and an action only where the screen has them to give: an empty Invitations screen has one line, a failed erase no sentence.
+- The five data scenes say what happens to a person's data, on the screen where it happens. Each is small, shows its plates and no key, plays once per opening of the app (Motion), and is never beside a warning or a consent. It never says that something is done, compared or safe.
 - The identity being prepared is a card above the list of chats, which may be empty under it: as a moment, it would put two Blanches on one screen.
 
 ## Colour
@@ -166,17 +174,17 @@ A scene is one sky that shows something. It is data (a small JSON file), not a d
 - **Coordinates are dot cells.** A route is drawn cell by cell between its stops; it may pass through relays and through the sealed block, which any scene may hold, one per layout.
 - **A scene tells what the network does.** Over the internet, a phone leaves a copy of each message at three relays at once; each keeps it; the recipient's phone fetches it from any of them. No relay hands a message on to another towards its recipient. In a scene file, each copy is a route marked `deposit` that ends at a relay; the last part is a plain route from one of those relays to the phone. A scene whose subject is something else (one relay, a receipt, the four transports) may show a single relay, but never a chain of relays that ends at a recipient. Relays that pass a message along belong to the mesh (Bluetooth, Wi-Fi, LoRa) alone. Check a new story against the network page of the Barking documentation before drawing it.
 - **A pictogram is a shape.** A layout may place up to three of the set's pictograms (never `relay` or `phone`, which the sky draws as its own shapes), each drawn dot for dot in its 12 × 12 box in the relay's colour. It has a label, and its word is in the key. A route may start at it, end at it or pass through it: the route stops one cell short of its box, with no hold. Stars, routes, plates, the message and the mascot keep clear of the whole box.
-- **A pictogram is lit or dim,** as a relay is up or down. Lit, it is the thing its word names; dim (the smaller dots in the dimmer colour of a relay that is down), it is that thing absent, refused or broken. The layout gives its state at the start (`dim`, the same in both layouts); an event of the timeline changes it (`dim` or `light`, beside a relay's `down`), one change at an instant, never one that leaves it as it was, never at 0 ms (the layout says how it starts), always within the story. The still shows its final state. Its key entry names it in both states.
+- **A pictogram is lit or dim,** as a relay is up or down. Lit, it is the thing its word names; dim (the smaller dots in the dimmer colour of a relay that is down), it is that thing absent, refused, broken or not open yet. The layout gives its state at the start (`dim`, the same in both layouts); an event of the timeline changes it (`dim` or `light`, beside a relay's `down`), one change at an instant, never one that leaves it as it was, never at 0 ms (the layout says how it starts), always within the story. The still shows its final state. Its key entry names it in both states.
 - **Stars come from the scene's seed and the cell,** not from a list, so the field extends as far as the region does and renders the same everywhere. A star never falls on a shape, a route, a plate or the mascot.
 - **Two layouts.** `compact` is required and at most 72 cells wide (288 px at a pitch of 4, which fits a 320 px screen with its gutters). `wide` is optional. Same things, same ids, other places. The layout follows the width of the region. A sky never makes a page scroll sideways.
 - **No text in the drawing.** Words are real text of the page, in one of two places: on a plate over the sky (`surface` ground, the `meta` role, growing with its text, never clipped or scaled down), or in the key under the sky (one line per kind of shape: a sample of the shape and its word). Every scene that draws a shape has a key, but for the app's (next rule); `quiet`, stars and the mascot only, has none.
-- **Plates and no key, in the app.** The scene of Welcome or of an onboarding step shows its plates and no key: the text under it says what happens, and its description names every shape. The relay explainer and the path sky keep their key.
+- **Plates and no key, in the app.** The scene of Welcome or of an onboarding step, and a data scene, show their plates and no key: the text under it says what happens, and the description names every shape. The relay explainer and the path sky keep their key.
 - **When room is short,** the plates give way to the key alone; a scene without a key goes whole, and the text under it stays; the app's Welcome first takes its lower scene, `welcome-low`. The region is measured in the text's own unit, so enlarging the text counts as narrowing the region.
 - **Every scene has a title and a description** in English and in French. The description names every labelled thing, each transport when the scene shows transports, and where the message is. A scene is understood from its still and its description alone.
 - **A scene is never interactive:** nothing drawn in it is a target, nothing appears on hover. Its Pause control is a button of the page (Motion).
 - **A scene follows the theme** on the web, including a manual switch. Resolved Paper and Ink files exist for use outside a page.
 - **A still** is a scene's final picture as an image file, one in Paper and one in Ink: its `compact` layout cropped to the composition, without plates and without key, for a thumbnail or a share image. It is shown at half its size, at its own size, or at twice or three times it, and at no other size, so that Blanche inside it is at 1×, 2×, 4× or 6×: a page gives it the room. A cover's still is 288 × 164 at its own size and 144 × 82 at half. It is decoration (`alt=""`): it may sit inside a link whose name is the link's text, and it is only used beside a link to the page that holds the live scene, or where the words around it say everything it shows. A live scene never sits inside a link.
-- **A data map is not a scene:** a map or chart of real data (the site's network map) may be drawn as dots on the grid with the dot tokens, but it tells no story, has no plates and never carries the mascot; its words and its table are the page's own text.
+- **A data map is not a scene:** a map or chart of real data (the site's network map) may be drawn as dots on the grid with the dot tokens, but it tells no story, has no plates and never carries the mascot; its words and its table are the page's own text. In the app, the map of who sees what is one: its points are buttons of the page, laid over the drawing, each at least 44 × 44 pt, with its word, its state and whether it is selected. Touching one lights it and its links in one step and shows its card under the map. A point that is off is dim, its links are not drawn, and its word says so; a state that could not be read is "unavailable", never "off". The drawing itself is hidden from assistive technology, and at accessibility text sizes the cards alone stay.
 
 The scenes:
 
@@ -195,10 +203,15 @@ The scenes:
 | `key-again` | the sheet, then the key, beside the iPhone that takes the words |
 | `locked-key` | the key, then a padlock: the lock the iPhone can put on it |
 | `second-device` | the sealed link file goes from one iPhone to the other; the relays around take no part |
-| `contacts-back` | an iPhone fetches the sealed copy of the contacts from one of three relays, then the contacts light |
+| `contacts-back` | an iPhone asks several relays for the sealed copy of the contacts and fetches it, then the contacts light |
 | `welcome-low` | the story of `route` on 17 rows, without the mascot, for a short screen |
+| `wake-up` | a signal without content goes from a relay to the wake-up relay, to Apple, to the iPhone, which then fetches the message itself |
+| `contacts-copy` | an iPhone leaves a sealed copy of the contacts with five relays, the most a copy goes to |
+| `same-code` | two iPhones and the safety code each shows, to compare; nothing says they match |
+| `media-direct` | the iPhone asks the media service directly; the relays around take no part |
+| `invitation` | a sealed invitation arrives through a relay; any messages stay dim until the person accepts |
 
-The app uses the last eight, `route`, `relay-down` and `quiet`. Each of these holds a third text beside the English and the French, `fr-tu`: the site says « vous », the app « tu ». It is under the rules of the other two. A scene of a step shows what the step is for, never that it is done, and never a word of the recovery phrase.
+The app uses the last thirteen, `route`, `relay-down` and `quiet`. Each of these holds a third text beside the English and the French, `fr-tu`: the site says « vous », the app « tu ». It is under the rules of the other two. A scene of a step shows what the step is for, never that it is done, and never a word of the recovery phrase. A data scene shows only what is true: check it against the app's public documentation before drawing it, and never draw a picture more reassuring than the facts.
 
 ### The path sky
 
@@ -227,6 +240,28 @@ The app's message details show the path one real message took, as a sky above th
 - **It plays once** when the sheet opens. If the state changes while the sheet is open, its lifetime ending included, the new state shows in one step.
 - **It is one image** for assistive technology, described in one or two sentences from the same facts. Its key names each kind of shape drawn. It is not interactive and never carries the mascot.
 - **The written steps stay complete below it.** At accessibility text sizes the sky is not drawn, and they say everything it shows.
+
+### The live drawing of the network
+
+The app's Network page opens on a drawing of live data: this iPhone, the relays it uses and what waits to leave. It is drawn on the grid from what the page already reads, not from a scene file, and it tells no story. It is 72 cells wide and 33 rows high.
+
+A relay is a star whose shape says how reliable it has been. The same star stands beside the relay's name in the list, with the word:
+
+| Reliability | Star |
+|---|---|
+| good | thirteen dots, a full diamond |
+| fair | five dots, a plus |
+| new | four dots around a hole |
+| weak | three dots in a line |
+| avoided | five dimmer dots in a diagonal cross, with no path to it |
+
+- **Here the shape of a relay is its reliability,** and nothing else: the plus without its centre is a new relay in this drawing, a relay that is down in a scene. The five differ by form, never by colour alone, and the word beside the star in the list says which it is.
+- **At most four relays,** in the list's order, each with its name; "+ N others" counts the rest.
+- **A lit path** means "the network answered at the last sync", not "this relay answered": the paths and the stars are lit together, or dim together, and dim before the first sync.
+- **One 2 × 2 block for each packet waiting** beside the iPhone, bright for the person's messages, smaller and dimmer for the sync's; fifteen at most, then "+ N".
+- **It draws only what the phone knows:** never how many messages a relay holds, nor which relay took which packet. While the relays are loading or cannot be read, it draws none and the page says so.
+- **It moves only while a sync runs:** light runs along the paths and stops with it. When a packet has gone, its block goes out, once. Under reduced motion or in Low Power Mode, nothing runs and changes show at once.
+- **It is one image** for assistive technology, with a sentence that says what it shows. It takes no touch: relays are opened from the list. It never carries the mascot, and at accessibility text sizes it is not drawn.
 
 ## Covers
 
@@ -289,7 +324,7 @@ Motion explains. Every animation stops by itself, and its still says the same th
 
 - **Steps, not fades.** A dot changes colour and size in one step: no blur, no glow, no opacity ramp. A pictogram dims or lights in one step, all its dots at once, at its event's time. 40 ms per dot, 120 ms hold at a relay; a route never takes more than 1.6 s (a long route steps faster).
 - **One telling, a rest, then again.** A scene tells its story (its routes, its message, its events) within 4.5 s, then rests on its final picture. One cycle lasts 10 s. On the web, with scripts on, the scene plays again at each cycle while at least half of it is in view and the page is visible; a cycle under way is never cut short. Nothing repeats by itself in CSS.
-- **A scene may play once** and rest on its final picture. It ends within 4.5 s, so it has no Pause control. In the app the scene of an onboarding step and the path sky play once, when the screen appears: not again on a scroll, a keystroke or a return from the background.
+- **A scene may play once** and rest on its final picture. It ends within 4.5 s, so it has no Pause control. In the app the scene of an onboarding step and the path sky play once, when the screen appears: not again on a scroll, a keystroke or a return from the background. A data scene plays once, the first time its screen appears after the app opens, then stays still: these screens are visited often.
 - **Motion starts where it can be seen.** A scene at the top of a page starts on load. A scene further down starts the first time at least half of it is in view. With scripts off, the scene at the top tells its story once and is still within 5 s; the others stay still. In the app a scene plays while it is on screen and the app is active.
 - **The message arrives.** A delivery lights its route to the end: the block enters the recipient's phone, and the phone lights up in the message's colour in one step. On its way the block never covers a shape: it goes into a relay and comes out the other side. A message stopped on its way rests where it stopped.
 - **Twinkle:** at most twelve stars in a scene, one at a time, changes at least 400 ms apart, spread over the composition and the whole cycle. Only single dots change: a plate, the whole mascot or the whole sky never changes brightness, so nothing can flash.
@@ -304,7 +339,7 @@ Every product is held to WCAG 2.2 AA in both themes: text at 4.5:1, meaningful g
 
 - **Never by colour alone.** Shapes differ by form; a transport has its word; a status has its word; the dotted hairline has its word.
 - **No text in a drawing.** Words are real text, so they follow the reader's size and language.
-- **When room is short, things go in this order:** the plates give way to the key, then the mascot goes, then the sky. The sentence and the action stay. In the app, at accessibility text sizes, the scene of an onboarding step and the path sky are not drawn: the text says everything they show. Nothing scrolls sideways at 320 px, and nothing is clipped at 200 % text size.
+- **When room is short, things go in this order:** the plates give way to the key, then the mascot goes, then the sky. The sentence and the action stay. In the app, at accessibility text sizes, the scene of an onboarding step, a data scene, the path sky, the data map and the live drawing of the network are not drawn: the text says everything they show. Nothing scrolls sideways at 320 px, and nothing is clipped at 200 % text size.
 - **Decoration is hidden** from assistive technology: the mascot, the pictograms, the stars. A scene is one image with a name (its title) and a description. Its plates repeat words the description already says, so they are hidden too; its key is a list with a name, hidden in the app, where the description says it all.
 - **More contrast on request** (`prefers-contrast: more` on the web, Increase Contrast in the app): off dots and stars are not drawn, so only what carries meaning is left on the ground, and `border-control` takes the value of `fg-muted`.
 - **Forced colours** (Windows high contrast): off dots and stars are not drawn; relays, phones and routes take the system text colour; the message takes the system highlight colour; meaning rests on form. The mascot and the dot pictograms keep their colours; a pixel icon takes the system's text colour, like its word.
