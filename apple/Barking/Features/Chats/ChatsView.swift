@@ -28,6 +28,8 @@ struct ChatsView: View {
     /// The notifications' subscriptions, beside the stamp in "Getting
     /// Barking ready".
     @State private var wake: WakeWatch
+    /// `RemovedBanner` shows.
+    @State private var removed = false
     @State private var adding = false
     /// The "New message" picker is open.
     @State private var composing = false
@@ -58,12 +60,12 @@ struct ChatsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                RemovedBanner(core: core).listRowSeparator(.hidden).listRowBackground(Color.surface)
+                RemovedBanner(core: core) { removed = $0 }.listRowSeparator(.hidden).listRowBackground(Color.surface)
                 if exclusion.excluded {
                     ExcludedBanner { showingExclusion = true }
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
-                if stamp.preparing || wake.pending {
+                if showsSetup {
                     SetupCard(identity: stamp.preparing ? stamp.fraction : nil, notifications: wake.state)
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
@@ -80,18 +82,23 @@ struct ChatsView: View {
                                      route: ChatsRoute.invitations, identifier: "chats.invitations")
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
-                if model.isEmpty {
+                if model.showsEmptyState {
                     Group {
                         if model.hasContacts {
-                            ListEmptyState(title: "No chats yet",
-                                           message: "Pick a contact to write to. Your contacts stay under Contacts.",
-                                           action: "New message") { composing = true }
+                            Moment(.sleepingSky, title: "No chats yet",
+                                   message: "Pick a contact to write to. Your contacts stay under Contacts.",
+                                   crowded: crowded) {
+                                PrimaryButton("New message") { composing = true }
+                            }
                         } else {
-                            ListEmptyState(title: "No chats yet",
-                                           message: "Add someone from their code, or show them yours.",
-                                           action: "Add a contact") { adding = true }
+                            Moment(.sleepingSky, title: "No chats yet",
+                                   message: "Add someone from their code, or show them yours.",
+                                   crowded: crowded) {
+                                PrimaryButton("Add a contact") { adding = true }
+                            }
                         }
                     }
+                    .padding(.vertical, 40)
                     .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 ForEach(model.items) { item in
@@ -208,6 +215,14 @@ struct ChatsView: View {
 }
 
 extension ChatsView {
+    private var showsSetup: Bool { stamp.preparing || wake.pending }
+
+    /// A card above the empty state: it needs the room of the picture.
+    private var crowded: Bool {
+        if removed || exclusion.excluded || showsSetup { return true }
+        return PhraseBanner.current != .hidden || model.offline || model.hiddenCount > 0
+    }
+
     /// A blocked contact leaves the chats: its open conversation closes.
     private func closeBlocked() async {
         guard case .conversation(let open) = path.last,

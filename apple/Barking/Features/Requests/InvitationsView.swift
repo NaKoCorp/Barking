@@ -103,8 +103,8 @@ struct InvitationsView<Route: Hashable>: View {
         // Reachable only with requests, but it can empty while shown.
         .overlay {
             if model.loaded && model.requests.isEmpty {
-                Text("No invitations").font(.bBody).foregroundStyle(Color.fgMuted)
-                    .multilineTextAlignment(.center)
+                Moment(.sleepingSky, title: "No invitations", crowded: !model.overflowLines.isEmpty) {}
+                    .padding(.horizontal, Space.gutter)
             }
         }
         .navigationTitle(Text("Invitations"))

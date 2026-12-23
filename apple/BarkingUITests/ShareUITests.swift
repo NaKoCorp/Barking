@@ -87,7 +87,6 @@ final class ShareUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Barking is locked"].waitForExistence(timeout: 15), "no locked view")
         // Nothing about the conversations before the check.
-        // The word "Sam" (the app mark's "Samoyed" does not count).
         let name = labelled(app, "label MATCHES %@ OR value MATCHES %@", ".*\\bSam\\b.*", ".*\\bSam\\b.*")
         XCTAssertFalse(name.firstMatch.exists, "a name shows while locked")
         XCTAssertFalse(targets(app).firstMatch.exists, "recipients show while locked")

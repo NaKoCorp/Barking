@@ -42,9 +42,12 @@ struct ContactsView: View {
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if model.showsEmptyState {
-                    ListEmptyState(title: "No contacts yet",
-                                   message: "Add someone from their code, or show them yours.",
-                                   action: "Add a contact") { adding = true }
+                    Moment(.sleepingSky, title: "No contacts yet",
+                           message: "Add someone from their code, or show them yours.",
+                           crowded: model.showsInvitations) {
+                        PrimaryButton("Add a contact") { adding = true }
+                    }
+                    .padding(.vertical, 40)
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 ForEach(model.visibleRows) { row in

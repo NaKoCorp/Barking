@@ -42,26 +42,3 @@ struct ListHeader: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.border).frame(height: 1) }
     }
 }
-
-/// A list's empty state: what is missing, one sentence on what to do, one
-/// action. Centred in the space the list leaves.
-struct ListEmptyState: View {
-    let title: LocalizedStringKey
-    let message: LocalizedStringKey
-    let action: LocalizedStringKey
-    let perform: () -> Void
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Text(title).font(BarkingFont.mono(.headline, size: 16, weight: .semibold))
-                .foregroundStyle(Color.fg)
-                .accessibilityAddTraits(.isHeader)
-            Text(message).font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            PrimaryButton(action, action: perform).padding(.top, 8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-    }
-}
