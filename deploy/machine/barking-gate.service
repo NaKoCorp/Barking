@@ -1,0 +1,43 @@
+[Unit]
+Description=Barking admission gate
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=barking-gate
+Group=barking-gate
+ExecStart=/usr/local/bin/barking-gate run --data /var/lib/barking-gate --listen [::]:4435
+Restart=always
+RestartSec=5
+# The hardening of docs/deploy/barking-node.service.
+StateDirectory=barking-gate
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/barking-gate
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+UMask=0077
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

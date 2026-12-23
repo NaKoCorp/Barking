@@ -1,0 +1,297 @@
+#!/bin/bash
+# Turns a fresh Debian server into a locked machine that runs a Barking node,
+# a gate and the agent. It runs once, as the cloud-init user data of a new
+# server. Afterwards nobody can log in: a machine that breaks is replaced.
+# Do not run it on a machine you want to keep.
+# Source: deploy/machine/ in https://github.com/NaKoCorp/Barking
+set -euo pipefail
+
+# Any exit before the end turns the machine off, so that a half-locked machine
+# never stays on. This comes first: it also covers a script that was cut.
+done=""
+step="starting"
+off() {
+  local code=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  [ -z "$done" ] || exit 0
+  set +e
+  echo "barking: failed while $step (exit $code), this machine turns off"
+  sync
+  # The console gets the reason before everything is killed.
+  sleep 2
+  systemctl poweroff --force || poweroff -ff || echo o >/proc/sysrq-trigger
+  exit 1
+}
+trap off EXIT
+trap 'exit 1' HUP INT TERM
+
+version='%%VERSION%%'
+base_url='%%BASE_URL%%'
+unfinished=/etc/systemd/system/barking-unfinished.service
+files=()
+
+# Writes its input to the file $1, and remembers it for files.sha256.
+put() {
+  mkdir -p "${1%/*}"
+  rm -f "$1"
+  cat >"$1"
+  chmod 0644 "$1"
+  files+=("$1")
+}
+
+apt() { apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Retries=5 "$@"; }
+
+# apt-get update succeeds without the lists it could not download, unless told
+# not to.
+update() {
+  local try
+  for try in 1 2 3 4 5; do
+    if apt -o APT::Update::Error-Mode=any update; then return 0; fi
+    echo "barking: no package lists (try $try)"
+    sleep 10
+  done
+  return 1
+}
+
+# The services run, and the agent finds nothing wrong.
+healthy() {
+  local unit
+  for unit in barking-node barking-gate barking-agent; do
+    systemctl is-active "$unit" || return 1
+  done
+  /usr/local/bin/barking-agent check
+}
+
+main() {
+  export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none
+  exec </dev/null
+  umask 022
+  local token='@ENROL_TOKEN@' api_url='@API_URL@' watcher_url='@WATCHER_URL@'
+
+  # The first is written last, after the checks passed.
+  if [ -e /etc/cloud/cloud-init.disabled ] && [ -e /etc/barking/files.sha256 ]; then
+    echo "barking: already installed, nothing to do"
+    done=1
+    return
+  fi
+  echo "barking: installing Barking $version"
+
+  step="checking the system"
+  [ "$(id -u)" -eq 0 ]
+  local ID="" VERSION_ID="" arch node_sum gate_sum agent_sum
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  [ "$ID $VERSION_ID" = "debian 13" ]
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64)
+      node_sum=%%barking-node x86_64%%
+      gate_sum=%%barking-gate x86_64%%
+      agent_sum=%%barking-agent x86_64%%
+      ;;
+    aarch64)
+      node_sum=%%barking-node aarch64%%
+      gate_sum=%%barking-gate aarch64%%
+      agent_sum=%%barking-agent aarch64%%
+      ;;
+    *) exit 1 ;;
+  esac
+
+  step="checking the token and the addresses"
+  local url='^https?://[][A-Za-z0-9._:/-]+$'
+  # One test per line: set -e does not see a failure on the left of "&&".
+  [[ $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]
+  [[ $api_url =~ $url ]]
+  [[ $watcher_url =~ $url ]]
+
+  step="preparing to turn off an unfinished machine"
+  # cloud-init never starts this script again. If this script is killed, hangs,
+  # or the machine restarts halfway, these two turn it off. The mark in /run
+  # goes away with a restart.
+  : >/run/barking-installing
+  cat >"$unfinished" <<'EOF'
+[Unit]
+Description=Turns off a machine whose installation did not finish
+DefaultDependencies=no
+ConditionPathExists=!/run/barking-installing
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl poweroff --force
+[Install]
+WantedBy=sysinit.target
+EOF
+  systemctl enable barking-unfinished.service
+  systemd-run --quiet --unit=barking-deadline --on-active=45min \
+    /usr/bin/systemctl poweroff --force
+  sync
+
+  step="stopping the SSH server"
+  # A pattern that matches nothing is not an error. Open sessions do not stop
+  # with the server.
+  systemctl stop 'ssh*.socket' 'ssh*.service' 'dropbear*' 'tinyssh*'
+  pkill -KILL sshd || :
+
+  step="replacing the package sources"
+  systemctl stop apt-daily.timer apt-daily-upgrade.timer || :
+  local file
+  # Settings and pins that no package brought: the provider's, cloud-init's.
+  for file in /etc/apt/apt.conf /etc/apt/apt.conf.d/* /etc/apt/preferences /etc/apt/preferences.d/*; do
+    if [ -f "$file" ] && ! dpkg -S "$file" >/dev/null 2>&1; then rm -f "$file"; fi
+  done
+  rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/*
+  put /etc/apt/sources.list.d/debian.sources <<'EOF'
+%%FILE debian.sources%%
+EOF
+  put /etc/apt/apt.conf.d/52barking-machine <<'EOF'
+%%FILE 52barking-machine%%
+EOF
+
+  step="closing the firewall"
+  put /etc/nftables.conf <<'EOF'
+%%FILE nftables.conf%%
+EOF
+  if ! command -v nft >/dev/null; then
+    update
+    apt install --no-install-recommends nftables
+  fi
+  nft -f /etc/nftables.conf
+  systemctl enable nftables.service
+
+  step="removing the ways in"
+  # The SSH servers, and the programs that let a provider run commands.
+  local packages
+  packages="$(dpkg-query -W -f '${db:Status-Status}\t${Package}\t, ${Provides},\n' | awk -F '\t' '
+    BEGIN { split("openssh-server qemu-guest-agent open-vm-tools walinuxagent waagent " \
+      "google-guest-agent google-osconfig-agent amazon-ssm-agent droplet-agent", names, " ")
+      for (i in names) agent[names[i]] = 1 }
+    $1 != "not-installed" && $1 != "config-files" &&
+      ($2 in agent || $3 ~ /, ssh-server[ ,]/) { print $2 }')"
+  # shellcheck disable=SC2086 # one package per word
+  [ -z "$packages" ] || apt purge $packages
+
+  step="installing the packages"
+  update
+  apt install --no-install-recommends nftables unattended-upgrades ca-certificates \
+    systemd-timesyncd iproute2 curl
+  packages="$(apt-mark showhold)"
+  # shellcheck disable=SC2086 # one package per word
+  [ -z "$packages" ] || apt-mark unhold $packages
+  systemctl unmask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+  systemctl enable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+  ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
+  echo UTC >/etc/timezone
+  systemctl enable --now systemd-timesyncd.service
+  # LLMNR and mDNS listen on the network.
+  put /etc/systemd/resolved.conf.d/barking.conf <<'EOF'
+[Resolve]
+LLMNR=no
+MulticastDNS=no
+EOF
+  if systemctl is-active --quiet systemd-resolved; then systemctl restart systemd-resolved; fi
+
+  step="locking the accounts"
+  local user
+  while IFS=: read -r user _; do
+    usermod -L -s /usr/sbin/nologin "$user"
+  done </etc/passwd
+  find / -ignore_readdir_race \( -path /proc -o -path /sys -o -path /dev \) -prune -o \
+    \( -name authorized_keys -o -name authorized_keys2 \) -exec rm -rf {} +
+  if [ -d /etc/sudoers.d ]; then find /etc/sudoers.d -mindepth 1 -delete; fi
+  # A unit of the provider here would win over the mask, or prevent it.
+  rm -rf /etc/systemd/system/{getty,autovt,serial-getty}@* \
+    /etc/systemd/system/{console-getty,debug-shell,emergency,rescue}.service*
+  systemctl mask getty@.service autovt@.service serial-getty@.service console-getty.service \
+    debug-shell.service emergency.service rescue.service
+  systemctl stop 'getty@*' 'autovt@*' 'serial-getty@*' 'console-getty*' 'debug-shell*'
+
+  step="installing the programs"
+  local work name sum
+  work="$(mktemp -d)"
+  while read -r name sum; do
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 \
+      -o "$work/$name" "$base_url/$name-$version-$arch-unknown-linux-musl"
+    echo "$sum  $work/$name" | sha256sum -c -
+  done <<EOF
+barking-node $node_sum
+barking-gate $gate_sum
+barking-agent $agent_sum
+EOF
+  for name in barking-node barking-gate barking-agent; do
+    install -m 0755 "$work/$name" "/usr/local/bin/$name"
+    files+=("/usr/local/bin/$name")
+  done
+  rm -rf "$work"
+  put /etc/barking/barking-node.toml <<'EOF'
+%%FILE barking-node.toml%%
+EOF
+  put /etc/systemd/system/barking-node.service <<'EOF'
+%%FILE barking-node.service%%
+EOF
+  put /etc/systemd/system/barking-gate.service <<'EOF'
+%%FILE barking-gate.service%%
+EOF
+  put /etc/systemd/system/barking-agent.service <<'EOF'
+%%FILE barking-agent.service%%
+EOF
+
+  step="making the identities"
+  local text node_id gate_id
+  for name in barking-node barking-gate; do
+    useradd --system --user-group --home-dir "/var/lib/$name" --shell /usr/sbin/nologin "$name"
+    install -d -m 0700 -o "$name" -g "$name" "/var/lib/$name"
+  done
+  text="$(runuser -u barking-node -- /usr/local/bin/barking-node init --data-dir /var/lib/barking-node)"
+  node_id="$(sed -n 's/^identifier  : //p' <<<"$text")"
+  # The host is only printed.
+  text="$(runuser -u barking-gate -- /usr/local/bin/barking-gate init --data /var/lib/barking-gate --host localhost)"
+  gate_id="$(sed -n 's/^ *"id": "\(.*\)",*$/\1/p' <<<"$text")"
+  [[ $node_id =~ ^[A-Z2-7]+$ ]]
+  [[ $gate_id =~ ^[A-Z2-7]+$ ]]
+  put /etc/barking/identity.json <<<"{\"node_id\": \"$node_id\", \"gate_id\": \"$gate_id\"}"
+  # Not in files.sha256: the agent removes the token once it is used.
+  rm -f /etc/barking/agent.json
+  (
+    umask 077
+    printf '{"api_url": "%s", "watcher_url": "%s", "token": "%s", "barking": "%s"}\n' \
+      "$api_url" "$watcher_url" "$token" "$version" >/etc/barking/agent.json
+  )
+  sha256sum "${files[@]}" >/etc/barking/files.sha256
+
+  step="starting the services"
+  systemctl daemon-reload
+  systemctl enable --now barking-node barking-gate barking-agent
+  local try
+  for try in {1..30}; do
+    if text="$(healthy 2>&1)"; then break; fi
+    if [ "$try" -eq 30 ]; then
+      # Nobody can log in to look.
+      echo "barking: not healthy: $text"
+      systemctl --no-pager --lines=5 status barking-node barking-gate barking-agent || :
+      ss -lntup || :
+      exit 1
+    fi
+    sleep 2
+  done
+
+  step="finishing"
+  mkdir -p /etc/cloud
+  : >/etc/cloud/cloud-init.disabled
+  # This script is there, with its token.
+  rm -rf /var/lib/cloud/*
+  systemctl disable barking-unfinished.service
+  rm -f "$unfinished"
+  sync
+  echo "barking: installed and locked, restarting"
+  systemctl reboot
+  done=1
+  trap - HUP INT TERM
+  # Never give the hand back to cloud-init: its next steps write
+  # authorized_keys again. The restart stops it, then this script.
+  sleep 120
+  systemctl reboot --force
+  sleep infinity
+}
+
+main

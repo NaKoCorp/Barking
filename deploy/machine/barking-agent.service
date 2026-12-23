@@ -1,0 +1,40 @@
+[Unit]
+Description=Barking agent: reports the state of this machine, obeys nothing
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# root reads /etc/shadow; it keeps the right to read everything, and no other.
+# No ProtectHome and no PrivateNetwork: the agent checks /home, /root and the
+# real network.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ExecStart=/usr/local/bin/barking-agent run --config /etc/barking/agent.json
+Restart=always
+RestartSec=60
+StateDirectory=barking-agent
+StateDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/var/lib/barking-agent /etc/barking
+InaccessiblePaths=/var/lib/barking-node
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+# AF_NETLINK is for ip, AF_UNIX for systemctl.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
