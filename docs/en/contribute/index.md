@@ -30,6 +30,7 @@ The code splits along one line: what happens on your device, and what happens on
 | [`barking-cli`](../../../crates/barking-cli) | The `barking` command-line client, with two transports: `.pkt` files and the network (`barking sync`). Also `barking census`, which walks the network for the public map. | `barking-core`, `barking-dht`, `barking-net`, `barking-proto` |
 | [`barking-node`](../../../crates/barking-node) | The relay node: SQLite storage, deposit and fetch rules, anti-abuse limits, the QUIC server, replication between nodes, wake-up subscriptions. | `barking-dht`, `barking-packet`, `barking-proto` |
 | [`barking-push`](../../../crates/barking-push) | The stateless push relay: opens the sealed wake-up tokens that nodes forward, rate-limits them per device and hands them to APNs. Stores nothing. | `barking-proto` |
+| [`barking-machine`](../../../crates/barking-machine) | The signed formats of a hosted machine: its reports, inventory and enrolment, and their signatures. Data only, no network or storage. | none |
 | [`barking-ffi`](../../../crates/barking-ffi) | UniFFI bindings of the core and the network layer for the mobile apps. Every exported function is blocking and never lets a panic cross into Swift. | `barking-core`, `barking-net`, `barking-proto` |
 
 All crates share the workspace version and the AGPL-3.0-only license, and none is published on crates.io.
