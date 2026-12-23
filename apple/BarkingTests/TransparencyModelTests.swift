@@ -530,12 +530,51 @@ final class TransparencyModelTests: XCTestCase {
         let m = model(d)
         XCTAssertNil(m.map, "nothing is said before the settings are read")
         await m.load()
-        XCTAssertEqual(m.map, .make(wake: .on, media: false, provider: "Klipy", backup: false))
+        XCTAssertEqual(m.map, .make(wake: .on, subscribed: false, media: false, provider: "Klipy", backup: .notHeld))
         d.gifSettingsInfo.enabled = true
         d.prefs.instant = false
         d.backup.enabled = true
         await m.load()
-        XCTAssertEqual(m.map, .make(wake: .off, media: true, provider: "Klipy", backup: true))
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: false, media: true, provider: "Klipy", backup: .held))
+    }
+
+    /// Off, a node not reached since may still hold the token: the map says
+    /// it as "Subscribed nodes" does.
+    func testANodeThatKeepsTheSubscriptionIsOnTheMap() async {
+        let d = FakeDevice()
+        d.prefs.instant = false
+        d.wakeStatusValue = WakeStatus(configSet: false, nodes: [
+            WakeNode(node: "K7QX2M4A", mailboxes: 1, messages: true, acks: false, expiresDay: 20_405)])
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.wakeRows.count, 1)
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: true, media: false, provider: "Klipy", backup: .notHeld))
+        d.wakeStatusError = Boom()
+        await m.load()
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: nil, media: false, provider: "Klipy", backup: .notHeld))
+    }
+
+    /// Back in the app, the settings are read again and the journal stays:
+    /// what failed, or changed in the iPhone's Settings, is not shown as
+    /// before.
+    func testTheSettingsAreReadAgain() async {
+        let d = FakeDevice()
+        d.logEntries = (0..<150).map { entry(noon + UInt64(150 - $0)) }
+        let push = Self.push(.authorized)
+        d.prefsError = BarkingError.Storage(detail: "locked")
+        let m = model(d, push: push)
+        await m.load()
+        await m.loadMore()
+        XCTAssertEqual(m.map?.state(.apple), .unavailable)
+        d.prefsError = nil
+        await m.readSettings()
+        XCTAssertEqual(m.map?.state(.apple), .on)
+        XCTAssertFalse(m.prefsFailed)
+        push.authorization = { .denied }
+        await m.readSettings()
+        XCTAssertEqual(m.wakeState, .denied)
+        XCTAssertNotEqual(m.map?.state(.apple), .on)
+        XCTAssertEqual(m.days.flatMap(\.rows).count, 150, "the journal keeps its pages")
     }
 
     func testASettingNotReadIsUnavailable() async {
@@ -546,19 +585,33 @@ final class TransparencyModelTests: XCTestCase {
         d.backupStatusError = error
         let m = model(d)
         await m.load()
-        XCTAssertEqual(m.map, .make(wake: nil, media: nil, provider: "Klipy", backup: nil))
+        XCTAssertEqual(m.map, .make(wake: nil, subscribed: false, media: nil, provider: "Klipy", backup: nil))
     }
 
     /// Turned off, the copy stays on the nodes that the erase did not reach;
     /// while a backup is looked for, nobody knows.
     func testABackupNotErasedStillCounts() {
         var status = FakeDevice().backup
-        XCTAssertEqual(TransparencyModel.mayHoldBackup(status), false)
+        XCTAssertEqual(TransparencyModel.backup(status), .notHeld)
         status.erase = EraseSummary(reached: 1, expected: 3, done: false)
-        XCTAssertEqual(TransparencyModel.mayHoldBackup(status), true)
+        XCTAssertEqual(TransparencyModel.backup(status), .held)
         status.erase = nil
         status.restorePending = true
-        XCTAssertNil(TransparencyModel.mayHoldBackup(status))
-        XCTAssertNil(TransparencyModel.mayHoldBackup(nil))
+        XCTAssertNil(TransparencyModel.backup(status))
+        XCTAssertNil(TransparencyModel.backup(nil))
+    }
+
+    /// A linked device is told that the backup is off, never that a node
+    /// still holds a copy: it does not say the backup is gone.
+    func testALinkedDeviceDoesNotSayTheBackupIsGone() async {
+        let d = FakeDevice()
+        d.backup.isAdmin = false
+        XCTAssertEqual(TransparencyModel.backup(d.backup), .managedElsewhere)
+        let m = model(d)
+        await m.load()
+        let sees = m.map?.card(.relays, locale: Locale(identifier: "en_US")).sees ?? []
+        XCTAssertTrue(sees.contains { $0.hasPrefix("Contacts backup: managed from the device that holds your phrase.") }, "\(sees)")
+        d.backup.enabled = true
+        XCTAssertEqual(TransparencyModel.backup(d.backup), .held)
     }
 }

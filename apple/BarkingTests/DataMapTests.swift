@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import Barking
+@testable import BarkingKit
 
 /// Settings › Transparency, the map "Who sees what": each sentence of its
 /// cards in both languages, the state of each point, its drawing and its
@@ -9,9 +10,9 @@ import XCTest
 final class DataMapTests: XCTestCase {
     private let en = Locale(identifier: "en_US"), fr = Locale(identifier: "fr_FR")
 
-    private func map(wake: NotificationsState? = .on, media: Bool? = true, provider: String? = "Klipy",
-                     backup: Bool? = false) -> DataMap {
-        .make(wake: wake, media: media, provider: provider, backup: backup)
+    private func map(wake: NotificationsState? = .on, subscribed: Bool? = true, media: Bool? = true, provider: String? = "Klipy",
+                     backup: DataMap.Backup? = .notHeld) -> DataMap {
+        .make(wake: wake, subscribed: subscribed, media: media, provider: provider, backup: backup)
     }
 
     private func expect(_ p: DataPoint, _ part: KeyPath<DataMap.Card, [String]>, _ english: [String], _ french: [String],
@@ -38,9 +39,13 @@ final class DataMapTests: XCTestCase {
     func testRelays() {
         expect(.relays, \.sees,
                ["Sealed packets, their size, and mailboxes: a conversation’s changes every day.",
+                "Whether a packet is a message or a receipt, and which message a receipt answers.",
+                "Which mailboxes you ask for, and when.",
                 "The IP address of whoever leaves a packet and of whoever fetches it.",
                 "For instant notifications: a sealed token they cannot open, and the wake-up relay’s address."],
                ["Des paquets scellés, leur taille, et des boîtes aux lettres : celle d’une discussion change chaque jour.",
+                "Si un paquet est un message ou un accusé de réception, et à quel message l’accusé répond.",
+                "Quelles boîtes aux lettres tu demandes, et quand.",
                 "L’adresse IP de qui dépose un paquet et de qui le relève.",
                 "Pour les notifications instantanées : un jeton scellé qu’ils ne peuvent pas ouvrir, et l’adresse du relais de réveil."])
         expect(.relays, \.not, ["The text of your messages, your name."], ["Le texte de tes messages, ton nom."])
@@ -49,7 +54,8 @@ final class DataMapTests: XCTestCase {
                 "That a first message waits for you, if they hold your card."],
                ["Que deux adresses IP sont en contact.", "Que plusieurs boîtes aux lettres sont à une même personne.",
                 "Qu’un premier message t’attend, s’ils ont ta carte."])
-        expect(.relays, \.keeps, ["A message: 7 days at most."], ["Un message : 7 jours au plus."])
+        expect(.relays, \.keeps, ["A message: 7 days at most.", "The sealed token: 9 days at most after your iPhone last left it."],
+               ["Un message : 7 jours au plus.", "Le jeton scellé : 9 jours au plus après le dernier dépôt par ton iPhone."])
         XCTAssertEqual(MessageSheetModel.lifetimeDays, 7)
         XCTAssertEqual(map().card(.relays, locale: en).limit, "Limit: a relay run by someone else may keep more.")
         XCTAssertEqual(plain(map().card(.relays, locale: fr).limit ?? ""), "Limite : un relais géré par quelqu’un d’autre peut garder plus.")
@@ -60,15 +66,17 @@ final class DataMapTests: XCTestCase {
                ["Ce que tu lui envoies, et ta carte : ton nom et les noms de tes appareils."])
         expect(.contact, \.not, [], [])
         expect(.contact, \.canWorkOut, [], [])
-        expect(.contact, \.keeps, ["What their app keeps: Barking does not control it."],
-               ["Ce que son app garde : Barking ne le contrôle pas."])
+        expect(.contact, \.keeps,
+               ["A proof that you wrote each message, which can be shown to anyone.", "What their app keeps: Barking does not control it."],
+               ["Une preuve que tu as écrit chaque message, qui peut être montrée à n’importe qui.",
+                "Ce que son app garde : Barking ne le contrôle pas."])
     }
 
     func testWakeRelay() {
         expect(.wakeRelay, \.sees,
                ["That a node asks to wake a token, which node, when, and whether it is for a message or a receipt.",
                 "Your iPhone’s notification token."],
-               ["Qu’un nœud demande de réveiller un jeton, lequel, quand, et si c’est pour un message ou un accusé de réception.",
+               ["Qu’un nœud demande de réveiller un jeton, quel nœud, quand, et si c’est pour un message ou un accusé de réception.",
                 "Le jeton de notification de ton iPhone."])
         expect(.wakeRelay, \.not, ["The sender, the content."], ["L’expéditeur, le contenu."])
         expect(.wakeRelay, \.canWorkOut, [], [])
@@ -90,9 +98,9 @@ final class DataMapTests: XCTestCase {
             for wake in [NotificationsState.on, .off, .notAsked, .denied, .noRelay, nil] {
                 let map = map(wake: wake)
                 XCTAssertEqual(map.card(point, locale: en).limit,
-                               "Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it.")
+                               "Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it once the nodes have dropped your subscription.")
                 XCTAssertEqual(plain(map.card(point, locale: fr).limit ?? ""),
-                               "Limite : un nœud qui coopère avec le relais ou avec Apple peut relier une boîte aux lettres à cet iPhone. Désactiver les notifications instantanées l’empêche.")
+                               "Limite : un nœud qui coopère avec le relais ou avec Apple peut relier une boîte aux lettres à cet iPhone. Désactiver les notifications instantanées l’empêche une fois que les nœuds ont retiré ton abonnement.")
             }
         }
     }
@@ -101,8 +109,9 @@ final class DataMapTests: XCTestCase {
         expect(.media, \.sees, ["Your IP address, your searches, and which GIFs, stickers, clips and memes you send and show, and when."],
                ["Ton adresse IP, tes recherches, et les GIF, stickers, clips et mèmes que tu envoies et affiches, et quand."])
         expect(.media, \.not, ["Your messages, your contact list."], ["Tes messages, ta liste de contacts."])
-        expect(.media, \.canWorkOut, ["Who you exchange these items with, by matching requests."],
-               ["Avec qui tu échanges ces éléments, en recoupant les demandes."])
+        expect(.media, \.canWorkOut,
+               ["Who you exchange these items with, by matching requests.", "Roughly where you are, from your IP address."],
+               ["Avec qui tu échanges ces éléments, en recoupant les demandes.", "À peu près où tu es, d’après ton adresse IP."])
         expect(.media, \.keeps, ["Not known."], ["On ne le sait pas."])
         XCTAssertEqual(map().title(.media, locale: en), "Media service: Klipy")
         XCTAssertEqual(plain(map().title(.media, locale: fr)), "Service de médias : Klipy")
@@ -116,7 +125,8 @@ final class DataMapTests: XCTestCase {
                ["Quelle identité et quel appareil demandent des jetons d’envoi, le nom de l’appareil, le jour, et à peu près combien."])
         expect(.admission, \.not, ["Your messages, your contacts, your IP address."], ["Tes messages, tes contacts, ton adresse IP."])
         expect(.admission, \.canWorkOut, [], [])
-        expect(.admission, \.keeps, ["Today’s count."], ["Le compte du jour."])
+        expect(.admission, \.keeps, ["The day’s count, says the project’s software."],
+               ["Le compte du jour, d’après le logiciel du projet."])
         XCTAssertEqual(map().card(.admission, locale: en).limit,
                        "Limit: the request goes through a node. If NakoCorp runs that node too, it can link your identity to your IP address.")
         XCTAssertEqual(plain(map().card(.admission, locale: fr).limit ?? ""),
@@ -128,16 +138,20 @@ final class DataMapTests: XCTestCase {
     // MARK: The settings
 
     func testTheBackupAddsItsLinesToTheRelays() {
-        let off = map(backup: false)
+        let off = map()
         for (backup, sees, keeps) in [
-            (true, ["Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
+            (.held, ["Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
                     "Sauvegarde des contacts : un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
              ["The contacts backup: 90 days after the last write.", "La sauvegarde des contacts : 90 jours après la dernière écriture."]),
             (nil, ["Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
                    "Sauvegarde des contacts : son état est indisponible. S’il y en a une, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
              ["A contacts backup, if there is one: 90 days after the last write.",
               "Une sauvegarde des contacts, s’il y en a une : 90 jours après la dernière écriture."]),
-        ] as [(Bool?, [String], [String])] {
+            (.managedElsewhere, ["Contacts backup: managed from the device that holds your phrase. If a node keeps a copy, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
+                                 "Sauvegarde des contacts : gérée depuis l’appareil qui détient ta phrase. Si un nœud en garde une copie, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
+             ["A contacts backup, if there is one: 90 days after the last write.",
+              "Une sauvegarde des contacts, s’il y en a une : 90 jours après la dernière écriture."]),
+        ] as [(DataMap.Backup?, [String], [String])] {
             let map = map(backup: backup)
             for (i, locale) in [en, fr].enumerated() {
                 let (before, after) = (off.card(.relays, locale: locale), map.card(.relays, locale: locale))
@@ -150,11 +164,30 @@ final class DataMapTests: XCTestCase {
         }
     }
 
-    /// The relays hold a token only for instant notifications; not read, the
-    /// card still says it.
-    func testTheTokenOfTheRelaysFollowsTheNotifications() {
-        for (wake, count) in [(NotificationsState.on, 3), (nil, 3), (.off, 2), (.noRelay, 2)] as [(NotificationsState?, Int)] {
-            XCTAssertEqual(map(wake: wake).card(.relays, locale: en).sees.count, count, "\(String(describing: wake))")
+    /// The relays may hold a token as long as one of them keeps the
+    /// subscription, whatever the setting says now; not known, the card says
+    /// "if".
+    func testTheTokenOfTheRelaysFollowsTheSubscriptions() {
+        let sure = ["For instant notifications: a sealed token they cannot open, and the wake-up relay’s address.",
+                    "The sealed token: 9 days at most after your iPhone last left it.",
+                    "Pour les notifications instantanées : un jeton scellé qu’ils ne peuvent pas ouvrir, et l’adresse du relais de réveil.",
+                    "Le jeton scellé : 9 jours au plus après le dernier dépôt par ton iPhone."]
+        let maybe = ["For instant notifications, if a node keeps your subscription: a sealed token they cannot open, and the wake-up relay’s address.",
+                     "A sealed token, if there is one: 9 days at most after your iPhone last left it.",
+                     "Pour les notifications instantanées, si un nœud garde ton abonnement : un jeton scellé qu’ils ne peuvent pas ouvrir, et l’adresse du relais de réveil.",
+                     "Un jeton scellé, s’il y en a un : 9 jours au plus après le dernier dépôt par ton iPhone."]
+        var cases: [(NotificationsState?, Bool?, [String]?)] = [
+            (.on, true, sure), (.on, false, sure), (.on, nil, sure), (nil, true, sure), (nil, false, maybe), (nil, nil, maybe),
+        ]
+        for wake in [NotificationsState.off, .denied, .notAsked, .noRelay] {
+            cases += [(wake, true, sure), (wake, false, nil), (wake, nil, maybe)]
+        }
+        for (wake, subscribed, expected) in cases {
+            let name = "\(String(describing: wake)) \(String(describing: subscribed))"
+            let (a, b) = (map(wake: wake, subscribed: subscribed).card(.relays, locale: en),
+                          map(wake: wake, subscribed: subscribed).card(.relays, locale: fr))
+            let found = (a.sees + a.keeps + b.sees + b.keeps).map(plain).filter { $0.contains("sealed token") || $0.contains("jeton scellé") }
+            XCTAssertEqual(found, expected ?? [], name)
         }
     }
 
@@ -173,21 +206,29 @@ final class DataMapTests: XCTestCase {
         let held = ["As long as a node keeps your subscription, it can still ask for a wake-up.",
                     "Tant qu’un nœud garde ton abonnement, il peut encore demander un réveil."]
         let wakes: [(NotificationsState, [String])] = [
-            (.off, ["Instant notifications are turned off. " + held[0], "Les notifications instantanées sont désactivées. " + held[1]]),
-            (.denied, ["Notifications are not allowed on this iPhone. " + held[0],
-                       "Les notifications ne sont pas autorisées sur cet iPhone. " + held[1]]),
+            (.off, ["Instant notifications are turned off.", "Les notifications instantanées sont désactivées."]),
+            (.denied, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
             (.notAsked, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
             (.noRelay, ["This build of the app has no wake-up relay.", "Cette version de l’app n’a pas de relais de réveil."]),
         ]
-        var cases = wakes.flatMap { wake, why in [DataPoint.wakeRelay, .apple].map { ($0, map(wake: wake), why) } }
-        cases.append((.media, map(media: false), ["GIFs, stickers, clips and memes from this service are turned off.",
-                                                  "Les GIF, stickers, clips et mèmes de ce service sont désactivés."]))
+        var cases: [(DataPoint, DataMap, [[String]])] = []
+        for (wake, why) in wakes {
+            for point in [DataPoint.wakeRelay, .apple] {
+                cases.append((point, map(wake: wake, subscribed: false), why.map { [$0] }))
+                // A node left, or the nodes not read.
+                for subscribed in [true, nil] as [Bool?] {
+                    cases.append((point, map(wake: wake, subscribed: subscribed), [[why[0], held[0]], [why[1], held[1]]]))
+                }
+            }
+        }
+        cases.append((.media, map(media: false), [["GIFs, stickers, clips and memes from this service are turned off."],
+                                                  ["Les GIF, stickers, clips et mèmes de ce service sont désactivés."]]))
         for (point, map, why) in cases {
             guard case .off = map.state(point) else { XCTFail("\(point) is \(map.state(point))"); continue }
             for (i, locale) in [en, fr].enumerated() {
                 let rows = map.rows(point, locale: locale)
                 XCTAssertEqual(rows.first?.mark, .off)
-                XCTAssertEqual(rows.first?.lines, [why[i]])
+                XCTAssertEqual(rows.first?.lines, why[i])
                 XCTAssertEqual(rows.dropFirst().first?.heading, ["Would see", "Verrait"][i])
                 XCTAssertEqual(rows.dropFirst().first?.lines, map.card(point, locale: locale).sees)
                 XCTAssertEqual(map.stateWord(point, locale: locale), ["off", "éteint"][i])
@@ -220,7 +261,8 @@ final class DataMapTests: XCTestCase {
     /// Every word is translated, and says "tu", in every state.
     func testEveryTextIsInBothLanguages() {
         let same: Set<String> = ["Apple", "contact", "Contact"]
-        for map in [map(), map(wake: .off, media: false, backup: true), map(wake: nil, media: nil, provider: nil, backup: nil)] {
+        for map in [map(), map(wake: .off, media: false, backup: .held), map(wake: nil, subscribed: nil, media: nil, provider: nil, backup: nil),
+                    map(wake: .denied, subscribed: nil, backup: .managedElsewhere)] {
             for point in DataPoint.allCases {
                 let texts = [en, fr].map { locale -> [String] in
                     let rows = map.rows(point, locale: locale)
@@ -321,7 +363,8 @@ final class DataMapTests: XCTestCase {
                 }
             }
         }
-        // As in the drawing agreed on: the word and "off" on one line.
+        // At the default size the state stands beside its word, on one line:
+        // the words only go under each other where that does not fit.
         let off = map(wake: .off, media: false)
         for locale in [en, fr] {
             XCTAssertLessThanOrEqual(try XCTUnwrap(DataMapLayout(off, stacked: false, locale: locale, typeSize: .large)).width, 335)
@@ -342,19 +385,26 @@ final class DataMapTests: XCTestCase {
         XCTAssertFalse(try button("Your contact").accessibilityTraits.contains(.selected))
         XCTAssertEqual(try button("Apple").accessibilityValue, "off")
         XCTAssertEqual(try button("Media service: Klipy").accessibilityValue, "on")
-        XCTAssertNotNil(AccessibilityProbe.find("Keep, A message: 7 days at most.", in: host), "the relays come first")
+        XCTAssertNotNil(AccessibilityProbe.find("Keep, A message: 7 days at most., The sealed token: 9 days at most after your iPhone last left it.", in: host), "the relays come first")
         XCTAssertTrue(try button("Your contact").accessibilityActivate())
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         XCTAssertTrue(try button("Your contact").accessibilityTraits.contains(.selected))
-        XCTAssertNotNil(AccessibilityProbe.find("Keeps, What their app keeps: Barking does not control it.", in: host))
+        XCTAssertNotNil(AccessibilityProbe.find("Keeps, A proof that you wrote each message, which can be shown to anyone., What their app keeps: Barking does not control it.", in: host))
         XCTAssertEqual(DataMapView.announcement(map(wake: .off), .contact, locale: en),
                        "Your contact. Sees. What you send them, and your card: your name and the names of your devices.")
     }
 
-    /// Nothing is said, nor can be touched, before the settings are read.
-    func testNothingIsSaidBeforeTheSettingsAreRead() {
-        let host = AccessibilityProbe.host(Host(map: nil).environment(\.locale, en))
-        XCTAssertNil(AccessibilityProbe.find("Relays", in: host))
+    /// Before the settings are read, only that they are being read: nothing
+    /// is said of the points, nor can be touched.
+    func testOnlyTheReadingIsSaidBeforeTheSettingsAreRead() {
+        for (locale, reading) in [(en, "Reading your settings…"), (fr, "Lecture de tes réglages…")] {
+            let host = AccessibilityProbe.host(Host(map: nil).environment(\.locale, locale))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNil(AccessibilityProbe.find(map().title(.relays, locale: locale), in: host))
+            XCTAssertNotNil(AccessibilityProbe.find(reading, in: host))
+        }
+        let read = AccessibilityProbe.host(Host(map: map()).environment(\.locale, en))
+        XCTAssertNil(AccessibilityProbe.find("Reading your settings…", in: read))
     }
 
     /// At the accessibility sizes, seven cards and no map.
@@ -365,5 +415,31 @@ final class DataMapTests: XCTestCase {
             XCTAssertNotNil(title, "\(point)")
             XCTAssertEqual(title?.accessibilityTraits.contains(.button), false, "\(point)")
         }
+    }
+
+    private final class Phase: ObservableObject { @Published var now = ScenePhase.active }
+
+    private struct Page: View {
+        @ObservedObject var phase: Phase
+        let core: CoreService
+        var body: some View { TransparencyView(core: core, opening: .media).environment(\.scenePhase, phase.now) }
+    }
+
+    /// A read that failed is made again when the app comes back.
+    func testTheSettingsAreReadAgainWhenTheAppComesBack() throws {
+        let device = FakeDevice(), phase = Phase()
+        device.gifSettingsError = BarkingError.Storage(detail: "locked")
+        let host = AccessibilityProbe.host(Page(phase: phase, core: CoreService(device: device, runner: DirectRunner()))
+            .environment(\.locale, en))
+        func media() -> String? {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+            return AccessibilityProbe.find("Media service: Klipy", in: host)?.accessibilityValue
+        }
+        XCTAssertEqual(media(), "unavailable")
+        device.gifSettingsError = nil
+        phase.now = .background
+        XCTAssertEqual(media(), "unavailable")
+        phase.now = .active
+        XCTAssertEqual(media(), "off")
     }
 }

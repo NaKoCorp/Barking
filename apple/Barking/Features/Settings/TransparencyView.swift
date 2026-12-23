@@ -13,17 +13,31 @@ struct TransparencyView: View {
 
     /// The point of the map whose card shows.
     @State private var selected: DataPoint
+    /// The card a link opens the page on, until it is brought into view.
+    @State private var toReveal: DataPoint?
+    @Environment(\.scenePhase) private var phase
 
-    init(core: CoreService, selected: DataPoint = .relays) {
-        _selected = State(initialValue: selected)
+    /// `opening`: the point the page opens on; nil, from Settings: its top.
+    init(core: CoreService, opening point: DataPoint? = nil) {
+        _selected = State(initialValue: point ?? .relays)
+        _toReveal = State(initialValue: point)
         _model = State(initialValue: TransparencyModel(core: core))
     }
 
     var body: some View {
+        ScrollViewReader { page in list(page) }
+            .background(Color.surface)
+            .navigationTitle(Text("Transparency"))
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await model.load() }
+            .onChange(of: phase) { _, now in if now == .active { Task { await model.readSettings() } } }
+    }
+
+    private func list(_ page: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s2) {
                 heading("Who sees what")
-                DataMapView(map: model.map, selected: $selected)
+                DataMapView(map: model.map, selected: $selected, toReveal: $toReveal) { page.scrollTo($0, anchor: .top) }
 
                 heading("Where my data is")
                 VStack(spacing: 0) {
@@ -72,10 +86,6 @@ struct TransparencyView: View {
             .padding(.horizontal, Space.gutter)
             .padding(.bottom, Space.section)
         }
-        .background(Color.surface)
-        .navigationTitle(Text("Transparency"))
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await model.load() }
     }
 
     /// "Wake-ups" (spec §5.7): the state and why, the nodes holding a
@@ -106,7 +116,7 @@ struct TransparencyView: View {
         Text("Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content.")
             .font(BarkingFont.sans(.caption, size: 12.5)).foregroundStyle(Color.fgMuted)
             .padding(.top, Space.s2)
-        Text("Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it.")
+        Text("Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it once the nodes have dropped your subscription.")
             .font(BarkingFont.sans(.caption, size: 12.5)).foregroundStyle(Color.fgMuted)
 
         card(id: "transparency.wake.last") {

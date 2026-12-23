@@ -9,12 +9,15 @@ struct DataMapView: View {
     /// Nil until the settings are read: its room is kept.
     let map: DataMap?
     @Binding var selected: DataPoint
+    /// The card to open on where the seven follow one another, nil once done.
+    var toReveal: Binding<DataPoint?> = .constant(nil)
+    var reveal: (DataPoint) -> Void = { _ in }
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         // Every setting on is a map as high as any.
-        let shown = map ?? .make(wake: .on, media: true, provider: nil, backup: false)
+        let shown = map ?? .make(wake: .on, subscribed: true, media: true, provider: nil, backup: .notHeld)
         Group {
             if typeSize.isAccessibilitySize {
                 cards(shown)
@@ -36,13 +39,12 @@ struct DataMapView: View {
         .opacity(map == nil ? 0 : 1)
         .accessibilityHidden(map == nil)
         .allowsHitTesting(map != nil)
+        .overlay(alignment: .top) { if map == nil { DataMapReading() } }
         .onChange(of: selected) { announce(shown) }
     }
 
-    private func cards(_ map: DataMap) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            ForEach(DataPoint.allCases, id: \.self) { DataMapCard(map: map, point: $0) }
-        }
+    private func cards(_ shown: DataMap) -> some View {
+        DataMapCards(map: shown, ready: map != nil, toReveal: toReveal, reveal: reveal)
     }
 
     /// The card changes below the finger: VoiceOver says which it is now, and
@@ -58,6 +60,55 @@ struct DataMapView: View {
     }
 }
 
+/// Said in the place of the map while the settings are read. Most reads end
+/// before it shows.
+private struct DataMapReading: View {
+    @State private var late = false
+
+    var body: some View {
+        VStack(spacing: Space.s2) {
+            if late {
+                ProgressView().accessibilityHidden(true)
+                Text("Reading your settings…").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Space.section)
+        .task {
+            try? await Task.sleep(for: .milliseconds(200))
+            late = !Task.isCancelled
+        }
+    }
+}
+
+/// The seven cards, one after the other. A link opens the page on its own:
+/// it is brought into view and VoiceOver goes to it, once.
+private struct DataMapCards: View {
+    let map: DataMap
+    let ready: Bool
+    @Binding var toReveal: DataPoint?
+    let reveal: (DataPoint) -> Void
+    @AccessibilityFocusState private var focused: DataPoint?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            ForEach(DataPoint.allCases, id: \.self) { point in
+                DataMapCard(map: map, point: point, focused: $focused).id(point)
+            }
+        }
+        .task(id: ready) {
+            guard ready, let point = toReveal else { return }
+            reveal(point)
+            toReveal = nil
+            // VoiceOver goes to the top of a page that opens: after it.
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { focused = point }
+        }
+    }
+}
+
 /// "Who sees what ›": opens Transparency on the point the screen is about.
 struct WhoSeesWhatLink: View {
     let core: CoreService
@@ -65,7 +116,7 @@ struct WhoSeesWhatLink: View {
     let identifier: String
 
     var body: some View {
-        NavigationLink { TransparencyView(core: core, selected: point) } label: {
+        NavigationLink { TransparencyView(core: core, opening: point) } label: {
             Text("Who sees what ›").font(BarkingFont.mono(.footnote, size: 13, weight: .medium))
                 .foregroundStyle(Color.accent)
                 .frame(minHeight: 44, alignment: .leading)
@@ -339,6 +390,8 @@ extension SkyDrawing {
 private struct DataMapCard: View {
     let map: DataMap
     let point: DataPoint
+    /// Whether VoiceOver is on its title, where the seven follow one another.
+    var focused: AccessibilityFocusState<DataPoint?>.Binding?
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -349,6 +402,7 @@ private struct DataMapCard: View {
                     .font(BarkingFont.mono(.subheadline, size: 15, weight: .medium)).foregroundStyle(Color.fg)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
+                    .modifier(DataMapFocus(binding: focused, point: point))
             }
             let rows = map.rows(point, locale: locale)
             ForEach(rows.indices, id: \.self) { row(rows[$0]) }
@@ -365,13 +419,24 @@ private struct DataMapCard: View {
         .accessibilityIdentifier("transparency.card.\(point.rawValue)")
     }
 
+    private struct DataMapFocus: ViewModifier {
+        let binding: AccessibilityFocusState<DataPoint?>.Binding?
+        let point: DataPoint
+
+        func body(content: Content) -> some View {
+            if let binding { content.accessibilityFocused(binding, equals: point) } else { content }
+        }
+    }
+
     private func row(_ row: DataMap.Row) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             mark(row.mark).foregroundStyle(Color.accent).frame(width: 16).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: row.heading).font(BarkingFont.mono(.footnote, size: 13, weight: .medium)).foregroundStyle(Color.fg)
-                ForEach(row.lines, id: \.self) { line in
-                    Text(verbatim: line).font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    ForEach(row.lines, id: \.self) { line in
+                        Text(verbatim: line).font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    }
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

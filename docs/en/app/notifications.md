@@ -51,7 +51,7 @@ The app fetches messages:
 None of them sees the sender or the content. Below the map, **Wake-ups** shows the state of wake-ups, the nodes holding a subscription, and the time of the last wake handled.
 
 > [!IMPORTANT]
-> A node that cooperates with the push relay or with Apple can link a mailbox to your iPhone. Turning **Instant notifications** off prevents it.
+> A node that cooperates with the push relay or with Apple can link a mailbox to your iPhone. Turning **Instant notifications** off prevents it once the nodes have dropped your subscription. The app withdraws it at its next syncs; a node it cannot reach may keep it up to 9 days.
 
 ## Next
 

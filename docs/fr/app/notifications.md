@@ -45,13 +45,13 @@ L'app relève les messages :
 **Qui voit quoi ›**, sous l'interrupteur, ouvre la carte de la page [Transparence](settings.md#transparence) sur Apple. Pour les réveils :
 
 - **Le nœud** : une boîte aux lettres, un jeton scellé opaque et l'adresse du relais de push.
-- **Le relais de push** (**Relais de réveil** dans l'app) : qu'un nœud demande de réveiller un jeton, lequel, quand, et si c'est pour un message ou un accusé de réception. Il voit aussi votre jeton de push une fois qu'il l'a ouvert.
+- **Le relais de push** (**Relais de réveil** dans l'app) : qu'un nœud demande de réveiller un jeton, quel nœud, quand, et si c'est pour un message ou un accusé de réception. Il voit aussi votre jeton de push une fois qu'il l'a ouvert.
 - **Apple** : que votre iPhone reçoit un push Barking, quand, et si c'est pour un message ou un accusé de réception.
 
 Aucun ne voit l'expéditeur ni le contenu. Sous la carte, **Réveils** montre l'état des réveils, les nœuds qui gardent un abonnement, et l'heure du dernier réveil traité.
 
 > [!IMPORTANT]
-> Un nœud qui coopère avec le relais de push ou avec Apple peut relier une boîte aux lettres à votre iPhone. Désactiver **Notifications instantanées** l'en empêche.
+> Un nœud qui coopère avec le relais de push ou avec Apple peut relier une boîte aux lettres à votre iPhone. Désactiver **Notifications instantanées** l'en empêche une fois que les nœuds ont retiré votre abonnement. L'app le retire lors de ses synchronisations suivantes ; un nœud qu'elle ne peut pas joindre peut le garder jusqu'à 9 jours.
 
 ## Pour la suite
 

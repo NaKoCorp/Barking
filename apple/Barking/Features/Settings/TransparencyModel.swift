@@ -237,11 +237,18 @@ final class TransparencyModel {
 
     func load() async {
         dataRows = Self.dataRows(protection: protection())
+        await readSettings()
+        await reload()
+    }
+
+    /// What the map and "Wake-ups" say, without the journal: also when the
+    /// app comes back, as a read may have failed or the permission changed in
+    /// the iPhone's Settings.
+    func readSettings() async {
         await loadWakeUps()
         let media = await loadMedia()
-        map = .make(wake: prefsFailed ? nil : wakeState, media: media.on, provider: media.provider,
-                    backup: Self.mayHoldBackup(try? await core.backupStatus()))
-        await reload()
+        map = .make(wake: prefsFailed ? nil : wakeState, subscribed: nodesFailed ? nil : !wakeRows.isEmpty,
+                    media: media.on, provider: media.provider, backup: Self.backup(try? await core.backupStatus()))
     }
 
     /// The provider of GIFs and whether it is on, nil when not read: the
@@ -256,11 +263,13 @@ final class TransparencyModel {
     }
 
     /// Whether nodes may hold a copy of the contacts: also after it was
-    /// turned off, until the erase reached them all. Nil when the status was
-    /// not read, or while a backup is still looked for.
-    static func mayHoldBackup(_ status: BackupStatus?) -> Bool? {
+    /// turned off, until the erase reached them all, which only the device
+    /// that manages it knows. Nil when the status was not read, or while a
+    /// backup is still looked for.
+    static func backup(_ status: BackupStatus?) -> DataMap.Backup? {
         guard let status, !status.restorePending else { return nil }
-        return status.enabled || status.erase != nil
+        if status.enabled || status.erase != nil { return .held }
+        return status.isAdmin ? .notHeld : .managedElsewhere
     }
 
     /// "Klipy contacted 14 times · 9 searches, 0 previews, 5 items shown":

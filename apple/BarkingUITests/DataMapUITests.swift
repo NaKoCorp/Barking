@@ -90,4 +90,27 @@ final class DataMapUITests: XCTestCase {
             XCTAssertTrue(card(app, point).exists, point)
         }
     }
+
+    /// At the largest text sizes, a link opens the page on its card, not on
+    /// the first of the seven.
+    func testALinkGoesToItsCardAtTheLargestSizes() throws {
+        let app = XCUIApplication.seeded(extra: ["-BarkingUITestPushAuthorized", "-UIPreferredContentSizeCategoryName",
+                                                 "UICTContentSizeCategoryAccessibilityXXXL"])
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 15))
+        open(app, "settings.notifications")
+        let who = app.buttons["notifications.who"]
+        XCTAssertTrue(who.waitForExistence(timeout: 10))
+        app.bring(who, above: app.tabBars.firstMatch.frame.minY)
+        who.tap()
+        let apple = card(app, "apple")
+        XCTAssertTrue(apple.waitForExistence(timeout: 10))
+        let top = app.navigationBars.firstMatch.frame.maxY, middle = app.windows.firstMatch.frame.midY
+        XCTAssertTrue(apple.waitUntil({ $0.frame.minY > top - 20 && $0.frame.minY < middle }, timeout: 5), "\(apple.frame)")
+        // It is not pulled back there afterwards.
+        app.swipeDown()
+        app.swipeDown()
+        XCTAssertTrue(apple.waitUntilStill())
+        XCTAssertGreaterThan(apple.frame.minY, middle)
+    }
 }
