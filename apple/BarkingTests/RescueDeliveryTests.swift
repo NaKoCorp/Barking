@@ -38,8 +38,14 @@ final class RescueDeliveryTests: XCTestCase {
         let cg = try XCTUnwrap(renderer.cgImage)
         let data = try XCTUnwrap(cg.dataProvider?.data as Data?)
         XCTAssertEqual(cg.width, 24, "12 pt at 2x")
-        return Set((0..<cg.height).flatMap { y in (0..<cg.width).filter { data[y * cg.bytesPerRow + $0 * 4 + 3] > 40 }
-            .map { y * cg.width + $0 } })
+        var cells = Set<Int>()
+        for y in 0..<cg.height {
+            for x in 0..<cg.width {
+                let alpha: UInt8 = data[y * cg.bytesPerRow + x * 4 + 3]
+                if alpha > 40 { cells.insert(y * cg.width + x) }
+            }
+        }
+        return cells
     }
 
     /// The five marks read apart by shape, not only by tint: any two differ
