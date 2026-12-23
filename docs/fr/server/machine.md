@@ -20,7 +20,7 @@ Le système est Debian 13. Trois programmes Barking y tournent en services syste
 | `barking-gate` | Délivre les jetons d'[admission](admission.md). | UDP 4435 |
 | `barking-agent` | Mesure la machine, contrôle son verrou et envoie les rapports. | Rien |
 
-Le nœud et le guichet tournent chacun sous leur propre utilisateur, sans privilège. L'agent tourne en root, car il vérifie que tous les comptes sont verrouillés. Des privilèges de root, il n'en garde qu'un, lire n'importe quel fichier, et le répertoire de données du nœud lui est masqué. Sur le disque, il ne peut écrire que dans son propre répertoire et dans `/etc/barking`.
+Chaque programme tourne sous son propre utilisateur, et aucun en root. Le nœud et le guichet n'ont aucun privilège. L'agent en a un, lire n'importe quel fichier, car il vérifie que tous les comptes sont verrouillés ; le répertoire de données du nœud lui est masqué. Il ne peut ni démarrer un service, ni arrêter ou redémarrer le nœud. Il peut écrire dans son propre répertoire et dans `/etc/barking`, où il peut remplacer ses propres réglages et ajouter des fichiers, mais pas modifier les autres : les réglages du nœud, les identifiants publics et la liste des empreintes. Ce que pourrait faire quelqu'un qui en prend le contrôle est dit [plus bas](#ce-qui-reste-possible).
 
 **L'agent n'obéit à rien.** La seule réponse qu'il lit est l'identifiant qu'il reçoit une fois, quand la machine s'enregistre. De toutes les autres, il regarde seulement si la demande a été acceptée : il ne peut recevoir ni commande, ni version, ni réglage. Une machine garde donc la version de Barking avec laquelle elle a été installée ; pour en changer, il faut une autre machine.
 
@@ -34,14 +34,14 @@ Le script est donné à un serveur neuf comme données utilisateur de cloud-init
 - supprime les programmes connus qui permettent à un hébergeur de lancer des commandes dans un serveur, d'après une liste de noms (`qemu-guest-agent`, `amazon-ssm-agent` et d'autres) ;
 - ferme le pare-feu à tout ce qui entre, sauf UDP 4433 et 4435, ICMP, les réponses DHCP et les réponses à ce que la machine a elle-même demandé ;
 - verrouille tous les comptes, donne à chacun un shell qui refuse de s'ouvrir, et efface les fichiers `authorized_keys` et les règles de `/etc/sudoers.d` ;
-- désactive les invites de connexion, à l'écran comme sur le port série, et les shells de secours du système en marche ;
+- désactive les invites de connexion, à l'écran comme sur le port série, les shells de secours du système en marche, et les services qu'un compte pourrait démarrer pour lui-même ;
 - remplace les sources de paquets par celles de Debian, et installe chaque jour les mises à jour de Debian, dont celles de sécurité. La machine redémarre à 03:00 UTC quand une mise à jour l'exige ;
 - télécharge les trois programmes de la release et refuse celui dont l'empreinte SHA-256 n'est pas celle inscrite dans le script ;
 - désactive cloud-init, qui pourrait sinon prendre de nouvelles instructions de l'hébergeur lors d'un démarrage suivant.
 
-Si une étape échoue, ou si les services ne sont pas en bon état à la fin, la machine s'éteint plutôt que de rester à moitié verrouillée. Dans les premiers instants du premier démarrage, tant que le script n'est pas arrivé à une étape, le serveur est encore tel que l'hébergeur l'a livré.
+Si une étape échoue, ou si les services ne sont pas en bon état à la fin, la machine s'éteint plutôt que de rester à moitié verrouillée. Pendant le premier démarrage, le serveur SSH et les comptes de l'hébergeur fonctionnent encore, jusqu'à ce que le script arrête le premier, puis verrouille les seconds.
 
-Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte les deux adresses auxquelles elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation). Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
+Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte les deux adresses auxquelles elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, des résolveurs DNS, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation). Pendant l'installation, elle télécharge aussi les trois programmes depuis GitHub. Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
 
 ## Ce que contient un rapport
 
@@ -60,7 +60,7 @@ Voici tous les champs. Un test compare ce tableau au code, et le format refuse u
 | `uptime_secs` | Le nombre de secondes depuis le démarrage de la machine. |
 | `system.debian` | La version de Debian, par exemple `13.6`. |
 | `system.security_updates` | Le nombre de mises à jour de sécurité Debian en attente, compté toutes les heures. |
-| `system.security_updates_since` | Depuis quand il y en a en attente (secondes Unix). Une fois qu'elles sont installées, la date reste jusqu'à ce que d'autres attendent ou que l'agent redémarre. `null` quand il n'y en a pas. |
+| `system.security_updates_since` | Depuis quand il y en a en attente (secondes Unix). Une fois qu'elles sont installées, la date reste jusqu'à ce que d'autres attendent ou que l'agent redémarre. `null` quand l'agent n'a pas de date. |
 | `system.restart_needed` | Si une mise à jour demande un redémarrage. |
 | `services.barking` | La release de Barking avec laquelle la machine a été installée. |
 | `services.agent` | La version de l'agent. |
@@ -114,11 +114,11 @@ L'inventaire nomme des paquets Debian, et rien d'autre de ce qui se trouve sur l
 
 Le verrou ferme les accès par le réseau et par l'invite de connexion. Il ne peut rien de plus.
 
-- **Le compte chez l'hébergeur donne toujours accès à la machine.** Qui tient ce compte, ou travaille chez l'hébergeur, peut ouvrir l'écran de la machine, modifier son démarrage, la lancer en mode de secours, copier son disque ou l'effacer. Le script ne chiffre pas le disque et ne verrouille pas le menu de démarrage. Un redémarrage se voit dans les rapports. Une copie du disque faite pendant que la machine tourne ne s'y voit pas. Le disque contient les clés du nœud et de l'agent, les secrets du guichet et les paquets en attente : les paquets restent scellés pour leurs destinataires, mais qui détient les secrets du guichet peut délivrer des jetons en son nom (voir [Admission](admission.md#clés-de-jour-et-secrets)).
+- **Le compte chez l'hébergeur donne toujours accès à la machine.** Qui tient ce compte, ou travaille chez l'hébergeur, peut ouvrir l'écran de la machine, modifier son démarrage, la lancer en mode de secours, copier son disque, lire la mémoire d'une machine virtuelle en marche, ou l'effacer. Le script ne chiffre pas le disque et ne verrouille pas le menu de démarrage. Un redémarrage se voit dans les rapports. Une copie du disque faite pendant que la machine tourne ne s'y voit pas, une lecture de sa mémoire non plus. Le disque contient les clés du nœud et de l'agent, les secrets du guichet et les paquets en attente : les paquets restent scellés pour leurs destinataires, mais qui détient les secrets du guichet peut délivrer des jetons en son nom (voir [Admission](admission.md#clés-de-jour-et-secrets)).
 - **Qui crée la machine choisit ce qu'elle fait tourner.** Il peut modifier le script avant de le donner au serveur. Le script efface sa copie de la machine, et personne ne peut ensuite regarder à l'intérieur pour comparer. Les vérifications ci-dessous portent sur le script publié, pas sur ce qu'une machine donnée a reçu.
 - **Qui publie les releases peut y mettre n'importe quoi.** Le code et son historique sont publics et les compilations sont reproductibles : un abus laisse donc des traces. Il n'est pas impossible.
 - **Les mises à jour de Debian s'installent seules.** La machine fait confiance aux paquets de Debian, comme tout serveur Debian qui se met à jour lui-même.
-- **Une faille peut toujours laisser entrer quelqu'un**, par le nœud, le guichet ou le système. Qui contrôle toute la machine peut envoyer de faux rapports, avec tous les contrôles à `ok` : un rapport aide à voir un problème, il ne prouve pas qu'une machine est saine.
+- **Une faille peut toujours laisser entrer quelqu'un**, par le nœud, le guichet, l'agent ou le système. Qui prend le contrôle de l'agent seul peut lire tous les fichiers sauf les données du nœud, et envoyer ailleurs ce qu'il lit. Il y a là les secrets du guichet, qui permettent de délivrer des jetons en son nom, et le fichier des empreintes de mots de passe, dont les comptes sont verrouillés. Il peut aussi envoyer de faux rapports, avec tous les contrôles à `ok`, tout comme qui contrôle toute la machine : un rapport aide à voir un problème, il ne prouve pas qu'une machine est saine.
 - **Ce qui commence et finit entre deux rapports ne se voit pas.** Les contrôles regardent la machine une fois par minute. Ils ne couvrent pas tout ce que le script a fait : une invite de connexion réactivée, par exemple, ne serait pas signalée.
 - **Le nœud et le guichet sont au même endroit.** Qui contrôle la machine voit les adresses qui se connectent au nœud et les identités qui demandent des jetons au guichet. Il pourrait relier les deux quand une demande passe par ce nœud pour ce guichet (voir [Admission](admission.md#ce-que-voit-le-guichet)).
 - **Le réseau voit le trafic.** L'hébergeur voit avec quelles adresses IP la machine communique, comme pour n'importe quel serveur.
@@ -134,7 +134,7 @@ git fetch --tags
 scripts/verify-release.sh <version>
 ```
 
-Ajoutez `--rebuild` pour recompiler aussi les programmes dont le script contient les empreintes. [Vérifier une release](../security/verify.md) dit ce que prouve chaque étape. Si le tag manque dans votre clone, le script n'est pas reconstruit, et la commande le signale.
+Ajoutez `--rebuild` pour recompiler aussi les programmes dont le script contient les empreintes. [Vérifier une release](../security/verify.md) dit ce que prouve chaque étape. Si le tag manque dans votre clone, le script n'est pas reconstruit, et la dernière ligne de la commande le dit.
 
 Pour ne vérifier que la provenance du script :
 

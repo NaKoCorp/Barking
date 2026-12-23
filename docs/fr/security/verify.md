@@ -59,7 +59,9 @@ scripts/verify-release.sh <version>
 
 Il se termine par `Version <version> verified ✓` et le code de sortie 0. Au moindre problème, il affiche « FAILURE at step … » et sort avec le code 1 : dans ce cas, n'utilisez pas le binaire.
 
-Récupérez d'abord les tags (`git fetch --tags`), pour que l'étape 1 puisse reconstruire le script d'installation et l'étape 2 comparer le commit attesté à votre tag.
+Récupérez d'abord les tags (`git fetch --tags`), pour que l'étape 1 puisse reconstruire le script d'installation et l'étape 2 comparer le commit attesté à votre tag. Sans le tag, le code de sortie reste 0, mais la dernière ligne n'a pas de `✓` et dit que le script d'installation n'a pas été comparé.
+
+Pour vérifier une release plus ancienne, utilisez le script de son propre tag : `git checkout v<version>`, puis la même commande. Une release plus ancienne peut avoir moins de programmes, et un script plus récent la refuse alors avec « incomplete set ».
 
 Pour vérifier des fichiers déjà téléchargés, passez `--from-dir <dossier>` au lieu de laisser le script appeler `gh release download`. Le dossier doit contenir `SHA256SUMS`, **tous** les binaires de la release et le script d'installation : s'il en manque un, la vérification échoue. Les attestations sont toujours demandées à GitHub : l'étape 2 n'est jamais sautée, et elle a besoin de `gh` et d'une connexion réseau.
 

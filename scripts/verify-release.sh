@@ -102,4 +102,9 @@ else
   etape "3/3 rebuild: not requested (--rebuild)" "rebuild"
 fi
 
-echo "Version $version verified ✓"
+if [ -n "$commit_local" ]; then
+  echo "Version $version verified ✓"
+else
+  # controler_installeur compared nothing: the last line must not hide it.
+  echo "Version $version verified, except that $INSTALLEUR_PUBLIE-$version.sh was not compared with its source: tag v$version is absent from this clone (git fetch --tags)"
+fi

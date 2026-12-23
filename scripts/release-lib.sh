@@ -165,7 +165,7 @@ controler_somme_dir() { # $1 = directory, $2 = version
   # Complete set required: every program of PROGRAMMES_PUBLIES for each published target, no more, no less.
   for c in $CIBLES_PUBLIEES; do
     for p in $PROGRAMMES_PUBLIES; do
-      case "$vus" in *"|$p-$version-$c|"*) ;; *) erreur "incomplete set: $p-$version-$c is absent from SHA256SUMS ($PROGRAMMES_PUBLIES are required for each published target)" ;; esac
+      case "$vus" in *"|$p-$version-$c|"*) ;; *) erreur "incomplete set: $p-$version-$c is absent from SHA256SUMS ($PROGRAMMES_PUBLIES are required for each published target). A release older than this script may have fewer programs: use the scripts/verify-release.sh of its own tag (git checkout v$version)" ;; esac
     done
   done
   NOMS_LISTES="${NOMS_LISTES# }"
@@ -178,7 +178,7 @@ INSTALLEUR_PUBLIE="barking-machine-install"
 # Checks that a release directory holds its install script and no other, and that the script is,
 # byte for byte, the one that tag v<version> builds from the binaries of this directory (checked
 # before by controler_somme_dir). Without the tag in this clone, the comparison is not made: a
-# notice says so.
+# notice says so, and verify-release.sh repeats it on its last line.
 controler_installeur() { # $1 = repository root, $2 = version, $3 = release directory, $4 = working directory
   local racine="$1" version="$2" dir="$3" env="$4/installeur-du-tag" nom="$INSTALLEUR_PUBLIE-$2.sh" f chemin
   [ -f "$dir/$nom" ] || erreur "missing file: $nom is absent from $dir"

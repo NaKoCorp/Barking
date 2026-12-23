@@ -152,6 +152,9 @@ cas_attestation_without_local_tag() {
   lancer env PATH="$tmp/bin:$PATH" BARKING_REPO=owner/repo GH_STUB_ATTEST=ok "$clone/scripts/verify-release.sh" "$version" --from-dir "$D"
   attendre_code 0 && attendre_texte "notice: tag v$version is absent" \
     && attendre_texte "notice: $installeur was not rebuilt" || return 1
+  # The last line, the one people read, does not say that everything was verified.
+  [ "$(printf '%s\n' "$SORTIE" | tail -n 1)" = "Version $version verified, except that $installeur was not compared with its source: tag v$version is absent from this clone (git fetch --tags)" ] \
+    || { echo "    unexpected last line; output:" >&2; montrer_sortie; return 1; }
   # Its attestation still is.
   attendre_log "/$installeur -R" || return 1
   attendre_log "--source-ref refs/tags/v$version" || return 1
@@ -252,6 +255,8 @@ cas_agent_binary_required_and_checked() {
   rm "$D/barking-agent-$version-$t_x86" "$D/barking-agent-$version-$t_arm" "$D/barking-agent-$version-$t_mac"
   regenerer_sommes "$D"
   verifier; attendre_code 1 && attendre_texte "incomplete set: barking-agent-" || return 1
+  # So is a release made before barking-agent: the error says how to verify it.
+  attendre_texte "use the scripts/verify-release.sh of its own tag (git checkout v$version)" || return 1
   nouveau
   printf 'X' >> "$D/barking-agent-$version-$t_mac"
   verifier; attendre_code 1 && attendre_texte "incorrect checksum for barking-agent-" || return 1
