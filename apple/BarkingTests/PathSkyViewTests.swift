@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import XCTest
 @testable import Barking
+@testable import BarkingKit
 
 /// The drawing of a message's path: its shapes, its words, what VoiceOver
 /// reads, and how it plays. What it may say is `PathSkyTests`.
@@ -29,6 +30,9 @@ final class PathSkyViewTests: XCTestCase {
             ("received, not recorded", sky(0, arrived: true, notes: [.relayNotRecorded, .pickupUnknown])),
             ("opened here, not recorded", sky(0, arrived: true, .received, notes: [.relayNotRecorded, .senderRelaysUnknown])),
         ]
+        // Sent again: the relay of the failed sending, then the new one's.
+        let again = [PathSky.Relay(node: nodes[0], keeps: false), PathSky.Relay(node: nodes[1], keeps: true)]
+        all.append(("sent again", PathSky(direction: .sent, relays: again, others: 0, arrived: false, notes: [])))
         for n in 1...3 {
             all.append(("kept at \(n)", sky(n, keeps: true)))
             all.append(("left at \(n)", sky(n)))
@@ -72,16 +76,16 @@ final class PathSkyViewTests: XCTestCase {
         }
     }
 
-    /// One to three relays, centred in height, all in the look of the state.
+    /// One to three relays, centred in height, each in its own look.
     func testRelaysAreCentredAndShineOnlyWhenTheyMayHoldIt() {
         for (name, sky) in table {
             let still = SkyDrawing.path(sky).still()
             let plain = centres(.relay, plus, in: still, name)
             let kept = centres(.kept, plus + shine, in: still, name)
-            let keeps = sky.relays.contains(where: \.keeps)
-            XCTAssertEqual(kept.count, keeps ? sky.relays.count : 0, name)
-            XCTAssertEqual(plain.count, keeps ? 0 : sky.relays.count, name)
-            let rows = (kept + plain).map(\.y)
+            let keeps = sky.relays.filter(\.keeps).count
+            XCTAssertEqual(kept.count, keeps, name)
+            XCTAssertEqual(plain.count, sky.relays.count - keeps, name)
+            let rows = (kept + plain).map(\.y).sorted()
             XCTAssertEqual(rows, rows.reversed().map { 28 - $0 }, "\(name): not centred")
             XCTAssertLessThanOrEqual(Set((kept + plain).map(\.x)).count, 1, "\(name): not in a column")
         }
@@ -255,17 +259,23 @@ final class PathSkyViewTests: XCTestCase {
 
     // MARK: Words
 
-    /// The key names each kind of shape drawn, once, and nothing else.
+    /// The key names each kind of shape drawn, at any time of the story,
+    /// once, and nothing else.
     func testTheKeyNamesWhatIsDrawn() {
         for (name, sky) in table {
             let entries = PathSkyView.key(sky, locale: en)
-            let drawn = Set(SkyDrawing.path(sky).still().map(\.kind)).subtracting([.off])
+            let drawing = SkyDrawing.path(sky)
+            var drawn = Set<SkyKind>()
+            for time in [0] + drawing.instants + [.infinity] { drawn.formUnion(drawing.dots(at: time).map(\.kind)) }
+            drawn.remove(.off)
             XCTAssertEqual(Set(entries.map(\.kind)), drawn, name)
             XCTAssertEqual(entries.count, drawn.count, name)
         }
         // A deposit says that the relay took it, not that it has it now.
         let words = [en, fr].map { locale in PathSkyView.key(sky(1, keeps: true), locale: locale).first { $0.kind == .kept }?.text }
         XCTAssertEqual(words, ["relay where the message was left", "relais où le message a été laissé"])
+        let copies = [en, fr].map { locale in PathSkyView.key(sky(1), locale: locale).first { $0.kind == .message }?.text }
+        XCTAssertEqual(copies, ["message", "message"])
     }
 
     // MARK: What VoiceOver reads
@@ -370,5 +380,81 @@ final class PathSkyViewTests: XCTestCase {
         XCTAssertEqual(try look(live, newFirst, newLast).answer, .neither, "the two states look alike")
         shown.sky = arrived
         try await until(live, shows: .last, never: .first, newFirst, newLast, "it plays again")
+    }
+
+    /// A receipt that comes while the copies are still on their way: the new
+    /// state at once, and the story is not told from the beginning.
+    func testAReceiptInTheMiddleOfTheStory() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let (left, arrived) = (sky(1, keeps: true), sky(3, arrived: true))
+        let shown = Shown(left)
+        let live = try window(Live(shown: shown))
+        let (first, last) = (try picture(left, 0), try picture(left, .infinity))
+        let (newFirst, newLast) = (try picture(arrived, 0), try picture(arrived, .infinity))
+        defer { for window in [live, first, last, newFirst, newLast] { window.isHidden = true } }
+        try await begun(live, first, last)
+        XCTAssertNotEqual(try look(live, first, last).answer, .last, "too slow to see the middle")
+        shown.sky = arrived
+        try await until(live, shows: .last, never: .first, newFirst, newLast, "it plays again")
+    }
+
+    /// Waits for the first dot that moves.
+    private func begun(_ window: UIWindow, _ first: UIWindow, _ last: UIWindow, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while true {
+            let now = try look(window, first, last)
+            if now.toFirst > now.apart / 20 { return }
+            if Date() > deadline { return XCTFail("nothing moves: \(now)", line: line) }
+            try await Task.sleep(for: .seconds(0.02))
+        }
+    }
+
+    /// The sheet's own switch: no sky while the details cannot be read.
+    private struct Sheet: View {
+        let model: MessageSheetModel
+        var body: some View { if model.content == .sent { MessagePathSky(model: model) } }
+    }
+
+    /// Reads that fail take the sky away; the next good one brings it back as
+    /// it was, over, whether the story had ended or not.
+    func testTheStoryIsToldOnceInASheet() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let expected = sky(3)
+        let (first, last) = (try picture(expected, 0), try picture(expected, .infinity))
+        defer { for window in [first, last] { window.isHidden = true } }
+        for ended in [false, true] {
+            let (model, d) = sheet()
+            await model.load()
+            XCTAssertEqual(model.pathSky(now: .now), expected)
+            let live = try window(Sheet(model: model))
+            defer { live.isHidden = true }
+            if ended {
+                try await until(live, shows: .last, first, last, "it does not end on its still")
+            } else {
+                try await begun(live, first, last)
+            }
+            d.deliveryError = BarkingError.Storage(detail: "x")
+            await model.load()
+            XCTAssertEqual(model.content, .unavailable)
+            try await until(live, shows: .neither, first, last, "the sky stays")
+            d.deliveryError = nil
+            await model.load()
+            try await until(live, shows: .last, never: .first, first, last, "told again, ended: \(ended)")
+        }
+    }
+
+    /// A message left at the three relays, that failed.
+    private func sheet() -> (MessageSheetModel, FakeDevice) {
+        let d = FakeDevice()
+        let at: UInt64 = 1_800_000_000
+        let failed = Delivery(state: .notDelivered, sealedAt: at, depositedAt: at + 10, receivedAt: nil,
+                              expiredAt: at + 604_800, devices: 1, devicesReceived: 0, devicesLeft: 1,
+                              devicesTried: 0, devicesPending: 0)
+        let hops = nodes.enumerated().map { RelayHop(node: $1, at: at + 10 + UInt64($0), size: 1024) }
+        d.messageList = ["a": [Message(id: 7, outgoing: true, body: "Hi", at: at, delivery: .state(.notDelivered))]]
+        d.messageDeliveries[7] = MessageDelivery(messageId: 7, delivery: failed, devices: [], relays: hops,
+                                                 ownCopies: OwnCopies(total: 0, left: 0, waiting: 0))
+        return (MessageSheetModel(core: CoreService(device: d, runner: DirectRunner()), messageId: 7,
+                                  contact: "a", contactName: "Sam"), d)
     }
 }

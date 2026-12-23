@@ -459,7 +459,7 @@ final class SkyTests: XCTestCase {
     /// The plates kept from one `body` to the next follow what they are for.
     func testMeasuredPlatesFollowTheirScene() throws {
         let (words, route) = (try scene("words"), try scene("route"))
-        let measured = SkyMeasuredPlates()
+        let measured = SkyMeasuredPlates<String>()
         let asked: [(SkyScene, Locale, DynamicTypeSize)] = [(words, en, .large), (words, en, .large), (words, fr, .large),
                                                             (words, fr, .xxxLarge), (route, fr, .xxxLarge), (route, fr, .large)]
         for (scene, locale, size) in asked {
@@ -469,6 +469,21 @@ final class SkyTests: XCTestCase {
             XCTAssertEqual(plates.map(\.frame), fresh.map(\.frame), "\(scene.id) \(size)")
             XCTAssertEqual(width, SkyPlate.width(for: fresh.map(\.frame), over: scene.drawing), "\(scene.id) \(size)")
         }
+    }
+
+    /// Measured once for the same subject, language and text size.
+    func testPlatesAreMeasuredOnce() {
+        let measured = SkyMeasuredPlates<Int>()
+        var count = 0
+        func ask(_ id: Int, _ locale: Locale, _ size: DynamicTypeSize) {
+            _ = measured.plates(of: id, locale: locale, typeSize: size) { count += 1; return ([], nil) }
+        }
+        for _ in 0..<3 { ask(1, en, .large) }
+        XCTAssertEqual(count, 1)
+        ask(2, en, .large)
+        ask(2, Locale(identifier: "fr_FR"), .large)
+        ask(2, Locale(identifier: "fr_FR"), .small)
+        XCTAssertEqual(count, 4)
     }
 
     // MARK: Pause
@@ -680,11 +695,13 @@ final class SkyTests: XCTestCase {
         return (scene, try picture(0), try picture(.infinity))
     }
 
-    private func words(_ end: Int) throws -> SkyScene {
+    private func words(_ end: Int, id: String = "words") throws -> SkyScene {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "words", withExtension: "json"))
         let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: #""at": 900"#, with: #""at": \#(end)"#)
+            .replacingOccurrences(of: #""id": "words""#, with: #""id": "\#(id)""#)
         let scene = try JSONDecoder().decode(SkyScene.self, from: Data(text.utf8))
         XCTAssertEqual(scene.drawing.instants, [SkyDrawing.seconds(end)])
+        XCTAssertEqual(scene.id, id)
         return scene
     }
 
@@ -708,6 +725,30 @@ final class SkyTests: XCTestCase {
             try await Task.sleep(for: .seconds(0.05))
         }
         try await until(live, shows: .last, first, last, "the still is gone")
+    }
+
+    @Observable @MainActor final class Showing {
+        var scene: SkyScene
+        init(_ scene: SkyScene) { self.scene = scene }
+    }
+
+    private struct Swapped: View {
+        let showing: Showing
+        var body: some View { SkyView(showing.scene, play: .once, showsKey: false) }
+    }
+
+    /// Another scene in the place of one that is over tells its own story,
+    /// from its first picture.
+    func testASceneSwappedInPlacePlays() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let (scene, first, last) = try words(endingAt: 500)
+        let showing = Showing(scene)
+        let live = try window(Swapped(showing: showing).environment(\.locale, en))
+        defer { for window in [first, last, live] { window.isHidden = true } }
+        try await until(live, shows: .last, first, last, "it does not end on its still")
+        showing.scene = try words(4000, id: "next")
+        try await until(live, shows: .first, first, last, "the next one does not begin")
+        try await until(live, shows: .last, first, last, "the next one does not end")
     }
 
     /// Behind another app, nothing advances.

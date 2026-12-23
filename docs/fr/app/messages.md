@@ -49,7 +49,7 @@ Chaque message envoyé affiche un état :
 
 **Détails** montre chaque étape avec son heure : scellé sur cet iPhone, déposé sur tel relais, reçu sur tel appareil de votre contact. Sous un relais, **A pu voir** dit ce que ce relais a pu apprendre : un paquet scellé pour une boîte aux lettres qui change chaque jour, sa taille, et l'adresse IP de qui l'a déposé. Ni l'expéditeur, ni le texte.
 
-Au-dessus des étapes, un petit dessin montre le trajet : votre iPhone, les relais qui ont pris le message, et votre contact. Il ne montre que ce que votre iPhone a enregistré. Quand votre contact a reçu le message, une ligne dit que votre iPhone ne sait pas auprès de quel relais il a été récupéré. Aux plus grandes tailles de texte, le dessin laisse la place aux étapes.
+Au-dessus des étapes, un petit dessin montre le trajet : votre iPhone, les relais qui ont pris le message, trois au plus, et votre contact. Il ne montre que ce que votre iPhone a enregistré. Quand un accusé de réception est arrivé, une ligne dit que votre iPhone ne sait pas auprès de quel relais il a été récupéré. Aux plus grandes tailles de texte, le dessin laisse la place aux étapes.
 
 ![Le détail d'un message non distribué : le dessin de son trajet, les étapes de l'acheminement, la raison, Réessayer et les appareils du contact](../../assets/screens/fr/message-not-delivered-light.png)
 

@@ -25,7 +25,7 @@ struct SkyView: View {
 
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var measured = SkyMeasuredPlates()
+    @State private var measured = SkyMeasuredPlates<String>()
 
     init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil,
          waits: Bool = false, gap: CGFloat = 0, onEnd: @escaping () -> Void = {}) {
@@ -63,6 +63,9 @@ struct SkyPlayer<ID: Equatable>: View {
     /// Another `id` in the same place tells its own story, or, when false,
     /// shows its still at once.
     var retells = true
+    /// Kept by a view that outlives this one: true once the story has begun.
+    /// This view, made again, then shows its still at once.
+    var told: Binding<Bool>?
     let drawing: SkyDrawing
     let play: SkyPlay
     /// When the picture changes: the story, or the whole cycle.
@@ -109,7 +112,10 @@ struct SkyPlayer<ID: Equatable>: View {
                 }
                 Color.clear.frame(width: 0, height: 0).onAppear(perform: onEnd)
             }
-            .onAppear { shown = true }
+            .onAppear {
+                if told?.wrappedValue == true { clock.finish() }
+                shown = true
+            }
             .onDisappear { shown = false }
             .onGeometryChange(for: Bool.self) {
                 SkyStage.sees($0.size, in: $0.bounds(of: .scrollView))
@@ -128,7 +134,10 @@ struct SkyPlayer<ID: Equatable>: View {
                 if !retells { clock.finish() }
                 clock.run(stage.runs, at: .now)
             }
-            .onChange(of: stage.runs, initial: true) { _, runs in clock.run(runs, at: .now) }
+            .onChange(of: stage.runs, initial: true) { _, runs in
+                clock.run(runs, at: .now)
+                if runs { told?.wrappedValue = true }
+            }
         }
     }
 
@@ -299,10 +308,17 @@ struct SkyPlate {
 
     /// What a `Text` in `bMeta` takes, known before it is laid out.
     static func size(of text: String, typeSize: DynamicTypeSize) -> CGSize {
+        size(of: text, in: font(typeSize))
+    }
+
+    static func font(_ typeSize: DynamicTypeSize) -> UIFont {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
         let metrics = UIFontMetrics(forTextStyle: .caption1)
-        let font = UIFont(name: "FiraCode-Regular", size: 12).map { metrics.scaledFont(for: $0, compatibleWith: traits) }
+        return UIFont(name: "FiraCode-Regular", size: 12).map { metrics.scaledFont(for: $0, compatibleWith: traits) }
             ?? .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+    }
+
+    static func size(of text: String, in font: UIFont) -> CGSize {
         let size = (text as NSString).size(withAttributes: [.font: font])
         return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
@@ -330,17 +346,27 @@ struct SkyPlate {
 }
 
 /// The plates of a view and the sky they need, measured again only when the
-/// scene, the language or the text size changes, not at each `body`.
+/// scene, the language or the text size changes, not at each `body`. `ID` is
+/// all that the words and the places depend on besides these two.
 @MainActor
-final class SkyMeasuredPlates {
-    private var last: (id: String, locale: Locale, typeSize: DynamicTypeSize, plates: [SkyPlate], width: CGFloat?)?
+final class SkyMeasuredPlates<ID: Equatable> {
+    private var last: (id: ID, locale: Locale, typeSize: DynamicTypeSize, plates: [SkyPlate], width: CGFloat?)?
 
-    func plates(of scene: SkyScene, locale: Locale, typeSize: DynamicTypeSize) -> ([SkyPlate], CGFloat?) {
-        if let last, last.id == scene.id, last.locale == locale, last.typeSize == typeSize { return (last.plates, last.width) }
-        let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
-        let width = SkyPlate.width(for: plates.map(\.frame), over: scene.drawing)
-        last = (scene.id, locale, typeSize, plates, width)
+    func plates(of id: ID, locale: Locale, typeSize: DynamicTypeSize,
+                measure: () -> ([SkyPlate], CGFloat?)) -> ([SkyPlate], CGFloat?) {
+        if let last, last.id == id, last.locale == locale, last.typeSize == typeSize { return (last.plates, last.width) }
+        let (plates, width) = measure()
+        last = (id, locale, typeSize, plates, width)
         return (plates, width)
+    }
+}
+
+extension SkyMeasuredPlates<String> {
+    func plates(of scene: SkyScene, locale: Locale, typeSize: DynamicTypeSize) -> ([SkyPlate], CGFloat?) {
+        plates(of: scene.id, locale: locale, typeSize: typeSize) {
+            let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
+            return (plates, SkyPlate.width(for: plates.map(\.frame), over: scene.drawing))
+        }
     }
 }
 

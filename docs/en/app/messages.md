@@ -49,7 +49,7 @@ Each message you send shows one state:
 
 **Details** shows each step with its time: sealed on this iPhone, deposited on which relay, received on which of your contact's devices. Under a relay, **Could see** says what that relay could learn: a sealed packet for a mailbox that changes every day, its size, and the IP address of whoever deposited it. Not the sender, not the text.
 
-Above the steps, a small drawing shows the path: your iPhone, the relays that took the message, and your contact. It shows only what your iPhone recorded. Once your contact has the message, a line says that your iPhone does not know which relay it was picked up from. At the largest text sizes, the drawing gives way to the steps.
+Above the steps, a small drawing shows the path: your iPhone, the relays that took the message, three at most, and your contact. It shows only what your iPhone recorded. Once a receipt has arrived, a line says that your iPhone does not know which relay it was picked up from. At the largest text sizes, the drawing gives way to the steps.
 
 ![The details of a message that was not delivered: the drawing of its path, the delivery steps, the reason, Retry and the contact's devices](../../assets/screens/en/message-not-delivered-light.png)
 

@@ -366,6 +366,27 @@ final class PathSkyTests: XCTestCase {
         XCTAssertEqual(m.pathSky(now: date(60))?.direction, .received)
     }
 
+    /// A read of the steps that fails says nothing of them: those read before stay.
+    func testAFailedReadKeepsTheSteps() async {
+        let d = FakeDevice()
+        let m = model(d, outgoing: false)
+        d.routes[7] = [step("fetched", "AAAA1111"), step("opened")]
+        await m.load()
+        let before = (m.pathSky(now: date(60)), m.path?.rows)
+        XCTAssertNotNil(before.0)
+        d.routeError = BarkingError.Storage(detail: "x")
+        await m.load()
+        XCTAssertEqual(m.content, .received)
+        XCTAssertEqual(m.pathSky(now: date(60)), before.0)
+        XCTAssertEqual(m.path?.rows, before.1)
+        XCTAssertEqual(m.path?.notRecorded, false)
+        // A read that succeeds and finds none is believed.
+        d.routeError = nil
+        d.routes[7] = []
+        await m.load()
+        XCTAssertNil(m.pathSky(now: date(60)))
+    }
+
     func testNoSkyWhileAnAlbumUploads() async {
         let album = [AttachmentInfo(index: 0, kind: .photo, rawKind: 1, phase: .uploading, size: 2_411_725,
                                     doneBytes: 1_000, mime: "image/jpeg", width: 400, height: 300, durationMs: nil,

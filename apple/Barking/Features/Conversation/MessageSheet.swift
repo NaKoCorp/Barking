@@ -181,7 +181,7 @@ struct MessageSheetBody: View {
                     transfer
                     ephemeral
                     gifSection
-                    pathSky
+                    MessagePathSky(model: model)
                     section("Delivery")
                     if let path = model.path {
                         PathStops(rows: path.rows, notRecorded: path.notRecorded)
@@ -208,7 +208,7 @@ struct MessageSheetBody: View {
         if let state = model.delivery?.state {
             DeliveryLegend(current: state, awaitingAcceptance: model.awaitingAcceptance).padding(.top, Space.s4)
         }
-        pathSky
+        MessagePathSky(model: model)
         section("Delivery")
         DeliveryTimeline(steps: model.steps)
             .accessibilityIdentifier("sheet.timeline")
@@ -249,17 +249,6 @@ struct MessageSheetBody: View {
         }
         PrivacyBlock(contactName: model.contactName).padding(.top, Space.section)
         danger
-    }
-
-    /// The path as a sky, above the steps that say all of it.
-    private var pathSky: some View {
-        // On whole minutes, when a packet expires: a sheet left open past
-        // that no longer shows a relay as keeping the message.
-        TimelineView(.everyMinute) { context in
-            if let sky = model.pathSky(now: context.date) {
-                PathSkyView(sky: sky, contact: model.contactName)
-            }
-        }
     }
 
     /// The transfer signature of a photo or album, under the quote: Fira

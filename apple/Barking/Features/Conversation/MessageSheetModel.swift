@@ -189,6 +189,10 @@ final class MessageSheetModel {
         delivery.flatMap { Self.verdictPending($0, now: date) }
     }
 
+    /// The sky has begun its story, which is told once: it does not play
+    /// again when it comes back after a read that failed.
+    var pathTold = false
+
     /// What the sky above the delivery may say at `now` (the view asks again
     /// each minute). nil while there is nothing recorded to draw.
     func pathSky(now: Date) -> PathSky? {

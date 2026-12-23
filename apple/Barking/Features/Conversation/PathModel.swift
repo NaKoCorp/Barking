@@ -67,7 +67,8 @@ final class PathModel {
 
     func load() async {
         let message = try? await core.messages(with: contact).first { $0.id == messageId }
-        var steps = (try? await core.messageRoute(messageId)) ?? []
+        // A read that fails keeps the steps of the one before.
+        var steps = (try? await core.messageRoute(messageId)) ?? self.steps
         var hint = message?.route
         #if BARKING_DEV
         if ProcessInfo.processInfo.arguments.contains("-BarkingUITestFakeRoute"), let message, steps.count < 2 {

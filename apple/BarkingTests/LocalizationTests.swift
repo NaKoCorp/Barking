@@ -839,6 +839,7 @@ final class LocalizationTests: XCTestCase {
             "relay": "relais",
             "relay where the message was left": "relais où le message a été laissé",
             "path taken": "chemin parcouru",
+            "message": "message",
         ]
         for (key, french) in expected {
             XCTAssertEqual(en[key] as? String, key)

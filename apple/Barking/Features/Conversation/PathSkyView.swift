@@ -1,5 +1,20 @@
 import SwiftUI
 
+/// The path as a sky in the message sheet, above the steps that say all of it.
+struct MessagePathSky: View {
+    @Bindable var model: MessageSheetModel
+
+    var body: some View {
+        // On whole minutes, when a packet expires: a sheet left open past
+        // that no longer shows a relay as keeping the message.
+        TimelineView(.everyMinute) { context in
+            if let sky = model.pathSky(now: context.date) {
+                PathSkyView(sky: sky, contact: model.contactName, told: $model.pathTold)
+            }
+        }
+    }
+}
+
 /// The path of a message as a sky, once, above its written delivery, and
 /// under it what this iPhone does not know. It draws only what `PathSky`
 /// holds. At the accessibility text sizes the notes stay alone: the steps
@@ -7,8 +22,16 @@ import SwiftUI
 struct PathSkyView: View {
     let sky: PathSky
     let contact: String
+    /// Kept by the sheet, which outlives this view.
+    var told: Binding<Bool>?
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var measured = SkyMeasuredPlates<Subject>()
+
+    private struct Subject: Equatable {
+        let sky: PathSky
+        let contact: String
+    }
 
     var body: some View {
         let drawing = SkyDrawing.path(sky)
@@ -16,10 +39,12 @@ struct PathSkyView: View {
         let counted = sky.notes.first(where: Self.countsRelays)?.text(contact: contact, locale: locale)
         VStack(alignment: .leading, spacing: 0) {
             // A new state shows at once: the story is told when it appears.
-            SkyPlayer(id: sky, retells: false, drawing: drawing, play: .once, offsets: drawing.instants,
+            SkyPlayer(id: sky, retells: false, told: told, drawing: drawing, play: .once, offsets: drawing.instants,
                       plates: {
-                          let plates = Self.plates(sky, contact: contact, locale: locale, typeSize: typeSize)
-                          return (plates, SkyPlate.width(for: plates.map(\.frame), over: drawing))
+                          measured.plates(of: Subject(sky: sky, contact: contact), locale: locale, typeSize: typeSize) {
+                              let plates = Self.plates(sky, contact: contact, locale: locale, typeSize: typeSize)
+                              return (plates, SkyPlate.width(for: plates.map(\.frame), over: drawing))
+                          }
                       },
                       key: Self.key(sky, locale: locale),
                       footnote: counted,
@@ -59,18 +84,22 @@ struct PathSkyView: View {
         return text
     }
 
-    /// A line per kind of shape drawn. A relay that shines took the message;
-    /// that it still has it is more than this iPhone knows.
+    /// A line per kind of shape drawn, from the first picture to the still. A
+    /// relay that shines took the message; that it still has it is more than
+    /// this iPhone knows.
     static func key(_ sky: PathSky, locale: Locale) -> [SkyKey.Entry] {
         var entries = [SkyKey.Entry(kind: .phone, name: nil, text: word("phone", locale))]
         if sky.arrived { entries.append(.init(kind: .received, name: nil, text: word("message received", locale))) }
-        if sky.relays.contains(where: { !$0.keeps }) {
-            entries.append(.init(kind: .relay, name: nil, text: word("relay", locale)))
-        }
+        // All of them, until the copy goes in.
+        if !sky.relays.isEmpty { entries.append(.init(kind: .relay, name: nil, text: word("relay", locale))) }
         if sky.relays.contains(where: \.keeps) {
             entries.append(.init(kind: .kept, name: nil, text: word("relay where the message was left", locale)))
         }
-        if !sky.relays.isEmpty { entries.append(.init(kind: .route, name: nil, text: word("path taken", locale))) }
+        if !sky.relays.isEmpty {
+            entries.append(.init(kind: .route, name: nil, text: word("path taken", locale)))
+            // The copy that moves, as in the key of a scene.
+            entries.append(.init(kind: .message, name: nil, text: word("message", locale)))
+        }
         return entries
     }
 
@@ -127,13 +156,14 @@ extension SkyPlate {
     /// `text`, or its beginning and "…", in `width` points. At least one
     /// character stays: too little room shows as a plate that does not fit.
     static func cut(_ text: String, to width: CGFloat, typeSize: DynamicTypeSize) -> String {
-        guard size(of: text, typeSize: typeSize).width > width else { return text }
+        let font = font(typeSize)
+        guard size(of: text, in: font).width > width else { return text }
         var count = text.count - 1
         while count > 0 {
             let start = text.prefix(count)
             // No space before the mark.
             let short = start.trimmingCharacters(in: .whitespaces) + "…"
-            if count == 1 || size(of: short, typeSize: typeSize).width <= width { return short }
+            if count == 1 || size(of: short, in: font).width <= width { return short }
             count -= 1
         }
         return text
