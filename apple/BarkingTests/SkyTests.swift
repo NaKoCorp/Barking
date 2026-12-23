@@ -250,9 +250,17 @@ final class SkyTests: XCTestCase {
             }
         }
         let with = try window(sky([plate]), width: 200, height: 160)
-        let without = try window(sky([]), width: 200, height: 160)
-        defer { with.isHidden = true; without.isHidden = true }
-        try await until("the plate is not drawn") { self.pixels(with) != self.pixels(without) }
+        let (without, again) = (try window(sky([]), width: 200, height: 160), try window(sky([]), width: 200, height: 160))
+        defer { for window in [with, without, again] { window.isHidden = true } }
+        // More than two renderings of the same sky differ.
+        var (plated, noise): (Float, Float) = (0, 0)
+        try await until("the plate is not drawn") {
+            let bare = try self.pixels(without)
+            plated = try self.pixels(with).distance(to: bare)
+            noise = try self.pixels(again).distance(to: bare)
+            return plated > 3 * noise
+        }
+        XCTAssertGreaterThan(plated, 3 * noise)
     }
 
     /// Blanche blinks in a cycle that repeats, in her own pose only.
@@ -569,17 +577,34 @@ final class SkyTests: XCTestCase {
         return window
     }
 
-    private func pixels(_ view: UIView) -> Data? {
-        UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
-        }.pngData()
+    private func pixels(_ view: UIView, line: UInt = #line) throws -> ScreenPixels {
+        try XCTUnwrap(ScreenPixels(view), "nothing is drawn", line: line)
+    }
+
+    /// Which of the two references a window shows now.
+    private func look(_ window: UIWindow, _ first: UIWindow, _ last: UIWindow, line: UInt = #line) throws -> ScreenLook {
+        ScreenLook(try pixels(window, line: line), first: try pixels(first, line: line), last: try pixels(last, line: line))
+    }
+
+    /// Waits until a window shows a reference. The distances are in the log
+    /// either way: they tell how alike two renderings are on that machine.
+    private func until(_ window: UIWindow, shows answer: ScreenLook.Answer, _ first: UIWindow, _ last: UIWindow,
+                       _ failure: String, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        var now = try look(window, first, last, line: line)
+        while now.answer != answer {
+            if Date() > deadline { return XCTFail("\(failure): \(now)", line: line) }
+            try await Task.sleep(for: .seconds(0.05))
+            now = try look(window, first, last, line: line)
+        }
+        print("Sky, line \(line): \(now)")
     }
 
     /// Waits for a slow machine. Asleep, not in a nested run loop: a timeline
     /// does not advance there.
-    private func until(_ failure: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+    private func until(_ failure: String, line: UInt = #line, _ condition: () throws -> Bool) async throws {
         let deadline = Date().addingTimeInterval(30)
-        while !condition() {
+        while try !condition() {
             if Date() > deadline { return XCTFail(failure, line: line) }
             try await Task.sleep(for: .seconds(0.05))
         }
@@ -587,26 +612,80 @@ final class SkyTests: XCTestCase {
 
     /// Increase Contrast: no off dot and no star, only what means something.
     func testIncreaseContrastDropsTheField() async throws {
-        let sky = try window(SkyCanvas(drawing: try scene("quiet").drawing, time: 0.2, twinkles: true), height: 200)
+        let quiet = SkyCanvas(drawing: try scene("quiet").drawing, time: 0.2, twinkles: true)
+        let (sky, starry) = (try window(quiet, height: 200), try window(quiet, height: 200))
         let bare = try window(Color.surface.frame(height: 41 * DotSky.pitch), height: 200)
-        defer { sky.isHidden = true; bare.isHidden = true }
-        try await until("no star is drawn") { self.pixels(sky) != self.pixels(bare) }
+        defer { for window in [sky, starry, bare] { window.isHidden = true } }
+        try await until(sky, shows: .first, starry, bare, "no star is drawn")
         for window in [sky, bare] { window.rootViewController?.traitOverrides.accessibilityContrast = .high }
-        try await until("the field stays") { self.pixels(sky) == self.pixels(bare) }
+        // One star left would weigh little in a distance: no pixel may differ.
+        var peak = Float.infinity
+        try await until("the field stays") {
+            peak = try self.pixels(sky).peak(to: try self.pixels(bare))
+            return peak <= Self.flat
+        }
+        XCTAssertLessThanOrEqual(peak, Self.flat)
+    }
+
+    /// What two renderings of one plain colour may differ by, in levels.
+    private static let flat: Float = 2
+
+    /// The comparison itself: a slight noise changes nothing, and what is not
+    /// one of the two pictures is neither.
+    func testAPictureIsToldByWhatItShows() async throws {
+        let (scene, first, last) = try words(endingAt: 500)
+        let others: [(String, UIWindow)] = [
+            ("blank", try window(Color.surface)),
+            ("another scene", try window(SkyCanvas(drawing: try self.scene("route").drawing, time: 0))),
+            ("no plate", try window(SkyPicture(drawing: scene.drawing, time: 0, play: .once, plates: []))),
+            ("another size", try window(Color.surface, width: 300)),
+        ]
+        defer { for window in [first, last] + others.map(\.1) { window.isHidden = true } }
+        try await until(first, shows: .first, first, last, "the references are alike")
+        let (start, end) = (try pixels(first), try pixels(last))
+        XCTAssertEqual(ScreenLook(end, first: start, last: end).answer, .last)
+        for (name, window) in others {
+            let look = ScreenLook(try pixels(window), first: start, last: end)
+            print("Sky, \(name): \(look)")
+            XCTAssertEqual(look.answer, .neither, "\(name): \(look)")
+        }
+        XCTAssertEqual(ScreenLook(start, first: start, last: start).answer, .neither, "the references are one picture")
+        for (picture, answer) in [(start, ScreenLook.Answer.first), (end, .last)] {
+            let look = ScreenLook(noisy(picture), first: start, last: end)
+            print("Sky, noise: \(look)")
+            XCTAssertGreaterThan(min(look.toFirst, look.toLast), 0, "no noise")
+            XCTAssertEqual(look.answer, answer, "\(look)")
+        }
+    }
+
+    /// Up to a level and a half more or less in every colour of every pixel, the same at each run.
+    private func noisy(_ picture: ScreenPixels) -> ScreenPixels {
+        var picture = picture
+        var state: UInt32 = 1
+        for i in picture.levels.indices {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            picture.levels[i] += Float(state >> 16 & 3) - 1.5
+        }
+        return picture
     }
 
     /// `words`, whose sheet lights at `end` milliseconds and nothing else
     /// moves, and its first and last pictures.
     private func words(endingAt end: Int) throws -> (scene: SkyScene, first: UIWindow, last: UIWindow) {
-        let url = try XCTUnwrap(Bundle.main.url(forResource: "words", withExtension: "json"))
-        let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: #""at": 900"#, with: #""at": \#(end)"#)
-        let scene = try JSONDecoder().decode(SkyScene.self, from: Data(text.utf8))
-        XCTAssertEqual(scene.drawing.instants, [SkyDrawing.seconds(end)])
+        let scene = try words(end)
         let plates = SkyPlate.placed(of: scene, locale: en, typeSize: .large)
         func picture(_ time: TimeInterval) throws -> UIWindow {
             try window(SkyPicture(drawing: scene.drawing, time: time, play: .once, plates: plates))
         }
         return (scene, try picture(0), try picture(.infinity))
+    }
+
+    private func words(_ end: Int) throws -> SkyScene {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "words", withExtension: "json"))
+        let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: #""at": 900"#, with: #""at": \#(end)"#)
+        let scene = try JSONDecoder().decode(SkyScene.self, from: Data(text.utf8))
+        XCTAssertEqual(scene.drawing.instants, [SkyDrawing.seconds(end)])
+        return scene
     }
 
     /// The real view plays, ends on its still, and stays there when it goes
@@ -616,19 +695,19 @@ final class SkyTests: XCTestCase {
         let (scene, first, last) = try words(endingAt: 4000)
         let live = try window(SkyView(scene, play: .once, showsKey: false).environment(\.locale, en))
         defer { for window in [first, last, live] { window.isHidden = true } }
-        try await until("the story does not begin") { self.pixels(live) == self.pixels(first) }
-        try await until("it does not end on its still") { self.pixels(live) == self.pixels(last) }
-        XCTAssertNotEqual(pixels(first), pixels(last))
+        try await until(live, shows: .first, first, last, "the story does not begin")
+        try await until(live, shows: .last, first, last, "it does not end on its still")
         // The same view leaves the window and returns: its first picture never does.
         let host = live.rootViewController
         live.rootViewController = UIViewController()
         try await Task.sleep(for: .seconds(0.2))
         live.rootViewController = host
         for _ in 0..<10 {
-            XCTAssertNotEqual(pixels(live), pixels(first), "it plays again")
+            let now = try look(live, first, last)
+            XCTAssertNotEqual(now.answer, .first, "it plays again: \(now)")
             try await Task.sleep(for: .seconds(0.05))
         }
-        try await until("the still is gone") { self.pixels(live) == self.pixels(last) }
+        try await until(live, shows: .last, first, last, "the still is gone")
     }
 
     /// Behind another app, nothing advances.
@@ -637,27 +716,31 @@ final class SkyTests: XCTestCase {
         let (scene, first, last) = try words(endingAt: 500)
         let live = try window(SkyView(scene, play: .once, showsKey: false).environment(\.locale, en), phase: .background)
         defer { for window in [first, last, live] { window.isHidden = true } }
-        try await until("it is not drawn") { self.pixels(live) == self.pixels(first) }
+        try await until(live, shows: .first, first, last, "it is not drawn")
         try await Task.sleep(for: .seconds(1.5))
-        XCTAssertEqual(pixels(live), pixels(first), "it plays unseen")
-        XCTAssertNotEqual(pixels(first), pixels(last))
+        let now = try look(live, first, last)
+        XCTAssertEqual(now.answer, .first, "it plays unseen: \(now)")
     }
 
     /// Two scenes on one screen: the second stands on its first picture until
-    /// the first is over, then plays.
+    /// the first is over, then plays. Its own story is the shorter: did it
+    /// not wait, it would end long before.
     func testASceneWaitsForAnother() async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
         let (scene, first, last) = try words(endingAt: 500)
         let turn = Turn()
-        let before = try window(SkyView(scene, play: .once, showsKey: false, onEnd: { turn.ended = true }).environment(\.locale, en))
+        let before = try window(SkyView(try words(4000), play: .once, showsKey: false, onEnd: { turn.ended = true }).environment(\.locale, en))
         let after = try window(Waiting(scene: scene, turn: turn).environment(\.locale, en))
         defer { for window in [first, last, before, after] { window.isHidden = true } }
-        while !turn.ended, pixels(before) != pixels(last) {
-            XCTAssertNotEqual(pixels(after), pixels(last), "both move")
-            try await Task.sleep(for: .seconds(0.05))
+        try await until(after, shows: .first, first, last, "it is not drawn")
+        XCTAssertFalse(turn.ended, "too slow to see the second one wait")
+        try await until("the end is not told") {
+            let now = try self.look(after, first, last)
+            if !turn.ended { XCTAssertEqual(now.answer, .first, "both move: \(now)") }
+            return turn.ended
         }
-        try await until("the end is not told") { turn.ended }
-        try await until("it never plays") { self.pixels(after) == self.pixels(last) }
+        try await until(before, shows: .last, first, last, "the first does not end on its still")
+        try await until(after, shows: .last, first, last, "it never plays")
     }
 
     /// A scene that cannot be drawn has no story to wait for, and leaves no
@@ -681,7 +764,7 @@ final class SkyTests: XCTestCase {
     /// Behind another app it only waits.
     func testASceneScrolledAwayIsOver() async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
-        let (scene, _, _) = try words(endingAt: 600_000)
+        let scene = try words(600_000)
         let turn = Turn()
         let plates = SkyPlate.placed(of: scene, locale: en, typeSize: .large)
         func picture(_ time: TimeInterval) throws -> UIWindow {
@@ -692,19 +775,20 @@ final class SkyTests: XCTestCase {
             SkyView(scene, play: .once, showsKey: false, onEnd: { turn.ended = true }).environment(\.locale, en)
         })
         defer { for window in [first, last, screen] { window.isHidden = true } }
-        try await until("the story does not begin") { self.pixels(screen) == self.pixels(first) }
+        try await until(screen, shows: .first, first, last, "the story does not begin")
         try await Task.sleep(for: .seconds(0.3))
         turn.phase = .background
         try await Task.sleep(for: .seconds(0.3))
         turn.phase = .active
         try await Task.sleep(for: .seconds(0.3))
         XCTAssertFalse(turn.ended, "the background ends it")
-        XCTAssertEqual(pixels(screen), pixels(first))
+        let now = try look(screen, first, last)
+        XCTAssertEqual(now.answer, .first, "it moves: \(now)")
         let scroll = try XCTUnwrap(scrollView(in: screen))
         scroll.setContentOffset(CGPoint(x: 0, y: 400), animated: false)
         try await until("the turn is kept") { turn.ended }
         scroll.setContentOffset(.zero, animated: false)
-        try await until("it is not on its still") { self.pixels(screen) == self.pixels(last) }
+        try await until(screen, shows: .last, first, last, "it is not on its still")
     }
 
     private func scrollView(in view: UIView) -> UIScrollView? {
@@ -722,6 +806,8 @@ final class SkyTests: XCTestCase {
                 }
             }
             .scrollIndicators(.hidden)
+            // Its blur would cover half of so low a window.
+            .scrollEdgeEffectHidden()
             .environment(\.scenePhase, turn.phase)
         }
     }

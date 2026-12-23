@@ -112,7 +112,8 @@ final class AttachmentSenderTests: XCTestCase {
         sender.enqueue(source("c"), id: ids[3], size: .zero)
         await poll { preparations.running == 2 }
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(preparations.started, ["camera", "a.jpg"])
+        // The first two of the queue; side by side, either may begin first.
+        XCTAssertEqual(preparations.started.sorted(), ["a.jpg", "camera"])
         preparations.release("camera")
         await poll { preparations.started.count == 3 }
         XCTAssertEqual(preparations.running, 2)
