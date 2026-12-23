@@ -56,7 +56,7 @@ Voici tous les champs. Un test compare ce tableau au code, et le format refuse u
 | `cpu_percent` | La charge du processeur depuis le rapport précédent. |
 | `memory_percent` | La mémoire utilisée. |
 | `disk_percent` | Le remplissage du disque principal, arrondi vers le haut. |
-| `received_bytes`, `sent_bytes` | Les octets entrés et sortis par les interfaces réseau depuis le rapport précédent, tous usages confondus. |
+| `received_bytes`, `sent_bytes` | Les octets entrés et sortis par les interfaces réseau depuis le rapport précédent, tous usages confondus. Une interface qui vient d'apparaître, ou dont les compteurs sont repartis de zéro, compte à partir du rapport suivant. |
 | `uptime_secs` | Le nombre de secondes depuis le démarrage de la machine. |
 | `system.debian` | La version de Debian, par exemple `13.6`. |
 | `system.security_updates` | Le nombre de mises à jour de sécurité Debian en attente, compté toutes les heures. |

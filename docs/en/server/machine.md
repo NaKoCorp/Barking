@@ -56,7 +56,7 @@ These are all the fields. A test compares this table with the code, and the form
 | `cpu_percent` | Processor load since the previous report. |
 | `memory_percent` | Memory in use. |
 | `disk_percent` | How full the main disk is, rounded up. |
-| `received_bytes`, `sent_bytes` | Bytes in and out of the network interfaces since the previous report, all uses together. |
+| `received_bytes`, `sent_bytes` | Bytes in and out of the network interfaces since the previous report, all uses together. An interface that has just appeared, or whose counters started again, counts from the next report on. |
 | `uptime_secs` | Seconds since the machine started. |
 | `system.debian` | Debian's version, such as `13.6`. |
 | `system.security_updates` | How many Debian security updates wait to be installed, counted every hour. |
