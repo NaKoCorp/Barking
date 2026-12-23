@@ -1266,7 +1266,7 @@
 "Open the link file once your other device has sent it." = "Ouvre le fichier de liaison une fois que ton autre appareil l’a envoyé.";
 "Send the file to the new device over a channel you control." = "Envoie le fichier au nouvel appareil, par un moyen que tu maîtrises.";
 "Open the file you received: it opens in Barking." = "Ouvre le fichier reçu : il s’ouvre dans Barking.";
-"Usable once, within a day." = "Utilisable une seule fois, sous un jour.";
+"Usable once, within a day." = "Utilisable une seule fois, pendant un jour.";
 "Link code. Your other device scans it." = "Code de liaison. Ton autre appareil le scanne.";
 "The camera is not available. Linking needs it to scan the new device's code." = "La caméra n’est pas disponible. Elle est nécessaire pour scanner le code du nouvel appareil.";
 

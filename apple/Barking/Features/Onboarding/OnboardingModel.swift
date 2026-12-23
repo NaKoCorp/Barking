@@ -362,15 +362,14 @@ final class OnboardingModel {
         return shown
     }
 
-    /// "Try again" on the Unreachable screen: the same call, the same screen.
-    /// Nothing read (the identity stayed closed), the screen comes back as it
-    /// was: a search shows no button.
+    /// "Try again": the same call, the same screen, one search at a time.
+    /// No restore pending any more, the screen comes back as it was: a search
+    /// shows no button.
     func retryRestore() async -> Bool {
-        guard let core = restoredCore else { return false }
+        guard let core = restoredCore, restoreState != .searching else { return restoreState != nil }
         let before = restoreState
         restoreState = .searching
-        let answer = await readBackup(core)
-        restoreState = answer == nil || answer == .locked ? before : answer
+        restoreState = await readBackup(core) ?? before
         return restoreState != nil
     }
 

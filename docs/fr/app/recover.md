@@ -18,7 +18,7 @@ Votre identité tient dans votre phrase de récupération. Avec les 24 mots, un 
 1. **Sur l'écran d'accueil, touchez J'ai déjà une identité, puis Je n'ai que mes 24 mots.**
 2. **Saisissez vos mots.** Tapez-les dans les 24 champs, dans l'ordre. Un mot absent de la liste de mots est signalé. Si la phrase est dans le presse-papiers, **Coller les 24 mots** remplit les champs et vide le presse-papiers.
 3. **Vérifiez le nom de l'appareil.** **Nom de cet appareil** est ce que verront vos autres appareils et vos contacts.
-4. **Touchez Restaurer.** Le bouton compte les mots qui figurent dans la liste de mots, par exemple **Restaurer (24/24)**, et les petites marques au-dessus des champs se remplissent avec eux. Si les mots ne correspondent à aucune identité, l'app vous le dit : reprenez votre copie.
+4. **Touchez Restaurer.** Le bouton compte les mots qui figurent dans la liste de mots, par exemple **Restaurer (24/24)**, et les petites marques au-dessus de lui se remplissent avec eux. Si les mots ne correspondent à aucune identité, l'app vous le dit : reprenez votre copie.
 
 ## Ce qui revient
 

@@ -47,6 +47,17 @@ final class LocalizationTests: XCTestCase {
         XCTAssertNil(fr["Your contacts backup is also encrypted with your phrase"], "the phrase-export line is gone")
     }
 
+    /// A new string goes in both tables. The older ones, whose English is the
+    /// key itself, are only in the French one: their number is fixed. A
+    /// string added to one table alone changes it; lower it when one of them
+    /// is removed.
+    func testANewStringIsInBothTables() throws {
+        let en = Set(try XCTUnwrap(table("en")?.allKeys as? [String]))
+        let fr = Set(try XCTUnwrap(table("fr")?.allKeys as? [String]))
+        XCTAssertEqual(en.subtracting(fr), [], "missing in French")
+        XCTAssertEqual(fr.subtracting(en).count, 1089, "a new string is missing in English")
+    }
+
     /// The composer's "+" menu and the camera's permission alert (spec
     /// partie H "Barre de saisie", plan Decisions).
     func testAttachMenuStrings() throws {
@@ -758,7 +769,7 @@ final class LocalizationTests: XCTestCase {
             "On this device": "Sur cet appareil",
             "On your other device": "Sur ton autre appareil",
             "Then on the new device": "Puis sur le nouvel appareil",
-            "Usable once, within a day.": "Utilisable une seule fois, sous un jour.",
+            "Usable once, within a day.": "Utilisable une seule fois, pendant un jour.",
             "Your contacts are here": "Tes contacts sont là",
             "Messages from your other device are here": "Des messages de ton autre appareil sont là",
             "Your identity comes back": "Ton identité revient",

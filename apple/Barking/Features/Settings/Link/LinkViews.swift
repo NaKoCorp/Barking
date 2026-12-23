@@ -215,12 +215,15 @@ struct LinkFromExistingView: View {
     @Environment(AppRouter.self) private var router
     @State private var model: NewDeviceLinkModel
     @State private var importing = false
+    /// What a button of the last page does; nil: the app's own effects.
+    private let exits: OnboardingModel.RestoreExits?
 
     init(resume: CoreService? = nil) {
         self.init(model: NewDeviceLinkModel(resume: resume))
     }
 
-    init(model: NewDeviceLinkModel) {
+    init(model: NewDeviceLinkModel, exits: OnboardingModel.RestoreExits? = nil) {
+        self.exits = exits
         _model = State(initialValue: model)
     }
 
@@ -252,7 +255,7 @@ struct LinkFromExistingView: View {
     /// A button of the last page: the app opens, then iOS asks about notifications.
     private func leave(adding: Bool) {
         guard let core = model.core else { return }
-        OnboardingModel.RestoreExits.app(router).leave(core, adding: adding)
+        (exits ?? .app(router)).leave(core, adding: adding)
     }
 
     /// Scrolls like the other forms: at AX sizes the field, its footer, the
@@ -284,7 +287,8 @@ struct LinkFromExistingView: View {
                 Button("Start again") { Task { await model.startAgain(); router.restartOnboarding() } }
                     .foregroundStyle(Color.accent).frame(minHeight: 44)
             case .done:
-                ProgressView()
+                // The last page took over: it comes with the file.
+                EmptyView()
             case .refused(let text):
                 Banner(kind: .danger, title: LocalizedStringKey(text))
                 PrimaryButton("Start again") { Task { await model.startAgain() } }

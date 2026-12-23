@@ -191,24 +191,72 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(all.facts?.showsBlanche, true)
     }
 
-    /// The app opens from a button of the page, not before; a second file
-    /// opened there changes nothing.
+    /// Runs the screen until `label` is on it.
+    private func wait(for label: String, in screen: UIView) -> NSObject? {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let found = AccessibilityProbe.find(label, in: screen) { return found }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        return nil
+    }
+
+    /// The file opened with the screen in front: the app opens from a button
+    /// of the page, not before; a second file opened there changes nothing.
     func testALinkedDeviceEndsOnTheReadyPage() async throws {
         let router = AppRouter(start: .onboarding)
         let device = FakeDevice()
         let m = newDevice(device)
         await m.scannedOffer(Data([9]))
+        let screen = shown(NavigationStack { LinkFromExistingView(model: m) }
+            .environment(router).environment(\.locale, en))
+        XCTAssertNotNil(AccessibilityProbe.find("Waiting for your other device", in: screen))
         await m.received(package: Data([1]))
         device.contactList = [contact()]
         await m.received(package: Data([2]))
         XCTAssertEqual(m.state, .done)
         XCTAssertEqual(texts(m.facts), ["Linked to your identity"], "a second file was taken")
-        let screen = shown(NavigationStack { LinkFromExistingView(model: m) }
-            .environment(router).environment(\.locale, en))
         for text in ["Your identity is ready", "Linked to your identity", "Add a contact"] {
-            XCTAssertNotNil(AccessibilityProbe.find(text, in: screen), text)
+            XCTAssertNotNil(wait(for: text, in: screen), text)
         }
         guard case .onboarding = router.state else { return XCTFail("the app opened before a button") }
+    }
+
+    /// The page's two buttons open the app on the linked identity, the first
+    /// one on the add sheet; iOS asks about notifications last.
+    func testTheButtonsOfTheLinkedPageOpenTheApp() async throws {
+        for (button, expected) in [("Add a contact", ["ready", "add", "notify-after-sheet"]), ("Later", ["ready", "notify"])] {
+            var events: [String] = []
+            var opened: CoreService?
+            let exits = OnboardingModel.RestoreExits(
+                becomeReady: { events.append("ready"); opened = $0 },
+                requestAddContact: { events.append("add") },
+                askNotifications: { _ in events.append("notify") },
+                askNotificationsAfterSheet: { _ in events.append("notify-after-sheet") })
+            let m = newDevice()
+            await m.scannedOffer(Data([9]))
+            await m.received(package: Data([1]))
+            let screen = shown(NavigationStack { LinkFromExistingView(model: m, exits: exits) }
+                .environment(AppRouter(start: .onboarding)).environment(\.locale, en))
+            _ = try XCTUnwrap(wait(for: button, in: screen)).accessibilityActivate()
+            XCTAssertEqual(events, expected, button)
+            XCTAssertTrue(opened === m.core, button)
+        }
+    }
+
+    /// The same with the app's own effects. "Later" is left out: it brings
+    /// up the system's question.
+    func testAddAContactOpensTheAppAfterALink() async throws {
+        let router = AppRouter(start: .onboarding)
+        let m = newDevice()
+        await m.scannedOffer(Data([9]))
+        await m.received(package: Data([1]))
+        let screen = shown(NavigationStack { LinkFromExistingView(model: m) }
+            .environment(router).environment(\.locale, en))
+        _ = try XCTUnwrap(wait(for: "Add a contact", in: screen)).accessibilityActivate()
+        guard case .ready(let core) = router.state else { return XCTFail("the app did not open") }
+        XCTAssertTrue(core === m.core)
+        XCTAssertTrue(router.pendingAddContact)
     }
 
     // MARK: Recovery
@@ -232,7 +280,9 @@ final class TransferTests: XCTestCase {
 
     /// The button says the count; the marks are not read.
     func testTheMarksAreSilent() {
-        XCTAssertEqual(labels(AccessibilityProbe.host(WordMarks(valid: 9))).filter { !$0.isEmpty }, [])
+        // Beside a text, so that the screen is known to have been read. A mark
+        // read without a name would be an empty label.
+        XCTAssertEqual(labels(shown(VStack { Text(verbatim: "here"); WordMarks(valid: 9) })), ["here"])
         let m = OnboardingModel(defaults: UserDefaults(suiteName: "test.\(UUID())")!)
         m.recoveryWords = Array(repeating: "zoo", count: 9) + ["zzzz"] + Array(repeating: "", count: 14)
         let screen = shown(NavigationStack { RecoverView(model: m) { _ in } }.environment(\.locale, en))

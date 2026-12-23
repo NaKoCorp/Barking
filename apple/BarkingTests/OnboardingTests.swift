@@ -438,7 +438,7 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertNotNil(m.identityToClose(on: .background))
         await m.handle(.retry, exits: out.exits)
         XCTAssertEqual(asked, 1)
-        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(m.restoreState, .locked, "no node was asked this time")
         XCTAssertEqual(device.restoreDeadlines.count, 1, "nothing is read with the identity closed")
         allowed = true
         await m.handle(.retry, exits: out.exits)
@@ -513,7 +513,8 @@ final class RestoreResultTests: XCTestCase {
     }
 
     /// "Try again", closed as the reading starts, then refused: the screen
-    /// comes back with its buttons, never the search without end.
+    /// says the identity is locked, with its buttons, never the search
+    /// without end.
     func testARefusalOnTheSecondPassOfARetryBringsTheScreenBack() async {
         let device = FakeDevice()
         device.restoreAnswers = [.unreachable]
@@ -531,19 +532,41 @@ final class RestoreResultTests: XCTestCase {
         await m.handle(.retry, exits: out.exits)
         XCTAssertEqual(asked, 1)
         XCTAssertEqual(reads, 2)
-        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(m.restoreState, .locked)
         XCTAssertEqual(out.events, [])
     }
 
-    /// Any answer that says nothing leaves the result screen as it was.
-    func testARetryWithoutAnAnswerKeepsTheScreen() async {
+    /// The core finds the identity closed on "Try again": said. No restore
+    /// pending any more says nothing: the screen stays as it was.
+    func testARetryNeverEndsOnTheSearch() async {
+        for (error, state) in [(BarkingError.NotAdmin, RestoreState.locked), (.NotFound, .unreachable)] {
+            let device = FakeDevice()
+            device.restoreAnswers = [.unreachable]
+            let m = model(), out = Exits(), core = core(device)
+            await m.recovered(core, exits: out.exits)
+            device.restoreError = error
+            await m.handle(.retry, exits: out.exits)
+            XCTAssertEqual(m.restoreState, state)
+            XCTAssertEqual(m.restoreState?.actions, [.retry, .continueWithout])
+        }
+    }
+
+    /// A second tap before the buttons go: one search. The other would keep
+    /// it as the screen to come back to, without a button.
+    func testASecondTapOnTryAgainAsksNothing() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable]
+        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
         let m = model(), out = Exits(), core = core(device)
+        m.lock(core, then: .restore)
         await m.recovered(core, exits: out.exits)
-        device.restoreError = BarkingError.NotAdmin
+        _ = m.identityToClose(on: .background)
+        m.reopen = { _ in
+            await m.handle(.retry, exits: out.exits)
+            return true
+        }
         await m.handle(.retry, exits: out.exits)
-        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(device.restoreDeadlines.count, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
     }
 
     /// Left on the lock step before its button, then Face ID cancelled there:
