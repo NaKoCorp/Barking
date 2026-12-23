@@ -262,3 +262,27 @@ func assertNoDotOverWelcomeText(_ app: XCUIApplication, file: StaticString = #fi
     XCTAssertGreaterThanOrEqual(app.buttons["welcome.create"].frame.minY, text.frame.maxY, file: file, line: line)
     return true
 }
+
+extension XCUIApplication {
+    /// Scrolls the middle of `element`, where it is tapped, between the
+    /// navigation bar and what stands from `bottom` down. A swipe does not: it
+    /// flings past, and scrolls nothing when it starts on a bar that takes
+    /// half of a small screen. The finger goes on the page's margin, between
+    /// the bars, slowly: a faster one still flings to twice its length.
+    @MainActor
+    func bring(_ element: XCUIElement, above bottom: CGFloat) {
+        let top = navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+        let origin = coordinate(withNormalizedOffset: .zero)
+        let reach = bottom - top - 40
+        for _ in 0..<12 {
+            _ = element.waitUntilStill()
+            let middle = element.frame.midY
+            if middle > top + 30, middle < bottom - 30 { return }
+            let away = min(max(middle - (top + bottom) / 2, -reach), reach)
+            let start = away > 0 ? bottom - 20 : top + 20
+            origin.withOffset(CGVector(dx: 10, dy: start))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: 10, dy: start - away)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+}
