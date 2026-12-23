@@ -193,7 +193,8 @@ fake="$tmp/root"
 sed -e '/^  step="installing the packages"$/,$d' -e '/^  export PATH=/d' \
   -e "s|/etc/|$fake/etc/|g" -e "s|/run/|$fake/run/|g" "$one" > "$tmp/main.in"
 printf '}\nmain\n' >> "$tmp/main.in"
-if grep -qE 'usermod|find /|useradd' "$tmp/main.in"; then
+# Nor may it leave the fake commands for the real ones.
+if grep -qE 'usermod|find /|useradd|export PATH=' "$tmp/main.in"; then
   erreur "main() is not cut where this test expects it"
 fi
 for command in systemd-run pkill dpkg nft; do printf '#!/bin/sh\n' > "$tmp/bin/$command"; done

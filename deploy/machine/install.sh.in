@@ -30,6 +30,7 @@ trap 'exit 1' HUP INT TERM
 version='%%VERSION%%'
 base_url='%%BASE_URL%%'
 bin=/usr/local/bin
+programs=(barking-node barking-gate barking-agent)
 unfinished=/etc/systemd/system/barking-unfinished.service
 files=()
 
@@ -65,7 +66,7 @@ address() {
 # The services run, never restarted, and the agent finds nothing wrong.
 healthy() {
   local unit
-  for unit in barking-node barking-gate barking-agent; do
+  for unit in "${programs[@]}"; do
     systemctl is-active "$unit" || return 1
     [ "$(systemctl show -p NRestarts --value "$unit")" = 0 ] || { echo "$unit restarted"; return 1; }
   done
@@ -124,24 +125,12 @@ EOF
   sync
 
   step="checking the system"
-  local ID="" VERSION_ID="" arch node_sum gate_sum agent_sum
+  local ID="" VERSION_ID="" arch
   # shellcheck source=/dev/null
   . /etc/os-release
   [ "$ID $VERSION_ID" = "debian 13" ]
   arch="$(uname -m)"
-  case "$arch" in
-    x86_64)
-      node_sum=%%barking-node x86_64%%
-      gate_sum=%%barking-gate x86_64%%
-      agent_sum=%%barking-agent x86_64%%
-      ;;
-    aarch64)
-      node_sum=%%barking-node aarch64%%
-      gate_sum=%%barking-gate aarch64%%
-      agent_sum=%%barking-agent aarch64%%
-      ;;
-    *) exit 1 ;;
-  esac
+  [ "$arch" = x86_64 ] || [ "$arch" = aarch64 ]
 
   step="checking the token and the addresses"
   [[ $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || exit 1
@@ -188,11 +177,8 @@ EOF
   [ -z "$packages" ] || apt-mark unhold $packages
   # The SSH servers, and the programs that let a provider run commands.
   packages="$(dpkg-query -W -f '${db:Status-Status}\t${Package}\t, ${Provides},\n' | awk -F '\t' '
-    BEGIN { split("openssh-server qemu-guest-agent open-vm-tools walinuxagent waagent " \
-      "google-guest-agent google-osconfig-agent amazon-ssm-agent droplet-agent", names, " ")
-      for (i in names) agent[names[i]] = 1 }
-    $1 != "not-installed" && $1 != "config-files" &&
-      ($2 in agent || $3 ~ /, ssh-server[ ,]/) { print $2 }')"
+    $1 !~ /^(not-installed|config-files)$/ && ($3 ~ /, ssh-server[ ,]/ ||
+      $2 ~ /^(openssh-server|(qemu-guest|google-guest|google-osconfig|amazon-ssm|droplet)-agent|open-vm-tools|walinuxagent|waagent)$/) { print $2 }')"
   # shellcheck disable=SC2086 # one package per word
   [ -z "$packages" ] || apt purge $packages
 
@@ -229,21 +215,23 @@ EOF
   systemctl stop 'getty@*' 'autovt@*' 'serial-getty@*' 'console-getty*' 'debug-shell*'
 
   step="installing the programs"
-  local work name sum
+  local work name cpu sum
   work="$(mktemp -d)"
-  while read -r name sum; do
+  while read -r name cpu sum; do
+    if [ "$cpu" != "$arch" ]; then continue; fi
     curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 600 \
       -o "$work/$name" "$base_url/$name-$version-$arch-unknown-linux-musl"
     echo "$sum  $work/$name" | sha256sum -c -
-  done <<EOF
-barking-node $node_sum
-barking-gate $gate_sum
-barking-agent $agent_sum
-EOF
-  for name in barking-node barking-gate barking-agent; do
     install -m 0755 "$work/$name" "$bin/$name"
     files+=("$bin/$name")
-  done
+  done <<'EOF'
+barking-node x86_64 %%barking-node x86_64%%
+barking-gate x86_64 %%barking-gate x86_64%%
+barking-agent x86_64 %%barking-agent x86_64%%
+barking-node aarch64 %%barking-node aarch64%%
+barking-gate aarch64 %%barking-gate aarch64%%
+barking-agent aarch64 %%barking-agent aarch64%%
+EOF
   rm -rf "$work"
   put /etc/barking/barking-node.toml <<'EOF'
 %%FILE barking-node.toml%%
@@ -260,7 +248,7 @@ EOF
 
   step="making the identities"
   local text node_id gate_id
-  for name in barking-node barking-gate; do
+  for name in "${programs[@]}"; do
     useradd --system --user-group --home-dir "/var/lib/$name" --shell /usr/sbin/nologin "$name"
     install -d -m 0700 -o "$name" -g "$name" "/var/lib/$name"
   done
@@ -272,22 +260,26 @@ EOF
   [[ $node_id =~ ^[A-Z2-7]+$ ]] || exit 1
   [[ $gate_id =~ ^[A-Z2-7]+$ ]] || exit 1
   put /etc/barking/identity.json <<<"{\"node_id\": \"$node_id\", \"gate_id\": \"$gate_id\"}"
-  # Not in files.sha256: the agent removes the token once it is used.
+  # Not in files.sha256: the agent replaces it, without the token, once it is
+  # enrolled. The sticky bit keeps the other files, root's, out of its reach.
   rm -f /etc/barking/agent.json
   (
     umask 077
     printf '{"api_url": "%s", "watcher_url": "%s", "token": "%s", "barking": "%s"}\n' \
       "$api_url" "$watcher_url" "$token" "$version" >/etc/barking/agent.json
   )
+  chown barking-agent: /etc/barking/agent.json
+  chgrp barking-agent /etc/barking
+  chmod 1775 /etc/barking
   sha256sum "${files[@]}" >/etc/barking/files.sha256
 
   step="starting the services"
   systemctl daemon-reload
-  systemctl enable --now barking-node barking-gate barking-agent
+  systemctl enable --now "${programs[@]}"
   if ! settled; then
     # Nobody can log in to look.
     echo "barking: not healthy: $why"
-    systemctl --no-pager --lines=5 status barking-node barking-gate barking-agent || :
+    systemctl --no-pager --lines=5 status "${programs[@]}" || :
     ss -lntup || :
     exit 1
   fi

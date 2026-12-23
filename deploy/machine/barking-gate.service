@@ -7,7 +7,6 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=barking-gate
-Group=barking-gate
 ExecStart=/usr/local/bin/barking-gate run --data /var/lib/barking-gate --listen [::]:4435
 Restart=always
 RestartSec=5

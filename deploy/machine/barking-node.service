@@ -7,7 +7,6 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=barking-node
-Group=barking-node
 ExecStart=/usr/local/bin/barking-node run --config /etc/barking/barking-node.toml
 Restart=always
 RestartSec=5

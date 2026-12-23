@@ -32,6 +32,48 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 """
+# What a hijacked agent could do: each line is a question, tried by a unit that
+# is the agent's own but for its command. The files are left as they were.
+PROBE = """try() {
+  question="$1"
+  shift
+  if "$@" >/run/probe/last 2>&1; then echo "$question: yes"; else echo "$question: no"; fi
+}
+replace() { mv "$1" "$1.moved" && mv "$1.moved" "$1"; }
+node="$(systemctl show -p MainPID --value barking-node)"
+try "start a unit" systemd-run --no-ask-password --quiet true
+try "restart the node" systemctl --no-ask-password restart barking-node
+try "signal the node" /bin/kill -0 "$node"
+for file in barking-node.toml identity.json files.sha256; do
+  try "write $file" sh -c ': >>"/etc/barking/$1"' sh "$file"
+  try "replace $file" replace "/etc/barking/$file"
+done
+try "replace agent.json" replace /etc/barking/agent.json
+try "read /etc/shadow" grep -q root /etc/shadow
+try "read /root and /home" ls /root /home/provider
+try "read the seeds" ls /var/lib/barking-gate/seeds
+try "read the node's key" cat /var/lib/barking-node/node.key
+try "count the updates" apt-get -s -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade
+echo "user: $(id -un)"
+"""
+MAY = {
+    "start a unit": "no",
+    "restart the node": "no",
+    "signal the node": "no",
+    "write barking-node.toml": "no",
+    "replace barking-node.toml": "no",
+    "write identity.json": "no",
+    "replace identity.json": "no",
+    "write files.sha256": "no",
+    "replace files.sha256": "no",
+    "replace agent.json": "yes",
+    "read /etc/shadow": "yes",
+    "read /root and /home": "yes",
+    "read the seeds": "yes",
+    "read the node's key": "no",
+    "count the updates": "yes",
+    "user": "barking-agent",
+}
 
 
 def receive():
@@ -59,6 +101,28 @@ def receive():
     def run(command):
         done = subprocess.run(command, shell=True, capture_output=True, text=True)
         return (done.stdout + done.stderr).strip()
+
+    def probe():
+        with open("/etc/systemd/system/barking-agent.service") as file:
+            unit = file.read()
+        unit = re.sub(r"(?m)^ExecStart=.*", "ExecStart=/bin/sh /run/probe/script", unit)
+        unit = re.sub(r"(?m)^Restart=.*", "Restart=no", unit)
+        unit = re.sub(
+            r"(?m)^Type=.*",
+            "Type=oneshot\nEnvironment=TMPDIR=/dev/shm\nReadWritePaths=/run/probe\n"
+            "StandardOutput=truncate:/run/probe/out",
+            unit,
+        )
+        os.makedirs("/run/probe", exist_ok=True)
+        os.chmod("/run/probe", 0o777)
+        with open("/run/probe/script", "w") as file:
+            file.write(PROBE)
+        with open("/run/systemd/system/probe.service", "w") as file:
+            file.write(unit)
+        failed = run("systemctl daemon-reload && systemctl start probe.service")
+        with open("/run/probe/out") as file:
+            answers = dict(line.strip().split(": ", 1) for line in file)
+        return {"failed": failed, **answers} if failed else answers
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -94,6 +158,8 @@ def receive():
                     "date": run("date +%Z"),
                     "cloud_init": run("cloud-init status"),
                 }
+                if not os.path.exists("/run/barking-installing"):
+                    machine["agent"] = probe()
                 write({"path": "machine", "machine": machine})
 
         def log_message(self, *_):
@@ -227,6 +293,7 @@ def problems(enrolment, record, machine, version, token, address):
             "udp dport { 4433, 4435 } accept",
         ],
     )
+    want("what the agent can do", machine["agent"], MAY)
     want("time zone", machine["date"], "UTC")
     want("cloud-init is off", "disabled" in machine["cloud_init"], True)
     for line in [

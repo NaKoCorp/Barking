@@ -6,9 +6,11 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-# root reads /etc/shadow; it keeps the right to read everything, and no other.
-# No ProtectHome and no PrivateNetwork: the agent checks /home, /root and the
-# real network.
+# Not root, which could start a unit outside of all this. It may read every
+# file, /etc/shadow among them, and nothing more. No ProtectHome and no
+# PrivateNetwork: it checks /home, /root and the real network.
+User=barking-agent
+AmbientCapabilities=CAP_DAC_READ_SEARCH
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ExecStart=/usr/local/bin/barking-agent run --config /etc/barking/agent.json
