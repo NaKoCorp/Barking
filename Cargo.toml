@@ -16,6 +16,7 @@ barking-core = { path = "crates/barking-core" }
 barking-dht = { path = "crates/barking-dht" }
 barking-gate = { path = "crates/barking-gate" }
 barking-hybrid = { path = "crates/barking-hybrid" }
+barking-machine = { path = "crates/barking-machine" }
 barking-net = { path = "crates/barking-net" }
 barking-node = { path = "crates/barking-node" }
 barking-packet = { path = "crates/barking-packet" }

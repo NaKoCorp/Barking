@@ -30,6 +30,7 @@ Le code se partage selon une ligne : ce qui se passe sur votre appareil, et ce q
 | [`barking-cli`](../../../crates/barking-cli) | Le client en ligne de commande `barking`, avec deux transports : les fichiers `.pkt` et le réseau (`barking sync`). Aussi `barking census`, qui parcourt le réseau pour la carte publique. | `barking-core`, `barking-dht`, `barking-net`, `barking-proto` |
 | [`barking-node`](../../../crates/barking-node) | Le nœud relais : stockage SQLite, règles de dépôt et de récupération, limites anti-abus, serveur QUIC, réplication entre nœuds, abonnements de réveil. | `barking-dht`, `barking-packet`, `barking-proto` |
 | [`barking-push`](../../../crates/barking-push) | Le relais de push sans état : il ouvre les jetons de réveil scellés que lui transmettent les nœuds, en limite le débit par appareil et les confie à APNs. Il ne stocke rien. | `barking-proto` |
+| [`barking-machine`](../../../crates/barking-machine) | Les formats signés d'une machine hébergée : ses rapports, son inventaire et son enrôlement, et leurs signatures. Des données seulement, ni réseau ni stockage. | aucune |
 | [`barking-ffi`](../../../crates/barking-ffi) | Les bindings UniFFI du cœur et de la couche réseau pour les apps mobiles. Chaque fonction exportée est bloquante et ne laisse jamais une panique passer côté Swift. | `barking-core`, `barking-net`, `barking-proto` |
 
 Toutes les crates partagent la version du workspace et la licence AGPL-3.0-only, et aucune n'est publiée sur crates.io.
