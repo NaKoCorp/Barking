@@ -192,6 +192,11 @@ enum AccessibilityProbe {
     }
 
     static func element(labelled label: String, in view: some View) -> NSObject? {
+        find(label, in: host(view))
+    }
+
+    /// The view on a screen of its own, for several `find`s.
+    static func host(_ view: some View) -> UIView {
         enable()
         let host = UIHostingController(rootView: view)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -199,7 +204,7 @@ enum AccessibilityProbe {
         window.makeKeyAndVisible()
         host.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        return find(label, in: host.view)
+        return host.view
     }
 
     static func find(_ label: String, in o: NSObject) -> NSObject? {

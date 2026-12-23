@@ -102,6 +102,7 @@ final class TourUITests: XCTestCase {
         // Encrypted PDF password sheet.
         let pdf = app.buttons[L.pdf]
         if pdf.waitForExistence(timeout: 5) {
+            pdf.scroll(above: app.descendants(matching: .any)["phrase.wroteItDown"], in: app)
             pdf.tap()
             let pw = app.secureTextFields["pdf.password"]
             if pw.waitForExistence(timeout: 5) {
@@ -154,6 +155,11 @@ final class TourUITests: XCTestCase {
             snap(app, "lock-identity")
             app.buttons["lock.continue"].tap()
         }
+        // The end of creation, with its facts.
+        let start = app.buttons["ready.later"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "no ready page")
+        snap(app, "ready", numbered: false)
+        start.tap()
         // The card opened at launch shows its Add button once the chats are up.
         _ = app.buttons[L.add].waitForExistence(timeout: 10)
         snap(app, "add-contact-from-link")

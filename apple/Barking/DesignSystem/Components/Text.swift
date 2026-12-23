@@ -208,7 +208,7 @@ struct StatusDot: View {
 #if DEBUG
 #Preview("Text") {
     PreviewMatrix {
-        Eyebrow("step 2 of 3")
+        Eyebrow("welcome")
         SectionLabel("Appearance")
         FlowLayout {
             Tag("this device", style: .accent)

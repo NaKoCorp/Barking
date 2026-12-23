@@ -33,6 +33,8 @@ final class RootController {
     /// Inactive counts as in front: an owner check just before (a prompt
     /// makes the scene inactive) must not refuse the root's unlock.
     var mayPrompt: @MainActor () -> Bool = { UIApplication.shared.applicationState != .background }
+    /// Whether the app is in front for good, not on its way back.
+    var isInFront: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
     /// The app lock: never prompt while its cover is up.
     weak var lock: LockController?
     /// The owner was just checked (the app lock's cover lifted): the root
@@ -85,20 +87,39 @@ final class RootController {
             return nil
         }
         await guardian.lock(core)
+        return await open(core).outcome
+    }
+
+    /// Opens the root behind Face ID or the passcode. `closed`: the app was
+    /// left meanwhile, and `backgrounded` may have run before the key got
+    /// there, so it is forgotten again.
+    private func open(_ core: CoreService) async -> (outcome: RootGuard.Unlock, closed: Bool) {
         let outcome = await guardian.unlock(core, reason: Self.reason)
         apply(outcome)
+        let left = !mayPrompt()
+        if left { await guardian.lock(core) }
         await refresh(core)
-        return outcome
+        return (outcome, left)
+    }
+
+    /// Opens the identity that `backgrounded` closed, once the app is back.
+    /// False when refused there; left meanwhile, it waits for the next return.
+    func reopenInFront(_ core: CoreService) async -> Bool {
+        while true {
+            while !isInFront() {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+            }
+            let isOpen = await unlockOnDemand(core)
+            if mayPrompt() { return isOpen }
+        }
     }
 
     /// An operation found the root locked: Face ID now, whatever an
     /// earlier cancel did. `false` keeps the operation's `RootLocked`.
     func unlockOnDemand(_ core: CoreService) async -> Bool {
         guard canPrompt else { return false }
-        let outcome = await guardian.unlock(core, reason: Self.reason)
-        apply(outcome)
-        await refresh(core)
-        return outcome == .unlocked || outcome == .notNeeded
+        let (outcome, closed) = await open(core)
+        return !closed && (outcome == .unlocked || outcome == .notNeeded)
     }
 
     private var canPrompt: Bool { mayPrompt() && lock?.locked != true }
@@ -113,9 +134,11 @@ final class RootController {
         }
     }
 
-    /// Reads the state again (Security settings shows it).
-    func refresh(_ core: CoreService) async {
-        guard let state = try? await core.rootState() else { return }
+    /// Reads the state again (Security settings shows it). Nil when it could
+    /// not be read: `status` is then the last one known.
+    @discardableResult
+    func refresh(_ core: CoreService) async -> Status? {
+        guard let state = try? await core.rootState() else { return nil }
         switch state {
         case RootState.none: status = .notHeld
         case .unprotected: status = .unprotected
@@ -124,6 +147,7 @@ final class RootController {
             let missing = keyGone ? true : await guardian.keyMissing(core)
             status = missing ? .keyMissing : .locked
         }
+        return status
     }
 
     /// Whether the phone has a passcode (the screen says why it is not protected).

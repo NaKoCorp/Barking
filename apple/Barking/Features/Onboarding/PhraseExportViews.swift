@@ -7,9 +7,12 @@ struct PhraseExportButtons: View {
     let words: [String]
     @State private var pdfSheet = false
     @State private var failed = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack(spacing: 10) {
+        // One above the other when half a line would cut the words.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
             button("Print", icon: "print") {
                 guard await Self.owner() else { return }
                 Self.print(words: words)

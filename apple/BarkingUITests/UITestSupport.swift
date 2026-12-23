@@ -118,6 +118,17 @@ extension XCUIElement {
 }
 
 extension XCUIElement {
+    /// Scrolls until this element is whole above the pinned `bar`: half under
+    /// it, it is said hittable and the bar takes the tap. The drag starts high,
+    /// where neither the bar nor the keyboard is.
+    func scroll(above bar: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<12 where frame.maxY > bar.frame.minY {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+            waitUntilStill()
+        }
+    }
+
     var hasKeyboardFocus: Bool { (value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
 
     /// Scrolls the field out from under the keyboard's call-to-action bar,
@@ -169,12 +180,26 @@ func openSamChat(_ app: XCUIApplication, file: StaticString = #filePath, line: U
 /// Creates an identity through the onboarding and lands on the chats.
 @MainActor
 func onboard(_ app: XCUIApplication, confirm: Bool = true) throws {
-    app.buttons["Create my identity"].firstMatch.tap()
+    try createToReady(app, confirm: confirm)
+    app.buttons["ready.later"].tap()
+    XCTAssertTrue(app.buttons["New message"].waitForExistence(timeout: 10))
+}
+
+/// From Welcome to the phrase screen, in any language.
+@MainActor
+func createIdentity(_ app: XCUIApplication) {
+    app.buttons["welcome.create"].tap()
     let name = app.textFields["create.name"]
     XCTAssertTrue(name.waitForExistence(timeout: 5))
     name.tap()
     name.typeText("Alice")
-    app.buttons["Create my identity"].firstMatch.tap()
+    app.buttons["create.create"].tap()
+}
+
+/// Creates an identity up to the last page of the onboarding.
+@MainActor
+func createToReady(_ app: XCUIApplication, confirm: Bool = true) throws {
+    createIdentity(app)
     XCTAssertTrue(app.staticTexts["Your recovery phrase"].waitForExistence(timeout: 10))
     var words: [Int: String] = [:]
     for i in 1...24 {
@@ -182,9 +207,7 @@ func onboard(_ app: XCUIApplication, confirm: Bool = true) throws {
         if index.exists { words[i] = index.label }
     }
     XCTAssertEqual(words.count, 24)
-    let wrote = app.descendants(matching: .any)["phrase.wroteItDown"]
-    while !wrote.isHittable { app.swipeUp() }
-    wrote.tap()
+    app.descendants(matching: .any)["phrase.wroteItDown"].tap()
     app.buttons["Continue"].tap()
     if confirm {
         for q in 0..<3 {
@@ -198,7 +221,7 @@ func onboard(_ app: XCUIApplication, confirm: Bool = true) throws {
         app.buttons["Later"].tap()
     }
     passLockStep(app)
-    XCTAssertTrue(app.buttons["New message"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["ready.later"].waitForExistence(timeout: 10), "no ready page")
 }
 
 /// The lock step after the phrase (create and recover): the UI tests run

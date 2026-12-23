@@ -1,6 +1,7 @@
 import BarkingKit
 import Foundation
 import Observation
+import SwiftUI
 import UIKit
 
 /// What the restore screen shows.
@@ -50,10 +51,10 @@ extension RestoreState {
 /// memory only; whether it was confirmed is a plain flag (no secret).
 @MainActor @Observable
 final class OnboardingModel {
-    enum Step: Hashable { case create, phrase, confirm, existing, recover, link, restoreResult, lock }
+    enum Step: Hashable { case create, phrase, confirm, existing, recover, link, restoreResult, lock, ready }
 
-    /// What follows the lock step: the app (a new identity) or the restore
-    /// of the contacts (a recovered one).
+    /// What follows the lock step: the ready page (a new identity) or the
+    /// restore of the contacts (a recovered one).
     enum AfterLock { case ready, restore }
 
     /// The identity the lock step protects, and what comes after it.
@@ -64,6 +65,51 @@ final class OnboardingModel {
     func lock(_ core: CoreService, then: AfterLock) {
         locking = (core, then)
         path.append(.lock)
+    }
+
+    /// What the ready page says; nil before it.
+    private(set) var readyFacts: ReadyFacts?
+
+    /// The lock step of a new identity is done: the page that ends its
+    /// creation, once, with what is true now.
+    func showReady(lock: ReadyFacts.Lock) {
+        guard path.last == .lock else { return }
+        readyFacts = ReadyFacts(origin: .created, phrase: phraseConfirmed ? .checked : .notChecked, lock: lock)
+        path.append(.ready)
+    }
+
+    /// Back on the ready page: the passcode may have gone meanwhile.
+    func updateReady(lock: ReadyFacts.Lock) {
+        guard path.last == .ready, let facts = readyFacts else { return }
+        readyFacts = ReadyFacts(origin: facts.origin, phrase: facts.phrase, lock: lock)
+    }
+
+    /// The identity to close as the app goes to `phase`: from the lock step,
+    /// which opens it, until the app is ready and closes it itself. Not when
+    /// the app is only inactive: the Face ID prompt makes it so. A read of
+    /// the backup under way keeps what it opened; the next one opens the
+    /// identity again (`reopen`).
+    func identityToClose(on phase: ScenePhase) -> CoreService? {
+        guard phase == .background, let core = locking?.core else { return nil }
+        closed = true
+        return core
+    }
+
+    /// The identity was closed since the lock step.
+    @ObservationIgnored private var closed = false
+
+    /// The button of the lock step was tapped: it closes the identity and
+    /// asks for it itself. Refused there, nothing asks again without a tap;
+    /// left from now on, the identity is closed anew.
+    func lockStarted() { closed = false }
+
+    /// Opens the closed identity once the app is in front; false when refused.
+    @ObservationIgnored var reopen: (CoreService) async -> Bool = { _ in true }
+
+    /// A button of the ready page: "Add a contact" or "Later".
+    func leaveReady(adding: Bool, exits: RestoreExits) {
+        guard let core = locking?.core else { return }
+        leave(core, adding: adding, exits: exits)
     }
 
     static let confirmedKey = "barking.phraseConfirmed"
@@ -237,8 +283,9 @@ final class OnboardingModel {
         }
     }
 
-    /// What leaves the restore screen: the app becoming ready, the add sheet,
-    /// the notification prompt (now, or once the add sheet is gone).
+    /// What leaves the restore screen or the ready page: the app becoming
+    /// ready, the add sheet, the notification prompt (now, or once the add
+    /// sheet is gone).
     struct RestoreExits {
         var becomeReady: (CoreService) -> Void
         var requestAddContact: () -> Void
@@ -251,8 +298,7 @@ final class OnboardingModel {
     /// pending there is nothing to say: straight to ready.
     func recovered(_ core: CoreService, exits: RestoreExits) async {
         guard await startRestore(core: core) else {
-            exits.becomeReady(core)
-            exits.askNotifications(core)
+            leave(core, adding: false, exits: exits)
             return
         }
     }
@@ -265,11 +311,20 @@ final class OnboardingModel {
         case .retry:
             _ = await retryRestore()
         case .addContact:
-            exits.becomeReady(core)
+            leave(core, adding: true, exits: exits)
+        case .continue, .later, .continueWithout:
+            leave(core, adding: false, exits: exits)
+        }
+    }
+
+    /// The app opens, on the add sheet if asked. The notification prompt
+    /// comes last, and never over that sheet.
+    private func leave(_ core: CoreService, adding: Bool, exits: RestoreExits) {
+        exits.becomeReady(core)
+        if adding {
             exits.requestAddContact()
             exits.askNotificationsAfterSheet(core)
-        case .continue, .later, .continueWithout:
-            exits.becomeReady(core)
+        } else {
             exits.askNotifications(core)
         }
     }
@@ -288,21 +343,46 @@ final class OnboardingModel {
             self.path.append(.restoreResult)
         }
         defer { slow.cancel() }
-        let shown = await runRestore(core)
+        restoreState = await readBackup(core)
+        let shown = restoreState != nil
         if shown, path.last != .restoreResult { path.append(.restoreResult) }
         return shown
     }
 
     /// "Try again" on the Unreachable screen: the same call, the same screen.
+    /// Without an answer (the identity stayed closed), the screen comes back
+    /// as it was: a search shows no button.
     func retryRestore() async -> Bool {
         guard let core = restoredCore else { return false }
+        let before = restoreState
         restoreState = .searching
-        return await runRestore(core)
+        restoreState = await readBackup(core) ?? before
+        return restoreState != nil
     }
 
-    private func runRestore(_ core: CoreService) async -> Bool {
-        restoreState = await RestoreState.outcome { try await core.restoreContacts() }
-        return restoreState != nil
+    /// Nil when no restore is pending, or the identity stayed closed.
+    private func readBackup(_ core: CoreService) async -> RestoreState? {
+        var answer: RestoreState?
+        repeat {
+            guard await openIfClosed(core) else { return nil }
+            answer = await RestoreState.outcome { try await core.restoreContacts() }
+            // Closed just before the read: the core found no root, which is
+            // not "no restore pending". Once open, it is asked again.
+        } while answer == nil && closed
+        return answer
+    }
+
+    /// Reading the backup needs the identity open, and the core does not ask
+    /// for it: without it, it answers as a device that does not hold it.
+    private func openIfClosed(_ core: CoreService) async -> Bool {
+        guard closed else { return true }
+        // Before the wait: the app left meanwhile closes it again, and counts.
+        closed = false
+        guard await reopen(core) else {
+            closed = true
+            return false
+        }
+        return true
     }
 
     func recover() async -> CoreService? {

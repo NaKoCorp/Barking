@@ -66,7 +66,6 @@
 "My identity" = "Mon identité";
 "NEW_MESSAGE" = "Nouveau message";
 "Network" = "Réseau";
-"Never in a screenshot or a notes app. Recovering does not restore contacts or message history." = "Jamais dans une capture d’écran ni une app de notes. La restauration ne récupère ni les contacts ni l’historique.";
 "New message" = "Nouveau message";
 "No central server" = "Aucun serveur central";
 "No chats yet" = "Aucune discussion";
@@ -135,7 +134,6 @@
 "added %@" = "ajouté %@";
 "added by hand" = "ajouté à la main";
 "by NakoCorp · AGPL-3.0" = "par NakoCorp · AGPL-3.0";
-"confirm" = "confirmation";
 "delivered" = "distribué";
 "fingerprint" = "empreinte";
 "from a contact's card" = "carte d’un contact";
@@ -144,7 +142,6 @@
 "not verified" = "non vérifié";
 "receive, write, send" = "recevoir, écrire, envoyer";
 "sent" = "envoyé";
-"step 2 of 3" = "étape 2 sur 3";
 "this device" = "cet appareil";
 "verified" = "vérifié";
 "welcome" = "bienvenue";
@@ -952,7 +949,6 @@
 "Your identity is locked: the key that opened it on this iPhone is gone." = "Ton identité est verrouillée : la clé qui l’ouvrait sur cet iPhone a disparu.";
 
 /* Onboarding › lock step: Face ID explained before its system prompt. */
-"step 3 of 3" = "étape 3 sur 3";
 "Lock your identity on this iPhone" = "Verrouille ton identité sur cet iPhone";
 "Lock your identity" = "Verrouiller ton identité";
 "Use Face ID" = "Utiliser Face ID";
@@ -1234,3 +1230,27 @@
 "Your contacts, if you had turned on their backup" = "Tes contacts, si tu avais activé leur sauvegarde";
 "Your history does not come back" = "Ton historique ne revient pas";
 "If you have both, use your other device: it transfers the most." = "Si tu as les deux, prends ton autre appareil : c’est lui qui transfère le plus.";
+
+/* The track of the onboarding: the word of each stop, then where one stands. */
+"your name" = "ton nom";
+"your phrase" = "ta phrase";
+"check" = "contrôle";
+"lock" = "verrou";
+"step %lld of %lld" = "étape %1$lld sur %2$lld";
+"Step %lld of %lld: %@" = "Étape %1$lld sur %2$lld : %3$@";
+
+/* Creating an identity: the card as it is typed, the 24 words. */
+"What your contacts will see" = "Ce que tes contacts verront";
+"Never in a screenshot or a notes app. The words bring back your identity; your contacts too if you turn on their backup." = "Jamais dans une capture d’écran ni une app de notes. Les mots ramènent ton identité ; tes contacts aussi si tu actives leur sauvegarde.";
+
+/* The last page of the onboarding, and what is true of the identity. */
+"Your identity is ready" = "Ton identité est prête";
+"Created on this iPhone" = "Créée sur cet iPhone";
+"Linked to your identity" = "Lié à ton identité";
+"Phrase written down and checked" = "Phrase notée et contrôlée";
+"Phrase not checked yet" = "Phrase pas encore contrôlée";
+"Locked with Face ID" = "Verrouillée avec Face ID";
+"Locked with Touch ID" = "Verrouillée avec Touch ID";
+"Locked with Optic ID" = "Verrouillée avec Optic ID";
+"Locked with the iPhone passcode" = "Verrouillée avec le code de l’iPhone";
+"Protected like the phone’s data" = "Protégée comme les données du téléphone";

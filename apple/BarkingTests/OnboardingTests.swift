@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Barking
@@ -136,6 +137,29 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(PhraseConfirmView.columns(for: .xxLarge), 2)
         XCTAssertEqual(PhraseConfirmView.columns(for: .xxxLarge), 2)
         XCTAssertEqual(PhraseConfirmView.columns(for: .accessibility3), 2)
+    }
+
+    /// A word of 8 letters, the longest, and its number fit one line of the
+    /// narrowest iPhone at every size: a word cut in two is copied wrong.
+    func testAPhraseWordStaysOnOneLine() throws {
+        let sizes: [(DynamicTypeSize, UIContentSizeCategory)] = [
+            (.large, .large), (.xLarge, .extraLarge), (.xxLarge, .extraExtraLarge), (.xxxLarge, .extraExtraExtraLarge),
+            (.accessibility1, .accessibilityMedium), (.accessibility5, .accessibilityExtraExtraExtraLarge),
+        ]
+        for (size, category) in sizes {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            func width(_ text: String, _ points: CGFloat, _ style: UIFont.TextStyle) throws -> CGFloat {
+                let font = try XCTUnwrap(UIFont(name: "FiraCode-Regular", size: points))
+                let scaled = UIFontMetrics(forTextStyle: style).scaledFont(for: font, compatibleWith: traits)
+                return (text as NSString).size(withAttributes: [.font: scaled]).width
+            }
+            let columns = CGFloat(PhraseWordsGrid.columns(for: size))
+            // 375 pt less the screen's gutters, the card's padding, the gaps and the tile's padding.
+            let room = (375 - 2 * Space.gutter - 24 - (columns - 1) * 8) / columns - 16
+            let number = try width("24", 10.5, .caption2)
+            let word = try width("category", 13, .footnote)
+            XCTAssertLessThanOrEqual(number + 4 + word, room, "\(size)")
+        }
     }
 
     /// Review B4 #2: a paste says what it found, and a numbered list works.
@@ -398,6 +422,145 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertEqual(m.restoreState, .noBackup)
         XCTAssertEqual(device.restoreDeadlines.count, 2)
         XCTAssertEqual(out.events, [])
+    }
+
+    /// The app left on the result screen closed the identity, which reading
+    /// the backup needs: "Try again" opens it first. Refused, the screen
+    /// stays as it was, and the next try asks again.
+    func testRetryOpensTheIdentityClosedMeanwhile() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        var allowed = false, asked = 0
+        m.reopen = { _ in asked += 1; return allowed }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(asked, 0)
+        XCTAssertNotNil(m.identityToClose(on: .background))
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(device.restoreDeadlines.count, 1, "nothing is read with the identity closed")
+        allowed = true
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [])
+    }
+
+    /// Left between Face ID and the reading of the backup: the core finds no
+    /// root and says so. The restore waits for the identity, it is not skipped.
+    func testARestoreStartedWhileClosedWaitsForTheIdentity() async {
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotAdmin
+        device.restoreAnswers = [.found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        m.reopen = { _ in device.restoreError = nil; return true }
+        m.lock(core, then: .restore)
+        XCTAssertNotNil(m.identityToClose(on: .background))
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [], "the result is shown before the app opens")
+    }
+
+    /// Runs `before` ahead of each reading of the backup.
+    private struct BeforeRestore: CallRunner {
+        let before: @MainActor @Sendable () -> Void
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            if name == "restore" { await before() }
+            return try body()
+        }
+    }
+
+    /// The same, closed as the reading starts: asked again once open.
+    func testARestoreClosedAsItStartsIsAskedAgain() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.found(contacts: 2)]
+        let m = model(), out = Exits()
+        var left = false
+        let core = CoreService(device: device, runner: BeforeRestore {
+            guard !left else { return }
+            left = true
+            device.restoreError = BarkingError.NotAdmin
+            _ = m.identityToClose(on: .background)
+        })
+        m.reopen = { _ in device.restoreError = nil; return true }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(device.restoreDeadlines.count, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+        XCTAssertEqual(out.events, [])
+    }
+
+    /// Left again while "Try again" opens the identity: that closing counts
+    /// too, and the backup is read once the identity is open.
+    func testAClosingDuringTheReopeningIsNotLost() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        var asked = 0
+        m.reopen = { _ in
+            asked += 1
+            if asked == 1 { _ = m.identityToClose(on: .background) }
+            device.restoreError = asked == 1 ? BarkingError.NotAdmin : nil
+            return true
+        }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        _ = m.identityToClose(on: .background)
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+    }
+
+    /// "Try again", closed as the reading starts, then refused: the screen
+    /// comes back with its buttons, never the search without end.
+    func testARefusalOnTheSecondPassOfARetryBringsTheScreenBack() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable]
+        let m = model(), out = Exits()
+        var reads = 0, asked = 0
+        let core = CoreService(device: device, runner: BeforeRestore {
+            reads += 1
+            guard reads == 2 else { return }
+            device.restoreError = BarkingError.NotAdmin
+            _ = m.identityToClose(on: .background)
+        })
+        m.reopen = { _ in asked += 1; return false }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(out.events, [])
+    }
+
+    /// Any answer that says nothing leaves the result screen as it was.
+    func testARetryWithoutAnAnswerKeepsTheScreen() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable]
+        let m = model(), out = Exits(), core = core(device)
+        await m.recovered(core, exits: out.exits)
+        device.restoreError = BarkingError.NotAdmin
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(m.restoreState, .unreachable)
+    }
+
+    /// Left on the lock step before its button, then Face ID cancelled there:
+    /// the answer was just given, nothing asks again.
+    func testACancelledLockStepIsNotAskedAgain() async {
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotAdmin
+        let m = model(), out = Exits(), core = core(device)
+        var asked = 0
+        m.reopen = { _ in asked += 1; return false }
+        m.lock(core, then: .restore)
+        _ = m.identityToClose(on: .background)
+        m.lockStarted()
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(out.events, ["ready", "notify"])
     }
 
     /// « Ajouter un contact »: ready, then the add sheet; the notification

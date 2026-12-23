@@ -144,6 +144,75 @@ final class OnboardingUITests: XCTestCase {
         XCTAssertTrue(value.contains("zzzz") && value.contains("Not in the word list"), "value: \(value)")
     }
 
+    /// The phrase screen shows its checkbox and Continue at once, on every
+    /// iPhone: the words above them scroll, they do not. No picture there.
+    func testThePhraseBarIsAlwaysInSight() throws {
+        for language in ["en", "fr"] {
+            let app = XCUIApplication.fresh(language: language)
+            app.launch()
+            createIdentity(app)
+            let wrote = app.descendants(matching: .any)["phrase.wroteItDown"]
+            XCTAssertTrue(wrote.waitForExistence(timeout: 10))
+            let next = app.buttons["phrase.continue"]
+            XCTAssertTrue(wrote.isHittable, "the checkbox in \(language)")
+            XCTAssertTrue(next.isHittable, "Continue in \(language)")
+            XCTAssertFalse(next.isEnabled, "Continue waits for the checkbox")
+            XCTAssertEqual(app.images.matching(NSPredicate(format: "label CONTAINS '24'")).count, 0, "a scene before the words")
+            wrote.tap()
+            XCTAssertTrue(next.waitUntil({ $0.isEnabled }))
+            app.terminate()
+        }
+    }
+
+    /// With the keyboard up, each field stays in sight, and the card below
+    /// follows what is typed.
+    func testTheCardFollowsTheFields() throws {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        app.buttons["welcome.create"].tap()
+        let name = app.textFields["create.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        let card = app.descendants(matching: .any)["create.card"].firstMatch
+        let create = app.buttons["create.create"]
+        XCTAssertFalse(card.label.contains("Alice"))
+        for (field, text) in [(name, "Alice"), (app.textFields["create.deviceName"], " de poche")] {
+            field.scroll(above: create, in: app)
+            field.tap()
+            field.typeText(text)
+            XCTAssertTrue(field.hasKeyboardFocus)
+            XCTAssertTrue(field.isHittable, "\(field) is covered")
+            XCTAssertTrue(card.label.contains(text.trimmingCharacters(in: .whitespaces)), card.label)
+        }
+    }
+
+    /// The last page says what is true, with the check done or put off; the
+    /// app opens only from its buttons, or at the next launch.
+    func testTheReadyPageEndsCreation() throws {
+        for (confirm, phrase) in [(true, "Phrase written down and checked"), (false, "Phrase not checked yet")] {
+            let app = XCUIApplication.fresh()
+            app.launch()
+            try createToReady(app, confirm: confirm)
+            for fact in ["Created on this iPhone", phrase, "Protected like the phone’s data"] {
+                XCTAssertTrue(app.staticTexts[fact].exists, fact)
+            }
+            XCTAssertFalse(app.tabBars.firstMatch.exists)
+            app.terminate()
+            let again = XCUIApplication.isolated()
+            again.launchArguments = ["-AppleLanguages", "(en)", "-BarkingUITestNoAnimations"]
+            again.launch()
+            XCTAssertTrue(again.buttons["New message"].waitForExistence(timeout: 10), "the next launch opens the app")
+            again.terminate()
+        }
+    }
+
+    func testAddAContactFromTheReadyPage() throws {
+        let app = XCUIApplication.fresh()
+        app.launch()
+        try createToReady(app, confirm: false)
+        app.buttons["ready.add"].tap()
+        XCTAssertTrue(app.navigationBars["Add a contact"].waitForExistence(timeout: 10))
+    }
+
     func testLaterKeepsTheBanner() throws {
         let app = XCUIApplication.fresh()
         app.launch()
@@ -678,6 +747,7 @@ final class PhraseExportUITests: XCTestCase {
         app.buttons["Create my identity"].firstMatch.tap()
         let pdf = app.buttons["Encrypted PDF"]
         XCTAssertTrue(pdf.waitForExistence(timeout: 10))
+        pdf.scroll(above: app.descendants(matching: .any)["phrase.wroteItDown"], in: app)
         pdf.tap()
         let field = app.secureTextFields["pdf.password"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -831,7 +901,12 @@ final class SecurityUITests: XCTestCase {
 
 @MainActor
 final class SafetyCodeUITests: XCTestCase {
-    override func setUp() { continueAfterFailure = false }
+    /// The exclusion screens launch the app three times, up to a minute each
+    /// on a slow CI runner: more than the UI plan's two minutes.
+    override func setUp() {
+        continueAfterFailure = false
+        executionTimeAllowance = 240
+    }
 
     /// Opens Sam's safety code (Sam is seeded).
     private func openSafetyCode(extra: [String] = []) throws -> XCUIApplication {

@@ -235,6 +235,10 @@ jobs:
     # and a couple of 120 s hangs (the plan's per-test allowance, serial UI tests
     # with one retry).
     timeout-minutes: 105
+    # One boot for the whole job: shut down between the steps, the simulator
+    # came back cold and the first UI test timed out launching the app.
+    env:
+      BARKING_SIM_KEEP: 1
     permissions:
       contents: read
     steps:
