@@ -173,7 +173,8 @@ final class SkyTests: XCTestCase {
         let fallen = after.filter { $0.value == .ahead }.keys
         XCTAssertTrue(drawing.instants.contains { time in
             let then = kinds(drawing.dots(at: time))
-            return fallen.filter { then[$0] == .route }.count >= 10
+            let lit = fallen.filter { cell in then[cell] == .route }
+            return lit.count >= 10
         }, "the path was never travelled")
     }
 
@@ -215,6 +216,53 @@ final class SkyTests: XCTestCase {
         XCTAssertTrue(drawing.field(width: drawing.cols).contains { $0.x == lit.x && $0.y == lit.y && $0.kind == .star })
         XCTAssertNil(drawing.twinkle(at: 0.5))
         XCTAssertNil(drawing.twinkle(at: .infinity))
+    }
+
+    /// A drawing built from values, as one from a file: a phone, a path to a
+    /// relay, a copy that goes into it, a plate and a key.
+    func testADrawingFromValues() async throws {
+        let cells: [SkyDrawing.Cell] = [
+            .init(x: 10, y: 5, kind: .phone, before: nil, t: nil, u: nil),
+            .init(x: 11, y: 5, kind: .route, before: nil, t: 40, u: nil),
+            .init(x: 12, y: 5, kind: .route, before: nil, t: 80, u: nil),
+            .init(x: 14, y: 5, kind: .kept, before: .relay, t: nil, u: 120),
+        ]
+        let copy = SkyDrawing.Block(steps: [.init(x: 11, y: 5, t: 40, hidden: nil), .init(x: 12, y: 5, t: 80, hidden: nil)],
+                                    arrivals: [120])
+        let drawing = SkyDrawing(cols: 24, rows: 11, cells: cells, blocks: [copy],
+                                 covered: Set(cells.map { SkyDrawing.Place(x: $0.x, y: $0.y) }), seed: 1, density: 0)
+        XCTAssertEqual(drawing.instants, [0.04, 0.08, 0.12])
+        XCTAssertEqual(kinds(drawing.dots(at: 0)),
+                       [Cell(10, 5): .phone, Cell(11, 5): .ahead, Cell(12, 5): .ahead, Cell(14, 5): .relay])
+        XCTAssertEqual(drawing.dots(at: 0.08).filter { $0.kind == .message }.count, 4)
+        XCTAssertEqual(kinds(drawing.still()),
+                       [Cell(10, 5): .phone, Cell(11, 5): .route, Cell(12, 5): .route, Cell(14, 5): .kept])
+        XCTAssertEqual(drawing.field(width: 24).count, 24 * 11 - 4)
+
+        let size = SkyPlate.size(of: "Léa", typeSize: .large)
+        let plate = SkyPlate(text: "Léa", frame: CGRect(x: 36, y: 28, width: size.width + 12, height: 16))
+        XCTAssertNil(SkyPlate.width(for: [plate.frame.offsetBy(dx: 0, dy: -12)], over: drawing), "over the phone")
+        XCTAssertEqual(SkyPlate.width(for: [plate.frame], over: drawing), 96)
+        func sky(_ plates: [SkyPlate]) -> some View {
+            VStack {
+                SkyPicture(drawing: drawing, time: .infinity, play: .once, plates: plates)
+                SkyKey(entries: [.init(kind: .kept, name: nil, text: "relay"), .init(kind: .picto, name: "key", text: "key")])
+            }
+        }
+        let with = try window(sky([plate]), width: 200, height: 160)
+        let without = try window(sky([]), width: 200, height: 160)
+        defer { with.isHidden = true; without.isHidden = true }
+        try await until("the plate is not drawn") { self.pixels(with) != self.pixels(without) }
+    }
+
+    /// Blanche blinks in a cycle that repeats, in her own pose only.
+    func testBlancheBlinksOnlyWhenRepeating() throws {
+        let mascot = try XCTUnwrap(try scene("route").mascot)
+        XCTAssertEqual(mascot.drawing(at: 2.05, play: .repeats, pose: nil), "sitting-blink")
+        XCTAssertEqual(mascot.drawing(at: 2.7, play: .repeats, pose: "sitting"), "sitting-wag")
+        XCTAssertEqual(mascot.drawing(at: 2.05, play: .once, pose: nil), "sitting")
+        XCTAssertEqual(mascot.drawing(at: 2.05, play: .repeats, pose: "worried"), "worried")
+        XCTAssertEqual(mascot.drawing(at: .infinity, play: .repeats, pose: nil), "sitting")
     }
 
     // MARK: Colours
@@ -386,23 +434,48 @@ final class SkyTests: XCTestCase {
         XCTAssertNil(SkyPlate.width(for: [relay.union(relay.offsetBy(dx: 0, dy: 12))], over: route.drawing))
     }
 
+    /// The plates kept from one `body` to the next follow what they are for.
+    func testMeasuredPlatesFollowTheirScene() throws {
+        let (words, route) = (try scene("words"), try scene("route"))
+        let measured = SkyMeasuredPlates()
+        let asked: [(SkyScene, Locale, DynamicTypeSize)] = [(words, en, .large), (words, en, .large), (words, fr, .large),
+                                                            (words, fr, .xxxLarge), (route, fr, .xxxLarge), (route, fr, .large)]
+        for (scene, locale, size) in asked {
+            let (plates, width) = measured.plates(of: scene, locale: locale, typeSize: size)
+            let fresh = SkyPlate.placed(of: scene, locale: locale, typeSize: size)
+            XCTAssertEqual(plates.map(\.text), fresh.map(\.text), "\(scene.id) \(size)")
+            XCTAssertEqual(plates.map(\.frame), fresh.map(\.frame), "\(scene.id) \(size)")
+            XCTAssertEqual(width, SkyPlate.width(for: fresh.map(\.frame), over: scene.drawing), "\(scene.id) \(size)")
+        }
+    }
+
     // MARK: Pause
 
     /// The button's plate hides no shape, no word and no Blanche, on every
-    /// width an iPhone gives a sky.
+    /// width an iPhone gives a sky and at every text size that keeps plates.
     func testPauseHasAClearCorner() throws {
+        let sizes: [DynamicTypeSize] = [.xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge]
         for id in ["route", "welcome-low", "relay-down"] {
             let scene = try scene(id)
-            let drawing = scene.drawing
-            let plates = SkyPlate.placed(of: scene, locale: fr, typeSize: .large).map(\.frame)
-            for cols in 81...110 {
-                let corner = SkyCorner.clear(of: drawing, plates: plates, cols: cols)
-                let plate = corner.plate(cols: cols, rows: drawing.rows)
-                let left = SkyDrawing.left(cols: cols, of: drawing.cols)
-                for cell in drawing.covered {
-                    XCTAssertFalse(plate.contains(CGPoint(x: cell.x + left, y: cell.y)), "\(id), \(cols) cells, \(corner)")
-                }
+            for size in sizes {
+                for locale in [en, fr] { checkPause(scene, locale, size) }
             }
+        }
+    }
+
+    private func checkPause(_ scene: SkyScene, _ locale: Locale, _ size: DynamicTypeSize) {
+        let drawing = scene.drawing
+        var plates = SkyPlate.placed(of: scene, locale: locale, typeSize: size).map(\.frame)
+        let needed = SkyPlate.width(for: plates, over: drawing)
+        if needed == nil { plates = [] } // the key names the shapes
+        for cols in 81...110 where CGFloat(cols) * DotSky.pitch >= needed ?? 0 {
+            let corner = SkyCorner.clear(of: drawing, plates: plates, cols: cols)
+            let left = CGFloat(SkyDrawing.left(cols: cols, of: drawing.cols))
+            let plate = corner.plate(cols: cols, rows: drawing.rows).offsetBy(dx: -left, dy: 0)
+            let points = plate.applying(CGAffineTransform(scaleX: DotSky.pitch, y: DotSky.pitch))
+            let from = "\(scene.id) \(locale.identifier) \(size), \(cols) cells, \(corner)"
+            XCTAssertFalse(drawing.covered.contains { plate.contains(CGPoint(x: $0.x, y: $0.y)) }, from)
+            XCTAssertFalse(plates.contains(where: points.intersects), from)
         }
     }
 
@@ -461,22 +534,22 @@ final class SkyTests: XCTestCase {
         let window = try window(screen(scene, .repeats), width: 335, height: 200)
         defer { window.isHidden = true }
         for (now, next) in [(names[0], names[1]), (names[1], names[0])] {
-            try await Task.sleep(for: .seconds(0.5))
+            try await until("no \(now)") { AccessibilityProbe.find(now, in: window) != nil }
             let button = try XCTUnwrap(AccessibilityProbe.find(now, in: window), now)
             XCTAssertNil(AccessibilityProbe.find(next, in: window))
             XCTAssertTrue(button.accessibilityActivate())
         }
-        try await Task.sleep(for: .seconds(0.5))
-        XCTAssertNotNil(AccessibilityProbe.find(names[0], in: window))
+        try await until("it does not play again") { AccessibilityProbe.find(names[0], in: window) != nil }
     }
 
     // MARK: On a screen
 
     /// Without a window scene nothing is drawn.
-    private func window(_ root: some View, width: CGFloat, height: CGFloat) throws -> UIWindow {
-        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+    private func window(_ root: some View, phase: ScenePhase = .active, width: CGFloat = 335, height: CGFloat = 120) throws -> UIWindow {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = UIWindow(windowScene: try XCTUnwrap(scenes.first))
         window.frame = CGRect(x: 0, y: 0, width: width, height: height)
-        window.rootViewController = UIHostingController(rootView: root.environment(\.scenePhase, .active).ignoresSafeArea())
+        window.rootViewController = UIHostingController(rootView: root.environment(\.scenePhase, phase).ignoresSafeArea())
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         return window
@@ -488,50 +561,71 @@ final class SkyTests: XCTestCase {
         }.pngData()
     }
 
+    /// Waits for a slow machine. Asleep, not in a nested run loop: a timeline
+    /// does not advance there.
+    private func until(_ failure: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(30)
+        while !condition() {
+            if Date() > deadline { return XCTFail(failure, line: line) }
+            try await Task.sleep(for: .seconds(0.05))
+        }
+    }
+
     /// Increase Contrast: no off dot and no star, only what means something.
     func testIncreaseContrastDropsTheField() async throws {
-        func picture(_ view: some View, _ contrast: UIAccessibilityContrast) async throws -> Data? {
-            let window = try window(view, width: 335, height: 200)
-            defer { window.isHidden = true }
-            window.rootViewController?.traitOverrides.accessibilityContrast = contrast
-            try await Task.sleep(for: .seconds(0.2))
-            return pixels(window)
+        let sky = try window(SkyCanvas(drawing: try scene("quiet").drawing, time: 0.2, twinkles: true), height: 200)
+        let bare = try window(Color.surface.frame(height: 41 * DotSky.pitch), height: 200)
+        defer { sky.isHidden = true; bare.isHidden = true }
+        try await until("no star is drawn") { self.pixels(sky) != self.pixels(bare) }
+        for window in [sky, bare] { window.rootViewController?.traitOverrides.accessibilityContrast = .high }
+        try await until("the field stays") { self.pixels(sky) == self.pixels(bare) }
+    }
+
+    /// `words`, whose sheet lights at `end` milliseconds and nothing else
+    /// moves, and its first and last pictures.
+    private func words(endingAt end: Int) throws -> (scene: SkyScene, first: UIWindow, last: UIWindow) {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "words", withExtension: "json"))
+        let text = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: #""at": 900"#, with: #""at": \#(end)"#)
+        let scene = try JSONDecoder().decode(SkyScene.self, from: Data(text.utf8))
+        XCTAssertEqual(scene.drawing.instants, [SkyDrawing.seconds(end)])
+        let plates = SkyPlate.placed(of: scene, locale: en, typeSize: .large)
+        func picture(_ time: TimeInterval) throws -> UIWindow {
+            try window(SkyPicture(drawing: scene.drawing, time: time, play: .once, plates: plates))
         }
-        let quiet = SkyCanvas(drawing: try scene("quiet").drawing, time: 0.2, twinkles: true)
-        let bare = Color.surface.frame(height: 41 * DotSky.pitch)
-        let (high, normal) = (try await picture(quiet, .high), try await picture(quiet, .normal))
-        let (highBare, normalBare) = (try await picture(bare, .high), try await picture(bare, .normal))
-        XCTAssertEqual(high, highBare)
-        XCTAssertNotEqual(normal, normalBare)
+        return (scene, try picture(0), try picture(.infinity))
     }
 
     /// The real view plays, ends on its still, and stays there when it goes
     /// and comes back.
     func testASceneOnScreenPlaysOnce() async throws {
         try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
-        let scene = try scene("words")
-        let still = scene.drawing.still()
-        XCTAssertNotEqual(scene.drawing.dots(at: 0), still)
-        // Asleep, not in a nested run loop: a timeline does not advance there.
-        func wait(_ seconds: TimeInterval) async throws { try await Task.sleep(for: .seconds(seconds)) }
-        let rest = try window(SkyPicture(scene: scene, time: .infinity, plates: SkyPlate.placed(of: scene, locale: en, typeSize: .large))
-            .environment(\.locale, en), width: 335, height: 120)
-        try await wait(0.2)
-        let expected = try XCTUnwrap(pixels(rest))
-        let live = try window(SkyView(scene, play: .once, showsKey: false).environment(\.locale, en), width: 335, height: 120)
-        try await wait(0.1)
-        XCTAssertNotEqual(pixels(live), expected, "the story has not begun")
-        let limit = Date().addingTimeInterval(8)
-        while pixels(live) != expected, Date() < limit { try await wait(0.2) }
-        XCTAssertEqual(pixels(live), expected, "it does not end on its still")
-        // The same view leaves the window and returns.
+        let (scene, first, last) = try words(endingAt: 4000)
+        let live = try window(SkyView(scene, play: .once, showsKey: false).environment(\.locale, en))
+        defer { for window in [first, last, live] { window.isHidden = true } }
+        try await until("the story does not begin") { self.pixels(live) == self.pixels(first) }
+        try await until("it does not end on its still") { self.pixels(live) == self.pixels(last) }
+        XCTAssertNotEqual(pixels(first), pixels(last))
+        // The same view leaves the window and returns: its first picture never does.
         let host = live.rootViewController
         live.rootViewController = UIViewController()
-        try await wait(0.2)
+        try await Task.sleep(for: .seconds(0.2))
         live.rootViewController = host
-        try await wait(0.2)
-        XCTAssertEqual(pixels(live), expected, "it plays again")
-        rest.isHidden = true
-        live.isHidden = true
+        for _ in 0..<10 {
+            XCTAssertNotEqual(pixels(live), pixels(first), "it plays again")
+            try await Task.sleep(for: .seconds(0.05))
+        }
+        try await until("the still is gone") { self.pixels(live) == self.pixels(last) }
+    }
+
+    /// Behind another app, nothing advances.
+    func testASceneWaitsInTheBackground() async throws {
+        try XCTSkipIf(UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let (scene, first, last) = try words(endingAt: 500)
+        let live = try window(SkyView(scene, play: .once, showsKey: false).environment(\.locale, en), phase: .background)
+        defer { for window in [first, last, live] { window.isHidden = true } }
+        try await until("it is not drawn") { self.pixels(live) == self.pixels(first) }
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(pixels(live), pixels(first), "it plays unseen")
+        XCTAssertNotEqual(pixels(first), pixels(last))
     }
 }

@@ -125,6 +125,34 @@ struct SkyDrawing: Equatable, Sendable {
     private let seed: Int
     private let density: Double
 
+    /// Any drawing, from a scene file or from values. `covered` keeps the
+    /// stars away from what is drawn and from the plates over it.
+    init(cols: Int, rows: Int, cells: [Cell], blocks: [Block] = [], pictos: [Picto] = [], twinkles: [Twinkle] = [],
+         covered: Set<Place>, seed: Int, density: Double) {
+        self.cols = cols
+        self.rows = rows
+        self.cells = cells
+        self.blocks = blocks
+        self.pictos = pictos
+        self.twinkles = twinkles
+        self.covered = covered
+        self.seed = seed
+        self.density = density
+        var times = Set<Int>()
+        for cell in cells {
+            if let t = cell.t { times.insert(t) }
+            if let u = cell.u { times.insert(u) }
+        }
+        for block in blocks {
+            for step in block.steps { times.insert(step.t) }
+            times.formUnion(block.arrivals)
+        }
+        for picto in pictos {
+            for change in picto.changes { times.insert(change.at) }
+        }
+        instants = times.sorted().map(Self.seconds)
+    }
+
     /// Shapes, paths and message, a dot per cell.
     func dots(at time: TimeInterval) -> [Dot] {
         let now = Self.milliseconds(time)
@@ -134,10 +162,15 @@ struct SkyDrawing: Equatable, Sendable {
             let kind = picto.kind(at: now)
             for place in picto.cells { kinds[place] = kind }
         }
-        for step in blocks.compactMap({ $0.step(at: now) }) {
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] { kinds[Place(x: step.x + dx, y: step.y + dy)] = .message }
+        for block in blocks {
+            guard let step = block.step(at: now) else { continue }
+            for y in step.y...step.y + 1 {
+                for x in step.x...step.x + 1 { kinds[Place(x: x, y: y)] = .message }
+            }
         }
-        return kinds.map { Dot(x: $0.key.x, y: $0.key.y, kind: $0.value) }.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
+        var dots: [Dot] = []
+        for (place, kind) in kinds { dots.append(Dot(x: place.x, y: place.y, kind: kind)) }
+        return dots.sorted { a, b in a.y == b.y ? a.x < b.x : a.y < b.y }
     }
 
     /// The picture the story ends on.
@@ -147,11 +180,13 @@ struct SkyDrawing: Equatable, Sendable {
     /// middle: `x` is negative on its left. Never on a covered cell.
     func field(width: Int) -> [Dot] {
         let left = Self.left(cols: width, of: cols)
-        return (0..<rows).flatMap { y in
-            (-left..<max(width, 0) - left).compactMap { x in
-                covered.contains(Place(x: x, y: y)) ? nil : Dot(x: x, y: y, kind: star(x: x, y: y) ?? .off)
+        var dots: [Dot] = []
+        for y in 0..<rows {
+            for x in -left..<max(width, 0) - left where !covered.contains(Place(x: x, y: y)) {
+                dots.append(Dot(x: x, y: y, kind: star(x: x, y: y) ?? .off))
             }
         }
+        return dots
     }
 
     /// The star lit at this time of a cycle.
@@ -192,19 +227,16 @@ extension SkyDrawing: Decodable {
     /// A resolved layout of a scene file.
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        cols = try values.decode(Int.self, forKey: .cols)
-        rows = try values.decode(Int.self, forKey: .rows)
-        seed = try values.decode(Int.self, forKey: .seed)
-        density = try values.decode(Double.self, forKey: .density)
-        cells = try values.decode([Cell].self, forKey: .cells)
-        covered = Set(try values.decode([Place].self, forKey: .covered))
-        let message = try values.decodeIfPresent(Block.self, forKey: .message)
-        blocks = [message].compactMap(\.self) + (try values.decodeIfPresent([Block].self, forKey: .copies) ?? [])
-        twinkles = try values.decode([Twinkle].self, forKey: .twinkle)
-        pictos = try values.decodeIfPresent([Picto].self, forKey: .pictos) ?? []
-        var times = Set(cells.compactMap(\.t)).union(cells.compactMap(\.u))
-        for block in blocks { times.formUnion(block.steps.map(\.t) + block.arrivals) }
-        for picto in pictos { times.formUnion(picto.changes.map(\.at)) }
-        instants = times.sorted().map(Self.seconds)
+        var blocks = try values.decodeIfPresent([Block].self, forKey: .copies) ?? []
+        if let message = try values.decodeIfPresent(Block.self, forKey: .message) { blocks.insert(message, at: 0) }
+        self.init(cols: try values.decode(Int.self, forKey: .cols),
+                  rows: try values.decode(Int.self, forKey: .rows),
+                  cells: try values.decode([Cell].self, forKey: .cells),
+                  blocks: blocks,
+                  pictos: try values.decodeIfPresent([Picto].self, forKey: .pictos) ?? [],
+                  twinkles: try values.decode([Twinkle].self, forKey: .twinkle),
+                  covered: Set(try values.decode([Place].self, forKey: .covered)),
+                  seed: try values.decode(Int.self, forKey: .seed),
+                  density: try values.decode(Double.self, forKey: .density))
     }
 }

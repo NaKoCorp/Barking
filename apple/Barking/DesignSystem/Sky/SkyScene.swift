@@ -23,7 +23,11 @@ struct SkyScene: Decodable, Sendable {
         let x, y: Int
         let frames: [Frame]
 
-        func drawing(at time: TimeInterval) -> String {
+        /// The drawing to show. Its frames are those of the scene's own pose,
+        /// and only a scene that repeats plays them.
+        func drawing(at time: TimeInterval, play: SkyPlay, pose other: String?) -> String {
+            if let other, other != pose { return other }
+            guard play == .repeats else { return pose }
             let now = SkyDrawing.milliseconds(time)
             return frames.first { Double($0.from) <= now && now < Double($0.to) }?.name ?? pose
         }
@@ -70,8 +74,12 @@ struct SkyScene: Decodable, Sendable {
         let parts = try layouts.nestedContainer(keyedBy: PartKeys.self, forKey: .compact)
         plates = try parts.decode([Plate].self, forKey: .plates)
         mascot = try parts.decodeIfPresent(Mascot.self, forKey: .mascot)
-        let rest = drawing.twinkles.flatMap { [$0.on, $0.off] } + (mascot?.frames ?? []).flatMap { [$0.from, $0.to] }
-        cycleInstants = Set(drawing.instants + rest.map(SkyDrawing.seconds)).sorted()
+        var instants = Set(drawing.instants)
+        for star in drawing.twinkles { instants.formUnion([SkyDrawing.seconds(star.on), SkyDrawing.seconds(star.off)]) }
+        for frame in mascot?.frames ?? [] {
+            instants.formUnion([SkyDrawing.seconds(frame.from), SkyDrawing.seconds(frame.to)])
+        }
+        cycleInstants = instants.sorted()
     }
 
     /// Nil when the file is missing or does not read: the screen then shows

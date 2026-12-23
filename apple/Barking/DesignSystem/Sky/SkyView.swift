@@ -25,6 +25,7 @@ struct SkyView: View {
     @State private var shown = false
     @State private var seen = true
     @State private var clock = SkyClock()
+    @State private var measured = SkyMeasuredPlates()
 
     init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil) {
         self.scene = scene
@@ -40,9 +41,9 @@ struct SkyView: View {
 
     var body: some View {
         if !typeSize.isAccessibilitySize {
-            let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
+            let (plates, width) = measured.plates(of: scene, locale: locale, typeSize: typeSize)
             ViewThatFits(in: .horizontal) {
-                if let width = SkyPlate.width(for: plates.map(\.frame), over: scene.drawing) {
+                if let width {
                     sky(plates).frame(idealWidth: width, maxWidth: .infinity)
                 }
                 if showsKey {
@@ -72,14 +73,17 @@ struct SkyView: View {
                                      offsets: play == .once ? scene.drawing.instants : scene.cycleInstants)) { context in
                 let time = stage.isStill ? .infinity
                     : clock.time(at: context.date, play: play, story: scene.drawing.instants.last ?? 0)
-                SkyPicture(scene: scene, time: time, plates: plates, pose: pose, twinkles: play == .repeats)
+                SkyPicture(drawing: scene.drawing, time: time, play: play, plates: plates, mascot: scene.mascot, pose: pose)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: scene.title(locale)))
             .accessibilityValue(Text(verbatim: scene.description(locale)))
             .accessibilityAddTraits(.isImage)
             .overlay { if play == .repeats, !stage.isStill { pauseButton(clear: plates.map(\.frame)) } }
-            if showsKey, !scene.key.isEmpty { SkyKey(entries: scene.key).accessibilityHidden(true) }
+            if showsKey, !scene.key.isEmpty {
+                SkyKey(entries: scene.key.map { .init(kind: $0.kind, name: $0.name, text: $0.words.text(locale)) })
+                    .accessibilityHidden(true)
+            }
         }
         .background(Color.surface, ignoresSafeAreaEdges: [])
         .accessibilityIgnoresInvertColors()
@@ -121,20 +125,22 @@ struct SkyView: View {
 
 // MARK: - The picture
 
-/// A scene at a time: the dots, Blanche, and the plates given.
+/// A drawing at a time, the plates over it, and Blanche if it has her.
 struct SkyPicture: View {
-    let scene: SkyScene
+    let drawing: SkyDrawing
     let time: TimeInterval
+    /// Stars twinkle and Blanche blinks only in a sky that repeats.
+    let play: SkyPlay
     let plates: [SkyPlate]
+    var mascot: SkyScene.Mascot?
     var pose: String?
-    var twinkles = false
 
     var body: some View {
-        SkyCanvas(drawing: scene.drawing, time: time, twinkles: twinkles)
+        SkyCanvas(drawing: drawing, time: time, twinkles: play == .repeats)
             .overlay {
                 GeometryReader { geometry in
                     let cols = Int(geometry.size.width / DotSky.pitch)
-                    let left = CGFloat(SkyDrawing.left(cols: cols, of: scene.drawing.cols)) * DotSky.pitch
+                    let left = CGFloat(SkyDrawing.left(cols: cols, of: drawing.cols)) * DotSky.pitch
                     ForEach(plates.indices, id: \.self) { i in
                         let frame = plates[i].frame
                         Text(verbatim: plates[i].text)
@@ -144,10 +150,8 @@ struct SkyPicture: View {
                             .background(Color.surface, ignoresSafeAreaEdges: [])
                             .offset(x: left + frame.minX, y: frame.minY)
                     }
-                    if let mascot = scene.mascot {
-                        // The frames are those of the scene's own pose.
-                        let drawing = pose.map { $0 == mascot.pose ? mascot.drawing(at: time) : $0 } ?? mascot.drawing(at: time)
-                        Image(decorative: "blanche-\(drawing)")
+                    if let mascot {
+                        Image(decorative: "blanche-\(mascot.drawing(at: time, play: play, pose: pose))")
                             .interpolation(.none)
                             .offset(x: left + CGFloat(mascot.x) * DotSky.pitch, y: CGFloat(mascot.y) * DotSky.pitch)
                     }
@@ -248,12 +252,12 @@ struct SkyPlate {
     static func width(for frames: [CGRect], over drawing: SkyDrawing) -> CGFloat? {
         let pitch = DotSky.pitch
         for (i, frame) in frames.enumerated() where frames.dropFirst(i + 1).contains(where: frame.intersects) { return nil }
-        let shapes = drawing.still().filter { $0.kind != .off }
-            .map { CGRect(x: CGFloat($0.x) * pitch, y: CGFloat($0.y) * pitch, width: pitch, height: pitch) }
         let height = CGFloat(drawing.rows) * pitch
-        guard frames.allSatisfy({ frame in
-            frame.minY >= 0 && frame.maxY <= height && !shapes.contains(where: frame.intersects)
-        }) else { return nil }
+        guard frames.allSatisfy({ $0.minY >= 0 && $0.maxY <= height }) else { return nil }
+        for dot in drawing.still() where dot.kind != .off {
+            let shape = CGRect(x: CGFloat(dot.x) * pitch, y: CGFloat(dot.y) * pitch, width: pitch, height: pitch)
+            if frames.contains(where: shape.intersects) { return nil }
+        }
         let start = min(0, frames.map(\.minX).min() ?? 0)
         let end = max(CGFloat(drawing.cols) * pitch, frames.map(\.maxX).max() ?? 0)
         var cols = drawing.cols
@@ -265,12 +269,32 @@ struct SkyPlate {
     }
 }
 
+/// The plates of a view and the sky they need, measured again only when the
+/// scene, the language or the text size changes, not at each `body`.
+@MainActor
+final class SkyMeasuredPlates {
+    private var last: (id: String, locale: Locale, typeSize: DynamicTypeSize, plates: [SkyPlate], width: CGFloat?)?
+
+    func plates(of scene: SkyScene, locale: Locale, typeSize: DynamicTypeSize) -> ([SkyPlate], CGFloat?) {
+        if let last, last.id == scene.id, last.locale == locale, last.typeSize == typeSize { return (last.plates, last.width) }
+        let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
+        let width = SkyPlate.width(for: plates.map(\.frame), over: scene.drawing)
+        last = (scene.id, locale, typeSize, plates, width)
+        return (plates, width)
+    }
+}
+
 // MARK: - The key
 
 /// One line per kind of shape: a sample of it and its word.
-private struct SkyKey: View {
-    let entries: [SkyScene.KeyEntry]
-    @Environment(\.locale) private var locale
+struct SkyKey: View {
+    struct Entry {
+        let kind: SkyKind
+        /// A pictogram's.
+        let name: String?
+        let text: String
+    }
+    let entries: [Entry]
 
     var body: some View {
         FlowLayout(spacing: Space.s2) {
@@ -281,7 +305,7 @@ private struct SkyKey: View {
                     } else {
                         SkySample(kind: entries[i].kind)
                     }
-                    Text(verbatim: entries[i].words.text(locale)).font(.bMeta).foregroundStyle(Color.fgMuted)
+                    Text(verbatim: entries[i].text).font(.bMeta).foregroundStyle(Color.fgMuted)
                 }
                 .padding(.trailing, Space.s2)
             }
@@ -308,13 +332,19 @@ private struct SkySample: View {
         }
     }
 
-    var body: some View {
-        let rows = rows
-        let dots = rows.enumerated().flatMap { y, row in
-            row.enumerated().compactMap { x, mark -> SkyDrawing.Dot? in
-                mark == " " ? nil : .init(x: x, y: y, kind: mark == "o" ? .off : kind)
+    private static func dots(_ rows: [String], _ kind: SkyKind) -> [SkyDrawing.Dot] {
+        var dots: [SkyDrawing.Dot] = []
+        for (y, row) in rows.enumerated() {
+            for (x, mark) in row.enumerated() where mark != " " {
+                dots.append(.init(x: x, y: y, kind: mark == "o" ? .off : kind))
             }
         }
+        return dots
+    }
+
+    var body: some View {
+        let rows = rows
+        let dots = Self.dots(rows, kind)
         let cells = CGSize(width: rows[0].count, height: rows.count)
         let box = CGFloat(max(3, rows.count)) * DotSky.pitch
         Canvas { context, _ in context.draw(dots, left: 0, contrast: contrast) }
@@ -325,12 +355,13 @@ private struct SkySample: View {
 
 // MARK: - The Pause button's place
 
-/// The corner of a sky that holds the Pause button: its plate is 8 cells
-/// wide, the touch target around it 44 pt.
+/// The corner of a sky that holds the Pause button: its plate is the 24 pt of
+/// the icon, whose drawing keeps clear of its own edges, so that it hides no
+/// label even at large text sizes. The touch target around it is 44 pt.
 enum SkyCorner: CaseIterable {
     case topTrailing, bottomTrailing, topLeading, bottomLeading
 
-    static let side = 8
+    static let side = 6
 
     var alignment: Alignment {
         switch self {
@@ -352,12 +383,14 @@ enum SkyCorner: CaseIterable {
     /// path, label or Blanche.
     static func clear(of drawing: SkyDrawing, plates: [CGRect], cols: Int) -> SkyCorner {
         let left = SkyDrawing.left(cols: cols, of: drawing.cols)
-        return allCases.first { corner in
+        let pitch = DotSky.pitch
+        for corner in allCases {
             let plate = corner.plate(cols: cols, rows: drawing.rows).offsetBy(dx: CGFloat(-left), dy: 0)
-            let points = plate.applying(CGAffineTransform(scaleX: DotSky.pitch, y: DotSky.pitch))
-            return !drawing.covered.contains { plate.contains(CGPoint(x: $0.x, y: $0.y)) }
-                && !plates.contains(where: points.intersects)
-        } ?? .topTrailing
+            let points = CGRect(x: plate.minX * pitch, y: plate.minY * pitch, width: plate.width * pitch, height: plate.height * pitch)
+            let taken = drawing.covered.contains { plate.contains(CGPoint(x: $0.x, y: $0.y)) }
+            if !taken, !plates.contains(where: points.intersects) { return corner }
+        }
+        return .topTrailing
     }
 }
 
