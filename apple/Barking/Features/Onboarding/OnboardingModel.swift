@@ -98,6 +98,11 @@ final class OnboardingModel {
     /// The identity was closed since the lock step.
     @ObservationIgnored private var closed = false
 
+    /// The button of the lock step was tapped: it closes the identity and
+    /// asks for it itself. Refused there, nothing asks again without a tap;
+    /// left from now on, the identity is closed anew.
+    func lockStarted() { closed = false }
+
     /// Opens the closed identity once the app is in front; false when refused.
     @ObservationIgnored var reopen: (CoreService) async -> Bool = { _ in true }
 
@@ -338,42 +343,45 @@ final class OnboardingModel {
             self.path.append(.restoreResult)
         }
         defer { slow.cancel() }
-        let shown = await runRestore(core)
+        restoreState = await readBackup(core)
+        let shown = restoreState != nil
         if shown, path.last != .restoreResult { path.append(.restoreResult) }
         return shown
     }
 
     /// "Try again" on the Unreachable screen: the same call, the same screen.
+    /// Without an answer (the identity stayed closed), the screen comes back
+    /// as it was: a search shows no button.
     func retryRestore() async -> Bool {
         guard let core = restoredCore else { return false }
         let before = restoreState
         restoreState = .searching
-        guard await openIfClosed(core) else {
-            restoreState = before
-            return true
-        }
-        return await runRestore(core)
+        restoreState = await readBackup(core) ?? before
+        return restoreState != nil
     }
 
-    private func runRestore(_ core: CoreService) async -> Bool {
+    /// Nil when no restore is pending, or the identity stayed closed.
+    private func readBackup(_ core: CoreService) async -> RestoreState? {
+        var answer: RestoreState?
         repeat {
-            guard await openIfClosed(core) else {
-                restoreState = nil
-                return false
-            }
-            restoreState = await RestoreState.outcome { try await core.restoreContacts() }
+            guard await openIfClosed(core) else { return nil }
+            answer = await RestoreState.outcome { try await core.restoreContacts() }
             // Closed just before the read: the core found no root, which is
             // not "no restore pending". Once open, it is asked again.
-        } while restoreState == nil && closed
-        return restoreState != nil
+        } while answer == nil && closed
+        return answer
     }
 
     /// Reading the backup needs the identity open, and the core does not ask
     /// for it: without it, it answers as a device that does not hold it.
     private func openIfClosed(_ core: CoreService) async -> Bool {
         guard closed else { return true }
-        guard await reopen(core) else { return false }
+        // Before the wait: the app left meanwhile closes it again, and counts.
         closed = false
+        guard await reopen(core) else {
+            closed = true
+            return false
+        }
         return true
     }
 

@@ -30,7 +30,8 @@ struct OnboardingFlow: View {
                         RecoverView(model: model) { core in model.lock(core, then: .restore) }
                     case .lock:
                         if let locking = model.locking {
-                            LockIdentityView(core: locking.core, track: locking.then == .ready ? lockTrack : nil) {
+                            LockIdentityView(core: locking.core, track: locking.then == .ready ? lockTrack : nil,
+                                             onStart: { model.lockStarted() }) {
                                 switch locking.then {
                                 case .ready: await locked(locking.core)
                                 case .restore: await model.recovered(locking.core, exits: exits)

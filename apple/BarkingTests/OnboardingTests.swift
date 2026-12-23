@@ -492,6 +492,77 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertEqual(out.events, [])
     }
 
+    /// Left again while "Try again" opens the identity: that closing counts
+    /// too, and the backup is read once the identity is open.
+    func testAClosingDuringTheReopeningIsNotLost() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        let m = model(), out = Exits(), core = core(device)
+        var asked = 0
+        m.reopen = { _ in
+            asked += 1
+            if asked == 1 { _ = m.identityToClose(on: .background) }
+            device.restoreError = asked == 1 ? BarkingError.NotAdmin : nil
+            return true
+        }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        _ = m.identityToClose(on: .background)
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(m.restoreState, .found(2))
+    }
+
+    /// "Try again", closed as the reading starts, then refused: the screen
+    /// comes back with its buttons, never the search without end.
+    func testARefusalOnTheSecondPassOfARetryBringsTheScreenBack() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable]
+        let m = model(), out = Exits()
+        var reads = 0, asked = 0
+        let core = CoreService(device: device, runner: BeforeRestore {
+            reads += 1
+            guard reads == 2 else { return }
+            device.restoreError = BarkingError.NotAdmin
+            _ = m.identityToClose(on: .background)
+        })
+        m.reopen = { _ in asked += 1; return false }
+        m.lock(core, then: .restore)
+        await m.recovered(core, exits: out.exits)
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(m.restoreState, .unreachable)
+        XCTAssertEqual(out.events, [])
+    }
+
+    /// Any answer that says nothing leaves the result screen as it was.
+    func testARetryWithoutAnAnswerKeepsTheScreen() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable]
+        let m = model(), out = Exits(), core = core(device)
+        await m.recovered(core, exits: out.exits)
+        device.restoreError = BarkingError.NotAdmin
+        await m.handle(.retry, exits: out.exits)
+        XCTAssertEqual(m.restoreState, .unreachable)
+    }
+
+    /// Left on the lock step before its button, then Face ID cancelled there:
+    /// the answer was just given, nothing asks again.
+    func testACancelledLockStepIsNotAskedAgain() async {
+        let device = FakeDevice()
+        device.restoreError = BarkingError.NotAdmin
+        let m = model(), out = Exits(), core = core(device)
+        var asked = 0
+        m.reopen = { _ in asked += 1; return false }
+        m.lock(core, then: .restore)
+        _ = m.identityToClose(on: .background)
+        m.lockStarted()
+        await m.recovered(core, exits: out.exits)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(out.events, ["ready", "notify"])
+    }
+
     /// « Ajouter un contact »: ready, then the add sheet; the notification
     /// alert waits for the sheet to close.
     func testAddContactBecomesReadyThenAsksTheSheet() async {

@@ -87,31 +87,39 @@ final class RootController {
             return nil
         }
         await guardian.lock(core)
+        return await open(core).outcome
+    }
+
+    /// Opens the root behind Face ID or the passcode. `closed`: the app was
+    /// left meanwhile, and `backgrounded` may have run before the key got
+    /// there, so it is forgotten again.
+    private func open(_ core: CoreService) async -> (outcome: RootGuard.Unlock, closed: Bool) {
         let outcome = await guardian.unlock(core, reason: Self.reason)
         apply(outcome)
-        // The app was left as the prompt succeeded: `backgrounded` may have
-        // run before the key got there.
-        if !mayPrompt() { await guardian.lock(core) }
+        let left = !mayPrompt()
+        if left { await guardian.lock(core) }
         await refresh(core)
-        return outcome
+        return (outcome, left)
     }
 
     /// Opens the identity that `backgrounded` closed, once the app is back.
+    /// False when refused there; left meanwhile, it waits for the next return.
     func reopenInFront(_ core: CoreService) async -> Bool {
-        while !isInFront() {
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+        while true {
+            while !isInFront() {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+            }
+            let isOpen = await unlockOnDemand(core)
+            if mayPrompt() { return isOpen }
         }
-        return await unlockOnDemand(core)
     }
 
     /// An operation found the root locked: Face ID now, whatever an
     /// earlier cancel did. `false` keeps the operation's `RootLocked`.
     func unlockOnDemand(_ core: CoreService) async -> Bool {
         guard canPrompt else { return false }
-        let outcome = await guardian.unlock(core, reason: Self.reason)
-        apply(outcome)
-        await refresh(core)
-        return outcome == .unlocked || outcome == .notNeeded
+        let (outcome, closed) = await open(core)
+        return !closed && (outcome == .unlocked || outcome == .notNeeded)
     }
 
     private var canPrompt: Bool { mayPrompt() && lock?.locked != true }

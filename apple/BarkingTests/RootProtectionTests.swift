@@ -386,6 +386,50 @@ final class RootProtectionTests: XCTestCase {
         XCTAssertEqual(keys.reads, 0)
     }
 
+    private func lockedDevice() -> (device: FakeDevice, keys: FakeRootKeys) {
+        let device = FakeDevice(), key = Data(repeating: 1, count: 32)
+        device.rootKey = key
+        device.root = .locked
+        return (device, FakeRootKeys(stored: key))
+    }
+
+    /// The app is left as the prompt succeeds: the key does not stay in
+    /// memory, and the operation is told that the root is locked.
+    @MainActor
+    func testAnUnlockThatEndsInTheBackgroundIsClosed() async {
+        let (d, keys) = lockedDevice()
+        let root = RootController(keys: keys)
+        root.mayPrompt = { !d.rootCalls.contains("unlock") }
+        let ok = await root.unlockOnDemand(core(d))
+        XCTAssertFalse(ok)
+        XCTAssertEqual(d.root, .locked)
+        XCTAssertEqual(root.status, .locked)
+    }
+
+    /// The same while the identity is reopened: leaving is no refusal, it is
+    /// asked again on return. A refusal in front is not.
+    @MainActor
+    func testReopeningWaitsForTheReturnAndStopsAtARefusal() async {
+        let (d, keys) = lockedDevice()
+        let root = RootController(keys: keys)
+        var back = false
+        root.mayPrompt = { back || !d.rootCalls.contains("unlock") }
+        root.isInFront = {
+            back = d.rootCalls.contains("unlock")
+            return true
+        }
+        let ok = await root.reopenInFront(core(d))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(keys.reads, 2)
+        XCTAssertEqual(d.root, .unlocked)
+
+        await root.backgrounded(core(d))
+        keys.readError = RootKey.Cancelled()
+        let refused = await root.reopenInFront(core(d))
+        XCTAssertFalse(refused)
+        XCTAssertEqual(keys.reads, 3)
+    }
+
     @MainActor
     func testControllerShowsMissingKeyAndReseals() async {
         let d = FakeDevice()

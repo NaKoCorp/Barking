@@ -164,12 +164,12 @@ final class CreationTests: XCTestCase {
     // MARK: The lock
 
     private func lockScreen(canProtect: Bool, keys: RootProtectionTests.FakeRootKeys = .init(),
-                            onDone: @escaping () async -> Void = {}) -> some View {
+                            onStart: @escaping () -> Void = {}, onDone: @escaping () async -> Void = {}) -> some View {
         keys.canProtect = canProtect
         let core = CoreService(device: FakeDevice(), runner: DirectRunner())
         let root = RootController(keys: keys)
         root.mayPrompt = { true }
-        return NavigationStack { LockIdentityView(core: core, track: .creation(3), onDone: onDone) }
+        return NavigationStack { LockIdentityView(core: core, track: .creation(3), onStart: onStart, onDone: onDone) }
             .environment(root)
             .environment(\.locale, en)
     }
@@ -179,22 +179,31 @@ final class CreationTests: XCTestCase {
     func testADoubleTapLocksOnce() async throws {
         for canProtect in [true, false] {
             let keys = RootProtectionTests.FakeRootKeys()
-            var done = 0
+            var done = 0, readsAtStart: [Int] = []
             var next: CheckedContinuation<Void, Never>?
             let started = expectation(description: "the next page is being prepared")
             started.assertForOverFulfill = false
-            let host = AccessibilityProbe.host(lockScreen(canProtect: canProtect, keys: keys) {
+            let host = AccessibilityProbe.host(lockScreen(canProtect: canProtect, keys: keys, onStart: {
+                readsAtStart.append(keys.reads)
+            }, onDone: {
                 done += 1
                 started.fulfill()
                 await withCheckedContinuation { next = $0 }
-            })
-            let button = try XCTUnwrap(AccessibilityProbe.find(canProtect ? "Use the passcode" : "Continue", in: host))
+            }))
+            // The first screen of a run can take a while to answer the probe.
+            let title = canProtect ? "Use the passcode" : "Continue"
+            let deadline = Date().addingTimeInterval(10)
+            while AccessibilityProbe.find(title, in: host) == nil, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let button = try XCTUnwrap(AccessibilityProbe.find(title, in: host))
             _ = button.accessibilityActivate()
             await fulfillment(of: [started], timeout: 5)
             _ = button.accessibilityActivate()
             // The second tap's own task has run once these have.
             for _ in 0..<20 { await Task.yield() }
             XCTAssertEqual(done, 1, "canProtect: \(canProtect)")
+            XCTAssertEqual(readsAtStart, [0], "said once, before the prompt")
             XCTAssertEqual(keys.reads, canProtect ? 1 : 0)
             next?.resume()
         }

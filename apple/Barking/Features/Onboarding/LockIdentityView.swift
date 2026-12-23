@@ -11,6 +11,8 @@ struct LockIdentityView: View {
     let core: CoreService
     /// The steps of a new identity; nil after a recovery.
     let track: Track?
+    /// The button was tapped, before any prompt.
+    let onStart: () -> Void
     /// Prepares and shows the next page: the buttons wait for it too.
     let onDone: () async -> Void
     @Environment(RootController.self) private var root
@@ -92,6 +94,7 @@ struct LockIdentityView: View {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        onStart()
         if locking, await root.lockNow(core) == .unlocked { Haptic.success.play() }
         await onDone()
     }
