@@ -214,12 +214,26 @@ final class AppRouter {
         state = .onboarding
     }
 
+    /// The erase under way.
+    @ObservationIgnored private var erasing: Task<Void, any Error>?
+
     /// The one erase: the core stops, the wipe runs, then the welcome
     /// screen. Throws if the wipe could not finish (the caller stays put).
-    func eraseAndRestart(wipe: (CoreService?) async throws -> Void = { try await Wipe.run(closing: $0) }) async throws {
+    /// Asked for again meanwhile, from any screen, it joins the one under way.
+    func eraseAndRestart(
+        wipe: @escaping (CoreService?) async throws -> Void = { try await Wipe.run(closing: $0) }
+    ) async throws {
+        if let erasing { return try await erasing.value }
         player?.stop()
-        try await wipe(core)
-        restartOnboarding()
+        let closing = core
+        let task = Task {
+            await UITestFlags.holdErase()
+            try await wipe(closing)
+            restartOnboarding()
+        }
+        erasing = task
+        defer { erasing = nil }
+        try await task.value
     }
 
     var core: CoreService? {

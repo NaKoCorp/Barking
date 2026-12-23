@@ -96,14 +96,14 @@ final class MomentTests: XCTestCase {
         let device = FakeDevice()
         let core = CoreService(device: device, runner: DirectRunner())
         let words = ["Add someone from their code, or show them yours.", "Add a contact"]
-        let alone = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)))
+        let alone = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)).environment(DevicesModel(core: core)))
         device.requestList = [request(hidden: true)]
-        var crowded = try await top(of: "No chats yet", with: words + ["Invitations, 1"], in: ChatsView(core: core).environment(RemovalWatch(core: core)))
+        var crowded = try await top(of: "No chats yet", with: words + ["Invitations, 1"], in: ChatsView(core: core).environment(RemovalWatch(core: core)).environment(DevicesModel(core: core)))
         XCTAssertLessThan(crowded, alone - 60, "under the Invitations entry")
         device.requestList = []
         device.summary.networkUp = false
         _ = await core.sync(reason: .pull)
-        crowded = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)))
+        crowded = try await top(of: "No chats yet", with: words, in: ChatsView(core: core).environment(RemovalWatch(core: core)).environment(DevicesModel(core: core)))
         // The banner is taller than the entry, and still shorter than the sky.
         XCTAssertLessThan(crowded, alone - 60, "under a banner")
     }
@@ -153,7 +153,7 @@ final class MomentTests: XCTestCase {
         // As the app does: one watch beside the core, running on its own.
         let removal = RemovalWatch(core: core)
         let list = ChatsView(core: core, patience: patience).task { await removal.watch() }
-        return try window(list.environment(removal).environment(AppRouter(start: .onboarding))
+        return try window(list.environment(removal).environment(DevicesModel(core: core)).environment(AppRouter(start: .onboarding))
             .environment(\.locale, en))
     }
 

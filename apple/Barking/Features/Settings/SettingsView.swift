@@ -20,6 +20,8 @@ struct SettingsView: View {
     @State private var showingExclusion = false
     /// This device removed from the account: its banner comes first.
     @Environment(RemovalWatch.self) private var removal
+    /// This device leaving by its own choice: an erase that failed is said here too.
+    @Environment(DevicesModel.self) private var devices
 
     init(core: CoreService, openNetwork: @escaping () -> Void = {}) {
         self.core = core
@@ -33,7 +35,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if removal.removed { RemovedBanner() }
+                if removal.removed, !devices.erasesItself { RemovedBanner() }
+                if devices.departure == .wipeFailed { EraseFailedBanner() }
                 if exclusion.excluded { ExcludedBanner { showingExclusion = true } }
                 VStack(alignment: .leading, spacing: Space.s2) {
                     SectionLabel("Appearance")
@@ -257,7 +260,7 @@ struct DevicesView: View {
     let core: CoreService
     @Environment(AppRouter.self) private var router
     @Environment(RemovalWatch.self) private var removal
-    @State private var model: DevicesModel
+    @Environment(DevicesModel.self) private var model
     @State private var linking = false
     @State private var transferTarget: MyDeviceInfo?
     @State private var removeTarget: MyDeviceInfo?
@@ -268,7 +271,6 @@ struct DevicesView: View {
 
     init(core: CoreService) {
         self.core = core
-        _model = State(initialValue: DevicesModel(core: core))
     }
 
     var body: some View {
@@ -348,18 +350,7 @@ struct DevicesView: View {
         .sheet(isPresented: $linking, onDismiss: { Task { await model.load() } }) {
             LinkNewDeviceView(core: core, confirmed: true) { linking = false }
         }
-        .task { await model.load() }
-        .task(id: model.departure) {
-            // Waits for the ack of the root key, every few seconds.
-            while case .handingOver = model.departure, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled else { return }
-                await model.pollHandover()
-            }
-        }
-        .onChange(of: model.departure) { _, now in
-            if now == .wiped { router.restartOnboarding() }
-        }
+        .task { await model.opened() }
     }
 
     /// Name, tags ("this device", "admin", "Transfer pending"), the date it
@@ -426,11 +417,14 @@ struct DevicesView: View {
                 Banner(kind: .danger, title: "The request has not left this iPhone yet. Nothing was erased: try again.")
                 Button("Try again") { Task { await model.finishLeaving() } }.frame(minHeight: 44)
             }
-        case .wipeFailed:
-            VStack(alignment: .leading, spacing: 8) {
-                Banner(kind: .danger, title: "Barking could not erase everything. Try again.")
-                Button("Try again") { Task { await model.retryWipe() } }.frame(minHeight: 44)
+        case .erasing:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Erasing…").foregroundStyle(Color.fgMuted)
             }
+            .accessibilityElement(children: .combine)
+        case .wipeFailed:
+            EraseFailedBanner()
         case .failed:
             VStack(alignment: .leading, spacing: 8) {
                 Banner(kind: .danger, title: "Something went wrong. Your data is safe.")

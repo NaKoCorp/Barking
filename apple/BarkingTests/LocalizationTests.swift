@@ -1269,6 +1269,7 @@ final class LocalizationTests: XCTestCase {
         "Erase Barking",
         "Erase backup",
         "Erase your backup from the network?",
+        "Erasing…",
         "Everything on this iPhone will be erased. Your contacts will not be told. To get your identity back, you will need the 24-word phrase.",
         "Expired at %@. Checking with the relays at the next sync.",
         "Expired at %@. Couldn’t be confirmed with the relays.",

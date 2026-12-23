@@ -85,3 +85,17 @@ struct RemovedBanner: View {
         Task { await removal.reset { try await router.eraseAndRestart() } }
     }
 }
+
+/// "Disconnect this device" could not erase everything. The core is closed,
+/// so only "Try again" is left: said wherever the person went meanwhile.
+/// Shown while `DevicesModel.departure` is `.wipeFailed`.
+struct EraseFailedBanner: View {
+    @Environment(DevicesModel.self) private var devices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Banner(kind: .danger, title: "Barking could not erase everything. Try again.")
+            Button("Try again") { Task { await devices.retryWipe() } }.frame(minHeight: 44)
+        }
+    }
+}

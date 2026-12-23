@@ -95,6 +95,7 @@
 "Your contacts too, if you had turned on their backup" = "Your contacts too, if you had turned on their backup";
 "Your message history does not come back" = "Your message history does not come back";
 "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup." = "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.";
+"Erasing…" = "Erasing…";
 
 /* The sky of a message's path: its notes, and what VoiceOver says of it. */
 "Relay not recorded" = "Relay not recorded";

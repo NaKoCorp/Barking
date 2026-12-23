@@ -826,6 +826,34 @@ final class DevicesUITests: XCTestCase {
         again.launch()
         XCTAssertTrue(again.buttons["Create my identity"].waitForExistence(timeout: 10))
     }
+
+    /// Left while it erases, for another tab and a sheet: the welcome screen
+    /// comes all the same once it is done.
+    func testLeavingTheScreenWhileItErasesEndsOnWelcome() throws {
+        let app = XCUIApplication.seeded(card: nil, extra: ["-BarkingUITestHeldErase"])
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Linked devices")).firstMatch.tap()
+        let disconnect = app.buttons["devices.disconnect"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        disconnect.tap()
+        XCTAssertTrue(app.buttons["Erase"].waitForExistence(timeout: 5))
+        app.buttons["Erase"].tap()
+        XCTAssertTrue(app.buttons["Erase"].waitUntil { !$0.exists })
+        app.navigationBars["Linked devices"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Linked devices"].waitUntil { !$0.exists })
+        app.tabBars.buttons["Chats"].tap()
+        app.buttons["New message"].tap()
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 5))
+
+        // The erase goes on once the app is back.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["Create my identity"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Create my identity"].isHittable, "the sheet stayed over the welcome screen")
+        XCTAssertFalse(app.tabBars.buttons["Settings"].exists)
+    }
 }
 
 @MainActor

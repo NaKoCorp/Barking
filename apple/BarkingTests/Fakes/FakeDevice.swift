@@ -486,7 +486,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     private var _removedIds: [String] = []
     var removedIds: [String] { lock.withLock { _removedIds } }
-    func removeDevice(deviceId: String) throws { lock.withLock { _removedIds.append(deviceId) } }
+    /// Thrown by `removeDevice` when set.
+    var removeError: Error?
+    func removeDevice(deviceId: String) throws {
+        if let removeError { throw removeError }
+        lock.withLock { _removedIds.append(deviceId) }
+    }
     private var _leaveCalls = 0
     var leaveCalls: Int { lock.withLock { _leaveCalls } }
     func leave() throws {

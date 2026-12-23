@@ -35,7 +35,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch router.state {
         case .onboarding: OnboardingFlow()
-        case .ready(let core): MainTabView(core: core, focus: focus)
+        case .ready(let core): MainTabView(core: core, focus: focus, router: router)
         case .linking(let core): NavigationStack { LinkFromExistingView(resume: core) }
         case .failed: OpenFailedView()
         case .unreadable: UnreadableDataView()
@@ -65,6 +65,9 @@ struct MainTabView: View {
     /// Whether this device was removed from the account, for the three
     /// screens that say so.
     @State private var removal: RemovalWatch
+    /// The linked devices, and this one's departure: it goes on, and ends on
+    /// the welcome screen, whatever screen is shown.
+    @State private var devices: DevicesModel
     /// Plays voice messages, one at a time, app-wide. It lives with its
     /// core: a player that outlived it would play an erased file (F16).
     @State private var player: VoicePlayer
@@ -90,7 +93,7 @@ struct MainTabView: View {
         let covered: Bool
     }
 
-    init(core: CoreService, focus: AudioFocus) {
+    init(core: CoreService, focus: AudioFocus, router: AppRouter, devices: DevicesModel? = nil) {
         self.core = core
         self.focus = focus
         _loop = State(initialValue: SyncLoop(core: core))
@@ -98,6 +101,7 @@ struct MainTabView: View {
         _avatars = State(initialValue: AvatarStore(core: core))
         _sender = State(initialValue: AttachmentSender(core: core))
         _removal = State(initialValue: RemovalWatch(core: core))
+        _devices = State(initialValue: devices ?? DevicesModel(core: core, router: router))
         let holder = VoicePlayerHolder()
         let shown = NowPlaying(handler: .driving(holder))
         let made = VoicePlayer(core: core, focus: focus, nowPlaying: shown)
@@ -130,7 +134,9 @@ struct MainTabView: View {
         .environment(player)
         .environment(voiceDrafts)
         .environment(removal)
+        .environment(devices)
         .task { await removal.watch() }
+        .task(id: devices.departure) { await devices.followHandover() }
         // A wipe stops the voice before its files go.
         .onAppear { router.player = player }
         #if BARKING_DEV

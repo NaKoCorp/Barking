@@ -114,7 +114,7 @@ final class RemovedBannerTests: XCTestCase {
     }
 
     private func show(_ screen: Screen, _ core: CoreService, _ removal: RemovalWatch) throws -> UIWindow {
-        try window(view(screen, core).environment(removal))
+        try window(view(screen, core).environment(removal).environment(DevicesModel(core: core)))
     }
 
     private func window(_ view: some View) throws -> UIWindow {
