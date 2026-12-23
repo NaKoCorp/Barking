@@ -2,7 +2,8 @@
 # Turns a fresh Debian server into a locked machine that runs a Barking node,
 # a gate and the agent. It runs once, as the cloud-init user data of a new
 # server. Afterwards nobody can log in: a machine that breaks is replaced.
-# Do not run it on a machine you want to keep.
+# Do not run it on a machine you want to keep: whatever stops it, the machine
+# turns off, at each start too.
 # Source: deploy/machine/ in https://github.com/NaKoCorp/Barking
 set -euo pipefail
 
@@ -28,6 +29,7 @@ trap 'exit 1' HUP INT TERM
 
 version='%%VERSION%%'
 base_url='%%BASE_URL%%'
+bin=/usr/local/bin
 unfinished=/etc/systemd/system/barking-unfinished.service
 files=()
 
@@ -54,13 +56,32 @@ update() {
   return 1
 }
 
-# The services run, and the agent finds nothing wrong.
+# An address the agent accepts: https, or http to this machine itself.
+address() {
+  local pattern='^(https://[][A-Za-z0-9.:-]+|http://(localhost|127[.][0-9.]+|\[::1\])(:[0-9]+)?)(/[A-Za-z0-9._/-]*)?$'
+  [[ $1 =~ $pattern ]]
+}
+
+# The services run, never restarted, and the agent finds nothing wrong.
 healthy() {
   local unit
   for unit in barking-node barking-gate barking-agent; do
     systemctl is-active "$unit" || return 1
+    [ "$(systemctl show -p NRestarts --value "$unit")" = 0 ] || { echo "$unit restarted"; return 1; }
   done
-  /usr/local/bin/barking-agent check
+  "$bin/barking-agent" check
+}
+
+# Healthy 10 times in a row, over 18 seconds: a program that stops at once
+# runs for an instant too. $why says what is wrong.
+settled() {
+  local good=0 _
+  for _ in {1..45}; do
+    if why="$(healthy 2>&1)"; then good=$((good + 1)); else good=0; fi
+    if [ "$good" -eq 10 ]; then return 0; fi
+    sleep 2
+  done
+  return 1
 }
 
 main() {
@@ -78,33 +99,8 @@ main() {
   fi
   echo "barking: installing Barking $version"
 
-  step="checking the system"
+  step="checking for root"
   [ "$(id -u)" -eq 0 ]
-  local ID="" VERSION_ID="" arch node_sum gate_sum agent_sum
-  # shellcheck source=/dev/null
-  . /etc/os-release
-  [ "$ID $VERSION_ID" = "debian 13" ]
-  arch="$(uname -m)"
-  case "$arch" in
-    x86_64)
-      node_sum=%%barking-node x86_64%%
-      gate_sum=%%barking-gate x86_64%%
-      agent_sum=%%barking-agent x86_64%%
-      ;;
-    aarch64)
-      node_sum=%%barking-node aarch64%%
-      gate_sum=%%barking-gate aarch64%%
-      agent_sum=%%barking-agent aarch64%%
-      ;;
-    *) exit 1 ;;
-  esac
-
-  step="checking the token and the addresses"
-  local url='^https?://[][A-Za-z0-9._:/-]+$'
-  # One test per line: set -e does not see a failure on the left of "&&".
-  [[ $token =~ ^[A-Za-z0-9._~+/=-]+$ ]]
-  [[ $api_url =~ $url ]]
-  [[ $watcher_url =~ $url ]]
 
   step="preparing to turn off an unfinished machine"
   # cloud-init never starts this script again. If this script is killed, hangs,
@@ -126,6 +122,31 @@ EOF
   systemd-run --quiet --unit=barking-deadline --on-active=45min \
     /usr/bin/systemctl poweroff --force
   sync
+
+  step="checking the system"
+  local ID="" VERSION_ID="" arch node_sum gate_sum agent_sum
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  [ "$ID $VERSION_ID" = "debian 13" ]
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64)
+      node_sum=%%barking-node x86_64%%
+      gate_sum=%%barking-gate x86_64%%
+      agent_sum=%%barking-agent x86_64%%
+      ;;
+    aarch64)
+      node_sum=%%barking-node aarch64%%
+      gate_sum=%%barking-gate aarch64%%
+      agent_sum=%%barking-agent aarch64%%
+      ;;
+    *) exit 1 ;;
+  esac
+
+  step="checking the token and the addresses"
+  [[ $token =~ ^[A-Za-z0-9._~+/=-]+$ ]] || exit 1
+  address "$api_url"
+  address "$watcher_url"
 
   step="stopping the SSH server"
   # A pattern that matches nothing is not an error. Open sessions do not stop
@@ -160,8 +181,12 @@ EOF
   systemctl enable nftables.service
 
   step="removing the ways in"
-  # The SSH servers, and the programs that let a provider run commands.
+  # A package on hold cannot be removed, nor updated later.
   local packages
+  packages="$(apt-mark showhold)"
+  # shellcheck disable=SC2086 # one package per word
+  [ -z "$packages" ] || apt-mark unhold $packages
+  # The SSH servers, and the programs that let a provider run commands.
   packages="$(dpkg-query -W -f '${db:Status-Status}\t${Package}\t, ${Provides},\n' | awk -F '\t' '
     BEGIN { split("openssh-server qemu-guest-agent open-vm-tools walinuxagent waagent " \
       "google-guest-agent google-osconfig-agent amazon-ssm-agent droplet-agent", names, " ")
@@ -175,9 +200,6 @@ EOF
   update
   apt install --no-install-recommends nftables unattended-upgrades ca-certificates \
     systemd-timesyncd iproute2 curl
-  packages="$(apt-mark showhold)"
-  # shellcheck disable=SC2086 # one package per word
-  [ -z "$packages" ] || apt-mark unhold $packages
   systemctl unmask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
   systemctl enable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
   ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
@@ -219,8 +241,8 @@ barking-gate $gate_sum
 barking-agent $agent_sum
 EOF
   for name in barking-node barking-gate barking-agent; do
-    install -m 0755 "$work/$name" "/usr/local/bin/$name"
-    files+=("/usr/local/bin/$name")
+    install -m 0755 "$work/$name" "$bin/$name"
+    files+=("$bin/$name")
   done
   rm -rf "$work"
   put /etc/barking/barking-node.toml <<'EOF'
@@ -242,13 +264,13 @@ EOF
     useradd --system --user-group --home-dir "/var/lib/$name" --shell /usr/sbin/nologin "$name"
     install -d -m 0700 -o "$name" -g "$name" "/var/lib/$name"
   done
-  text="$(runuser -u barking-node -- /usr/local/bin/barking-node init --data-dir /var/lib/barking-node)"
+  text="$(runuser -u barking-node -- "$bin/barking-node" init --data-dir /var/lib/barking-node)"
   node_id="$(sed -n 's/^identifier  : //p' <<<"$text")"
   # The host is only printed.
-  text="$(runuser -u barking-gate -- /usr/local/bin/barking-gate init --data /var/lib/barking-gate --host localhost)"
+  text="$(runuser -u barking-gate -- "$bin/barking-gate" init --data /var/lib/barking-gate --host localhost)"
   gate_id="$(sed -n 's/^ *"id": "\(.*\)",*$/\1/p' <<<"$text")"
-  [[ $node_id =~ ^[A-Z2-7]+$ ]]
-  [[ $gate_id =~ ^[A-Z2-7]+$ ]]
+  [[ $node_id =~ ^[A-Z2-7]+$ ]] || exit 1
+  [[ $gate_id =~ ^[A-Z2-7]+$ ]] || exit 1
   put /etc/barking/identity.json <<<"{\"node_id\": \"$node_id\", \"gate_id\": \"$gate_id\"}"
   # Not in files.sha256: the agent removes the token once it is used.
   rm -f /etc/barking/agent.json
@@ -262,20 +284,18 @@ EOF
   step="starting the services"
   systemctl daemon-reload
   systemctl enable --now barking-node barking-gate barking-agent
-  local try
-  for try in {1..30}; do
-    if text="$(healthy 2>&1)"; then break; fi
-    if [ "$try" -eq 30 ]; then
-      # Nobody can log in to look.
-      echo "barking: not healthy: $text"
-      systemctl --no-pager --lines=5 status barking-node barking-gate barking-agent || :
-      ss -lntup || :
-      exit 1
-    fi
-    sleep 2
-  done
+  if ! settled; then
+    # Nobody can log in to look.
+    echo "barking: not healthy: $why"
+    systemctl --no-pager --lines=5 status barking-node barking-gate barking-agent || :
+    ss -lntup || :
+    exit 1
+  fi
 
   step="finishing"
+  # The machine is good: a signal, the restart's own one too, must not turn it
+  # off any more. A command that fails still does.
+  trap '' HUP INT TERM
   mkdir -p /etc/cloud
   : >/etc/cloud/cloud-init.disabled
   # This script is there, with its token.
@@ -286,6 +306,7 @@ EOF
   echo "barking: installed and locked, restarting"
   systemctl reboot
   done=1
+  # The restart's signal may end this script again.
   trap - HUP INT TERM
   # Never give the hand back to cloud-init: its next steps write
   # authorized_keys again. The restart stops it, then this script.

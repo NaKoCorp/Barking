@@ -44,6 +44,8 @@ def receive():
 
     def write(record):
         record["boot"] = boot
+        # The installer's mark goes away with the restart.
+        record["installing"] = os.path.exists("/run/barking-installing")
         text = base64.b64encode(json.dumps(record).encode()).decode()
         line = f"\n{MARK} {zlib.crc32(text.encode())} {text}\n".encode()
         # Twice: the kernel may write in the middle of a line.
@@ -61,6 +63,15 @@ def receive():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["content-length"]))
+            # Before the answer: what the agent believes received is on the
+            # console, even if the machine restarts at that moment.
+            write(
+                {
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": base64.b64encode(body).decode(),
+                }
+            )
             answer = b""
             if self.path.endswith("/enrol"):
                 answer = json.dumps({"machine": MACHINE}).encode()
@@ -68,14 +79,11 @@ def receive():
             self.send_header("content-length", str(len(answer)))
             self.end_headers()
             self.wfile.write(answer)
-            record = {
-                "path": self.path,
-                "headers": {k.lower(): v for k, v in self.headers.items()},
-                "body": base64.b64encode(body).decode(),
-            }
+            self.wfile.flush()
             if self.path == "/api/machines/v1/report":
-                # What only the machine itself can say of its settings.
-                record["machine"] = {
+                # What only the machine itself can say of its settings. After
+                # the answer: it takes time, and the agent waits 10 seconds.
+                machine = {
                     "failed": run("systemctl list-units --failed --plain --no-legend"),
                     "enabled": run(
                         "systemctl is-enabled nftables apt-daily.timer "
@@ -86,7 +94,7 @@ def receive():
                     "date": run("date +%Z"),
                     "cloud_init": run("cloud-init status"),
                 }
-            write(record)
+                write({"path": "machine", "machine": machine})
 
         def log_message(self, *_):
             pass
@@ -182,9 +190,9 @@ def verifies(kind, machine, record, public_key):
     return done.returncode == 0
 
 
-def problems(enrolment, record, version, token, address):
+def problems(enrolment, record, machine, version, token, address):
     """What is wrong with the enrolment and with this report."""
-    report, machine = record["report"], record["machine"]
+    report = record["report"]
     wrong = []
 
     def want(name, got, expected):
@@ -209,6 +217,16 @@ def problems(enrolment, record, version, token, address):
     want("failed units", machine["failed"], "")
     want("enabled units", machine["enabled"], ["enabled"] * 4)
     want("firewall", "policy drop" in machine["firewall"], True)
+    ports = [line.strip() for line in machine["firewall"].splitlines() if " dport " in line]
+    want(
+        "open ports",
+        ports,
+        [
+            "udp sport 67 udp dport 68 accept",
+            "udp sport 547 udp dport 546 accept",
+            "udp dport { 4433, 4435 } accept",
+        ],
+    )
     want("time zone", machine["date"], "UTC")
     want("cloud-init is off", "disabled" in machine["cloud_init"], True)
     for line in [
@@ -235,8 +253,10 @@ def check(console, out, seconds, version, token, address, *old_boots):
         public_key = enrolment["public_key"]
         if not verifies("enrolment", "", first, public_key):
             sys.exit("the enrolment's signature does not verify")
-        old = {first["boot"], *old_boots}
-        reports = [r for r in received if r["path"].endswith("/report") and r["boot"] not in old]
+        # The enrolment may come before the restart or after it.
+        after = [r for r in received if not r["installing"] and r["boot"] not in old_boots]
+        reports = [r for r in after if r["path"].endswith("/report")]
+        machines = {r["boot"]: r["machine"] for r in after if r["path"] == "machine"}
         last = "enrolled, no report after a restart"
         for record in reports:
             if not verifies("report", MACHINE, record, public_key):
@@ -244,9 +264,10 @@ def check(console, out, seconds, version, token, address, *old_boots):
             record["report"] = json.loads(base64.b64decode(record["body"]))
         watched = any(r["path"] == "/watcher/machines/v1/report" for r in reports)
         for record in reports:
-            if "machine" not in record:
+            machine = machines.get(record["boot"])
+            if machine is None:
                 continue
-            wrong = problems(enrolment, record, version, token, address)
+            wrong = problems(enrolment, record, machine, version, token, address)
             if not watched:
                 wrong.append("the watcher received nothing")
             if not wrong:
@@ -254,7 +275,7 @@ def check(console, out, seconds, version, token, address, *old_boots):
                     "enrolment": enrolment,
                     "boot": record["boot"],
                     "report": record["report"],
-                    "machine": record["machine"],
+                    "machine": machine,
                 }
                 with open(out, "w") as file:
                     json.dump(facts, file, indent=1)

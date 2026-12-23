@@ -4,16 +4,16 @@
 # Usage: sudo scripts/tests/machine-vm.sh
 #
 # Linux, as root: it makes a tap device and firewall rules, and removes them.
-# Needs qemu (system and utils), xorriso, dnsmasq, nmap, iptables, openssl,
-# ssh-keygen, python3, sfdisk, and UEFI firmware on arm64. Uses KVM if it is
-# there.
+# Needs KVM, qemu (system and utils), xorriso, dnsmasq, nmap, iptables,
+# openssl, ssh-keygen, python3, sfdisk, and UEFI firmware on arm64.
 # Variables:
 #   MACHINE_PROGRAMS    directory with barking, barking-node, barking-gate and
 #                       barking-agent, static, for this machine; without it
 #                       they are built with Docker
 #   MACHINE_IMAGE       Debian image already downloaded (its digest is checked)
+#   MACHINE_VM_EMULATE  1: software emulation instead of KVM; slow
 #   MACHINE_VM_TIMEOUT  seconds for the installation up to the first report
-#                       after the restart (default 600: raise it without KVM)
+#                       after the restart (default 600, 2400 when emulated)
 #   MACHINE_VM_KEEP     directory that keeps the consoles
 set -euo pipefail
 
@@ -40,16 +40,18 @@ case "$(uname -m)" in
     ;;
   *) erreur "unsupported architecture" ;;
 esac
-if [ -w /dev/kvm ]; then
-  qemu+=(-accel kvm -cpu host)
-else
-  echo "no KVM: software emulation, slow"
+if [ "${MACHINE_VM_EMULATE:-}" = 1 ]; then
+  echo "software emulation, slow"
   qemu+=(-accel "tcg,thread=multi" -cpu "$emulated_cpu")
+  limit="${MACHINE_VM_TIMEOUT:-2400}"
+else
+  [ -w /dev/kvm ] || erreur "no /dev/kvm: this test needs KVM (or MACHINE_VM_EMULATE=1, slow)"
+  qemu+=(-accel kvm -cpu host)
+  limit="${MACHINE_VM_TIMEOUT:-600}"
 fi
 for tool in "${qemu[0]}" qemu-img xorriso dnsmasq nmap iptables openssl ssh-keygen python3 curl sfdisk; do
   command -v "$tool" >/dev/null 2>&1 || erreur "$tool is required for this test"
 done
-limit="${MACHINE_VM_TIMEOUT:-600}"
 
 host=203.0.113.1
 guest=203.0.113.2
@@ -211,10 +213,19 @@ report "$tmp/machine.console" "$tmp/first.json" "$limit" "$version" "$token" "$g
 ok "a good report after the restart ($((SECONDS - began)) s)"
 grep -aqF "$banner" "$tmp/machine.console" || echec "the installer's first line is on the console"
 
-gate_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["enrolment"]["gate_id"])' "$tmp/first.json")"
+identifier() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["enrolment"][sys.argv[2]])' "$tmp/first.json" "$1"; }
+gate_id="$(identifier gate_id)"
 "$programs/barking" gate-keys "$guest:4435" "$gate_id" > "$tmp/keys" || echec "the gate gives its keys on UDP 4435"
 grep -qF '"day"' "$tmp/keys" || echec "the gate gives its keys on UDP 4435"
 ok "the gate gives its keys on UDP 4435"
+# A node has no such keys. It says so after it has proved its identity: another
+# program, or none, gives another message.
+if "$programs/barking" gate-keys "$guest:4433" "$(identifier node_id)" >"$tmp/node" 2>&1 \
+  || ! grep -qF 'request not supported by this node' "$tmp/node"; then
+  cat "$tmp/node" >&2
+  echec "the node answers on UDP 4433"
+fi
+ok "the node answers on UDP 4433"
 
 # nmap's 1,000 most common ports hold port 22. "filtered": no answer at all.
 nmap -n -Pn -sS -T4 --top-ports 1000 -oG "$tmp/scan" "$guest" >/dev/null

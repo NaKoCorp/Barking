@@ -140,5 +140,103 @@ after() { # $1 = name, $2 = what follows the start, $3 = expected calls
 head -c $((size / 2)) "$one" > "$tmp/cut.sh"
 turned_off "off when half of the script is missing" "$off" "$tmp/cut.sh"
 
+# Before a machine is called installed, its units run, without a restart, and
+# the agent finds nothing wrong, 10 times in a row. The fakes say all is well,
+# except where a case changes it.
+cat > "$tmp/bin/barking-agent" <<'FAKE'
+#!/bin/sh
+echo checked >> "$FAKE_LOG"
+[ -z "${FAKE_ALERT-}" ]
+FAKE
+cat > "$tmp/bin/systemctl" <<'FAKE'
+#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  # FAKE_STOPS: the agent stops after the first check.
+  is-active*barking-agent*) [ -z "${FAKE_STOPS-}" ] || ! grep -q checked "$FAKE_LOG" ;;
+  show*barking-agent*) echo "${FAKE_RESTARTS-0}" ;;
+  show*) echo 0 ;;
+esac
+FAKE
+chmod +x "$tmp/bin"/*
+settles() { # $1 = name, $2 = expected exit code and number of checks, $3 = a fake's variable
+  local code=0
+  { cat "$tmp/start.sh"; printf 'trap - EXIT\nbin=%s\nsettled\n' "$tmp/bin"; } > "$tmp/case.sh"
+  : > "$FAKE_LOG"
+  env "$3" PATH="$tmp/bin:$PATH" bash "$tmp/case.sh" >"$tmp/off.out" 2>&1 || code=$?
+  expect "$1" "$code $(grep -c checked "$FAKE_LOG" || true)" "$2"
+}
+settles "installed after 10 good checks in a row" "0 10" FAKE_NOTHING=1
+settles "not installed when the agent stops after one good instant" "1 1" FAKE_STOPS=1
+settles "not installed when a unit restarted" "1 0" FAKE_RESTARTS=1
+settles "not installed on an alert" "1 45" FAKE_ALERT=1
+
+# The addresses the agent accepts: https, or http to the machine itself.
+address() { # $1 = expected exit code, then addresses
+  local want="$1" code url
+  shift
+  for url in "$@"; do
+    code=0
+    { cat "$tmp/start.sh"; printf "trap - EXIT\naddress '%s'\n" "$url"; } > "$tmp/case.sh"
+    PATH="$tmp/bin:$PATH" bash "$tmp/case.sh" >"$tmp/off.out" 2>&1 || code=$?
+    expect "address $url" "$code" "$want"
+  done
+}
+address 0 https://api.example https://api.example:8443/x 'https://[2001:db8::1]/x' \
+  http://127.0.0.1:8080/api http://localhost 'http://[::1]:80/'
+address 1 http://api.example http://127.0.0.1.example http://localhost.example https:// \
+  ftp://api.example '@API_URL@' 'https://a"b'
+
+# main() itself, with a fake root and fake commands. It is cut before it
+# installs anything: what follows would act on this computer.
+fake="$tmp/root"
+sed -e '/^  step="installing the packages"$/,$d' -e '/^  export PATH=/d' \
+  -e "s|/etc/|$fake/etc/|g" -e "s|/run/|$fake/run/|g" "$one" > "$tmp/main.in"
+printf '}\nmain\n' >> "$tmp/main.in"
+if grep -qE 'usermod|find /|useradd' "$tmp/main.in"; then
+  erreur "main() is not cut where this test expects it"
+fi
+for command in systemd-run pkill dpkg nft; do printf '#!/bin/sh\n' > "$tmp/bin/$command"; done
+printf '#!/bin/sh\necho 0\n' > "$tmp/bin/id"
+printf '#!/bin/sh\necho x86_64\n' > "$tmp/bin/uname"
+cat > "$tmp/bin/dpkg-query" <<'FAKE'
+#!/bin/sh
+printf 'installed\topenssh-server\t, ssh-server,\n'
+FAKE
+cat > "$tmp/bin/apt-mark" <<'FAKE'
+#!/bin/sh
+echo "apt-mark $*" >> "$FAKE_LOG"
+[ "$1" != showhold ] || echo openssh-server
+FAKE
+cat > "$tmp/bin/apt-get" <<'FAKE'
+#!/bin/sh
+echo "apt-get $*" >> "$FAKE_LOG"
+FAKE
+chmod +x "$tmp/bin"/*
+run_main() { # $1 = /etc/os-release, $2 = token; sets $guarded, leaves the calls in $FAKE_LOG
+  rm -rf "$fake"
+  mkdir -p "$fake/etc/systemd/system" "$fake/run"
+  printf '%s\n' "$1" > "$fake/etc/os-release"
+  sed -e "s|@ENROL_TOKEN@|$2|" -e 's|@API_URL@|https://api.example|' \
+    -e 's|@WATCHER_URL@|https://watcher.example|' "$tmp/main.in" > "$tmp/main.sh"
+  : > "$FAKE_LOG"
+  PATH="$tmp/bin:$PATH" bash "$tmp/main.sh" >"$tmp/off.out" 2>&1 || true
+  guarded=no
+  if [ -s "$fake/etc/systemd/system/barking-unfinished.service" ] \
+    && grep -qx 'enable barking-unfinished.service' "$FAKE_LOG" \
+    && grep -qx -- "$off" "$FAKE_LOG"; then
+    guarded=yes
+  fi
+}
+debian=$'ID=debian\nVERSION_ID="13"'
+run_main $'ID=ubuntu\nVERSION_ID="26.04"' token
+expect "another system turns off, now and at each start" "$guarded" yes
+run_main "$debian" 'not a token'
+expect "a wrong token turns off, now and at each start" "$guarded" yes
+run_main "$debian" token
+expect "held packages are released before the purge" \
+  "$(grep -oE 'apt-mark unhold openssh-server|purge openssh-server' "$FAKE_LOG" | tr '\n' ';')" \
+  "apt-mark unhold openssh-server;purge openssh-server;"
+
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }
 echo "OK: machine installer"

@@ -11,10 +11,8 @@ Group=barking-node
 ExecStart=/usr/local/bin/barking-node run --config /etc/barking/barking-node.toml
 Restart=always
 RestartSec=5
-# The hardening of docs/deploy/barking-node.service.
 StateDirectory=barking-node
 StateDirectoryMode=0700
-ReadWritePaths=/var/lib/barking-node
 ProtectSystem=strict
 ProtectHome=yes
 NoNewPrivileges=yes

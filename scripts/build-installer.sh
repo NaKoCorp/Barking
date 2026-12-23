@@ -16,9 +16,9 @@ racine="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$racine/scripts/release-lib.sh"
 source_dir="$racine/deploy/machine"
 usage="usage: scripts/build-installer.sh --version V --sums SHA256SUMS --out FILE [--base-url URL]"
-# Providers take 16 KiB of user data. 512 bytes of them are for what replaces
+# Providers take 16 KiB of user data. 256 bytes of them are for what replaces
 # the placeholders.
-max_size=$((16384 - 512))
+max_size=$((16384 - 256))
 
 version="" sums="" out="" base_url=""
 while [ $# -gt 0 ]; do

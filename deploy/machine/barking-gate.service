@@ -11,10 +11,8 @@ Group=barking-gate
 ExecStart=/usr/local/bin/barking-gate run --data /var/lib/barking-gate --listen [::]:4435
 Restart=always
 RestartSec=5
-# The hardening of docs/deploy/barking-node.service.
 StateDirectory=barking-gate
 StateDirectoryMode=0700
-ReadWritePaths=/var/lib/barking-gate
 ProtectSystem=strict
 ProtectHome=yes
 NoNewPrivileges=yes
