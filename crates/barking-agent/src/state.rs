@@ -25,7 +25,6 @@ const IDENTITY: &str = "/etc/barking/identity.json";
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub api_url: String,
-    pub watcher_url: String,
     /// The one-use token, until the machine is enrolled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,

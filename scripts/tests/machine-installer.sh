@@ -44,8 +44,8 @@ expect "builds" "$rc" 0
 build "$release/SHA256SUMS" "$tmp/two.sh"
 if cmp -s "$one" "$tmp/two.sh"; then ok "two builds are identical"; else ko "two builds are identical"; fi
 
-expect "the three placeholders, once each, and no other" \
-  "$(grep -oE '@[A-Z_]+@' "$one" | sort | tr '\n' ' ')" "@API_URL@ @ENROL_TOKEN@ @WATCHER_URL@ "
+expect "the two placeholders, once each, and no other" \
+  "$(grep -oE '@[A-Z_]+@' "$one" | sort | tr '\n' ' ')" "@API_URL@ @ENROL_TOKEN@ "
 expect "nothing of the template is left" "$(grep -c '%%' "$one" || true)" 0
 size="$(wc -c < "$one" | tr -d ' ')"
 if [ "$size" -le 16384 ]; then ok "at most 16 KiB ($size bytes)"; else ko "at most 16 KiB ($size bytes)"; fi
@@ -227,7 +227,7 @@ run_main() { # $1 = /etc/os-release, $2 = token; sets $guarded, leaves the calls
   mkdir -p "$fake/etc/systemd/system" "$fake/run"
   printf '%s\n' "$1" > "$fake/etc/os-release"
   sed -e "s|@ENROL_TOKEN@|$2|" -e 's|@API_URL@|https://api.example|' \
-    -e 's|@WATCHER_URL@|https://watcher.example|' "$tmp/main.in" > "$tmp/main.sh"
+    "$tmp/main.in" > "$tmp/main.sh"
   fakes_found
   : > "$FAKE_LOG"
   PATH="$tmp/bin:$PATH" bash "$tmp/main.sh" >"$tmp/off.out" 2>&1 || true

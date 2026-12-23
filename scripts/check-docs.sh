@@ -33,7 +33,7 @@ toc="$(awk '
     for (i = 1; i <= n; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", p[i]); if (p[i] != "") print sec "/" p[i] ".md" }
   }' "$docs/toc.yml")"
 
-in_toc() { printf '%s\n' "$toc" | grep -qxF "$1"; }
+in_toc() { grep -qxF "$1" <<<"$toc"; }
 
 # Missing twins and pages.
 for lang in en fr; do
@@ -71,8 +71,8 @@ while IFS= read -r f; do
       if (v ~ /: / && v !~ /^".*"$/ && v !~ /^\x27.*\x27$/) { print "bad"; exit } }
   ' "$docs/$f")"
   [ -z "$bad" ] || problem "bad frontmatter: $f"
-  printf '%s\n' "$keys" | grep -qx title || problem "no title: $f"
-  printf '%s\n' "$keys" | grep -qx description || problem "no description: $f"
+  grep -qx title <<<"$keys" || problem "no title: $f"
+  grep -qx description <<<"$keys" || problem "no description: $f"
 
   # Relative links outside fenced code blocks and inline code spans (`` `[x](y.md)` `` quotes link syntax).
   dir="$(dirname "$docs/$f")"

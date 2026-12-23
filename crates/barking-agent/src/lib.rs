@@ -265,7 +265,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(io::Error::other)?
 }
 
-/// The report of every minute, to the API and to the watcher.
+/// The report of every minute.
 async fn report_loop(
     host: &Arc<Host>,
     barking: String,
@@ -358,9 +358,8 @@ async fn write_loop(
     }
 }
 
-/// Reads the inventory every hour. Sends it, to the API only, when it is not
-/// the one accepted last, or when that one would get too old before the next
-/// read.
+/// Reads the inventory every hour. Sends it when it is not the one accepted
+/// last, or when that one would get too old before the next read.
 async fn inventory_loop(
     host: &Arc<Host>,
     sender: &Sender,

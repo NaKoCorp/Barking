@@ -1,4 +1,4 @@
-//! Signed requests to the API and to the watcher.
+//! Signed requests to the API, the one server the machine reports to.
 
 use std::error::Error;
 use std::io;
@@ -51,8 +51,7 @@ pub struct Sender {
     key: SigningKey,
     enrol: Url,
     inventory: Url,
-    api_report: Url,
-    watcher_report: Url,
+    report: Url,
 }
 
 impl Sender {
@@ -74,8 +73,7 @@ impl Sender {
             key,
             enrol: endpoint(&config.api_url, "enrol")?,
             inventory: endpoint(&config.api_url, "inventory")?,
-            api_report: endpoint(&config.api_url, "report")?,
-            watcher_report: endpoint(&config.watcher_url, "report")?,
+            report: endpoint(&config.api_url, "report")?,
         })
     }
 
@@ -104,27 +102,18 @@ impl Sender {
             .ok_or_else(|| io::Error::other("the answer is not an identifier"))
     }
 
-    /// Sends one report to both, at the same time. One that does not arrive
-    /// is lost: the next one follows in a minute.
+    /// Sends one report. One that does not arrive is lost: the next one
+    /// follows in a minute.
     pub async fn report(&self, machine: &str, report: &Report) {
-        let body = json(report);
-        // An answer is dropped at once, unread: it must not hold the other.
-        let send = async |url, body| {
-            let answer = self.post(url, Kind::Report, machine, body).await;
-            answer.map(drop)
-        };
-        let (api, watcher) = tokio::join!(
-            send(&self.api_report, body.clone()),
-            send(&self.watcher_report, body),
-        );
-        for (whom, sent) in [("the API", api), ("the watcher", watcher)] {
-            if let Err(e) = sent {
-                warn!("report not received by {whom}: {e}");
-            }
+        let sent = self
+            .post(&self.report, Kind::Report, machine, json(report))
+            .await;
+        if let Err(e) = sent {
+            warn!("report not received: {e}");
         }
     }
 
-    /// Sends the inventory to the API; whether it was accepted.
+    /// Sends the inventory; whether it was accepted.
     pub async fn inventory(&self, machine: &str, body: Vec<u8>) -> bool {
         let sent = self
             .post(&self.inventory, Kind::Inventory, machine, body)

@@ -400,7 +400,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            qemu-system-x86 qemu-utils ipxe-qemu seabios xorriso dnsmasq-base nmap iptables fdisk
+            qemu-system-x86 qemu-utils ipxe-qemu seabios xorriso dnsmasq-base nmap iptables fdisk \
+            iputils-ping
       - name: The machine installs and locks itself
         if: steps.paths.outputs.changed == 'true'
         run: sudo scripts/tests/machine-vm.sh

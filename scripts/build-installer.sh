@@ -6,8 +6,8 @@
 #               the digests of the programs are computed again
 #   --base-url  where the machine downloads the programs (for the VM test);
 #               default: the GitHub release vV
-# The result holds three placeholders, once each, for whoever makes the
-# machine: the enrolment token, and the addresses of the API and the watcher.
+# The result holds two placeholders, once each, for whoever makes the machine:
+# the enrolment token, and the address of the API.
 # Compatible with bash 3.2 (macOS).
 set -euo pipefail
 
@@ -80,7 +80,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$line"
 done <"$source_dir/install.sh.in" >"$tmp/install.sh"
 
-for name in ENROL_TOKEN API_URL WATCHER_URL; do
+for name in ENROL_TOKEN API_URL; do
   count="$(grep -o "@$name@" "$tmp/install.sh" | wc -l | tr -d ' ')" || count=0
   [ "$count" = 1 ] || erreur "@$name@ must be there once, not $count times"
 done
