@@ -872,6 +872,14 @@ fn has_token(m: &Machine) -> bool {
     config.get("token").is_some()
 }
 
+/// The agent writes apart from its reports: one may come before the files.
+fn until_enrolment_is_kept(m: &Machine) {
+    until("the identifier is stored", || {
+        m.path("/var/lib/barking-agent/machine").exists()
+    });
+    until("the token is removed", || !has_token(m));
+}
+
 #[test]
 fn enrols_once_then_forgets_the_token() {
     let m = Machine::new();
@@ -899,7 +907,7 @@ fn enrols_once_then_forgets_the_token() {
 
     let report = api.next_report().report(&first.public_key);
     assert_eq!(report.checks.no_ssh_server, Check::Ok);
-    assert!(!has_token(&m));
+    until_enrolment_is_kept(&m);
     let key_file = m.path("/var/lib/barking-agent/key");
     let mode = fs::metadata(&key_file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
@@ -1111,6 +1119,7 @@ fn reports_go_to_both_even_if_one_is_down() {
     for _ in 0..3 {
         api.next_report().report(&key);
     }
+    until_enrolment_is_kept(&m);
     drop(agent);
 
     let watcher = accept_all();
@@ -1161,12 +1170,16 @@ fn reports_when_nothing_can_be_written() {
     // a read-only directory all the same: there, only the reports are checked.
     let agent = Agent::start(&m);
     api.next_report();
+    until_enrolment_is_kept(&m);
+    // The last write: none is left to land after the agent stops.
+    until("the date is stored", || m.path(SINCE).exists());
     drop(agent);
     m.configure(&api.url, &api.url);
     fs::remove_file(state.join("machine")).unwrap();
-    let _ = fs::remove_file(state.join("updates_since"));
+    fs::remove_file(m.path(SINCE)).unwrap();
     set_mode(&state, 0o500);
     set_mode(&etc, 0o500);
+    let read_only = fs::write(state.join("probe"), "").is_err();
     let _ = api.waiting();
 
     let agent = Agent::start(&m);
@@ -1174,10 +1187,13 @@ fn reports_when_nothing_can_be_written() {
     for _ in 0..3 {
         api.next_report().report(&key);
     }
-    if !state.join("machine").exists() {
+    if read_only {
+        until("the log names the identifier", || {
+            agent.logs().contains("/var/lib/barking-agent/machine")
+        });
         // Without an identifier on disk, the token is still needed.
+        assert!(!state.join("machine").exists());
         assert!(has_token(&m));
-        assert!(agent.logs().contains("/var/lib/barking-agent/machine"));
         until("the log names the date", || agent.logs().contains(SINCE));
     }
     // Written as soon as the disk allows it.
