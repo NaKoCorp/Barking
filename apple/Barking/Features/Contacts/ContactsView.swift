@@ -77,13 +77,15 @@ struct ContactsView: View {
             .navigationDestination(for: ContactsRoute.self) { route in
                 switch route {
                 case .contact(let fingerprint):
-                    SafetyCodeView(core: core, contact: fingerprint) {
+                    SafetyCodeView(core: core, contact: fingerprint,
+                                   known: model.known(fingerprint)) {
                         router.openConversation(with: fingerprint)
                     }
                 case .invitations:
                     InvitationsView(core: core) { ContactsRoute.request($0) }
                 case .request(let fp):
-                    RequestView(core: core, fingerprint: fp) { openAccepted($0) }
+                    RequestView(core: core, fingerprint: fp,
+                                request: model.requests.first { $0.fingerprint == fp }) { openAccepted($0) }
                 }
             }
             .sheet(isPresented: $adding, onDismiss: openAdded) {

@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings › Contacts backup (spec §11.5): what it holds and who sees what
 /// before it is on, then how the last write went and a single way out.
 struct BackupView: View {
+    let core: CoreService
     let model: BackupModel
     @Environment(RootController.self) private var root
 
@@ -50,7 +51,8 @@ struct BackupView: View {
                 Task { await model.confirmAbandon() }
             }
         } message: {
-            Text("The contacts in your backup won’t come back. You can then turn on a new backup.")
+            // Going on without it only stops looking for it (`abandon_restore`).
+            Text(verbatim: "\(String(localized: "The contacts in your backup won’t come back. You can then turn on a new backup."))\n\(String(localized: "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days."))")
         }
     }
 
@@ -77,21 +79,29 @@ struct BackupView: View {
                 }
             }
             restoreBanner
-            VStack(alignment: .leading, spacing: Space.s3) {
-                paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
-                paragraph("Never backed up: messages, photos, invitations.")
-                // What a relay could see gets the purple rule, as in `DeliveryTimeline`.
-                paragraph("Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts.")
-                    .padding(.leading, Space.s2)
-                    .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
-                note("Kept 90 days after the last write.")
-                // Writes need the root, open only while the app is in front.
-                note("Backups are written while the app is open on the iPhone that holds your phrase.")
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("contacts-copy", shown: model.drawsScene)
+                facts
             }
             Banner(kind: .warning, title: "Whoever has your phrase can read your contact list.")
             PrimaryButton("Turn on backup", isLoading: model.busy, identifier: "backup.enable") {
                 Task { await model.enable() }
             }
+        }
+    }
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            paragraph("Backed up: your contacts, their aliases, compared codes, blocks, and removed contacts so they don’t come back.")
+            paragraph("Never backed up: messages, photos, invitations.")
+            // What a relay could see gets the purple rule, as in `DeliveryTimeline`.
+            paragraph("Nodes can see: an encrypted block whose size is rounded (16 KB to 1 MB), the time of each write, that these writes come from the same person, and the IP address of whoever writes. Not your identity, not your contacts.")
+                .padding(.leading, Space.s2)
+                .overlay(alignment: .leading) { Rectangle().fill(Color.accent).frame(width: 2) }
+            note("Kept 90 days after the last write.")
+            // Writes need the root, open only while the app is in front.
+            note("Backups are written while the app is open on the iPhone that holds your phrase.")
+            who
         }
     }
 
@@ -141,6 +151,7 @@ struct BackupView: View {
                 }
             }
         }
+        who
         DangerZone {
             DangerButton("Turn off and erase from the network", identifier: "backup.erase",
                          enabled: !model.busy) {
@@ -175,6 +186,8 @@ struct BackupView: View {
         }
     }
 
+    private var who: some View { WhoSeesWhatLink(core: core, point: .relays, identifier: "backup.who") }
+
     private var linked: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             paragraph("Backup is managed from the device that holds your phrase")
@@ -184,6 +197,7 @@ struct BackupView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            who
         }
     }
 

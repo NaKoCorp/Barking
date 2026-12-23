@@ -33,6 +33,11 @@ final class MediaSettingsModel {
     private(set) var updated = false
     /// The last change was not stored: the screen shows what the core holds.
     private(set) var saveFailed = false
+    /// The provider was asked for, whatever came of it.
+    private var asked = false
+    /// Whether the screen shows where media come from: once the service is
+    /// known. Nil until the core answered.
+    var drawsScene: Bool? { provider != nil ? true : asked ? false : nil }
 
     init(core: CoreService) {
         self.core = core
@@ -40,6 +45,7 @@ final class MediaSettingsModel {
 
     func load() async {
         if provider == nil { provider = try? await core.mediaProvider(for: .gif) }
+        asked = true
         linkedDevices = ((try? await core.myDevices()) ?? []).filter { !$0.thisDevice }.count
         await readSettings()
     }

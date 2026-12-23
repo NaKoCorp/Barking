@@ -10,7 +10,8 @@ enum SkyPlay { case once, repeats }
 /// asked. `pose` changes Blanche's. `waits` keeps it on its first picture
 /// while another scene of the screen plays, and `onEnd` says that nothing in
 /// it moves any more, or that it does not fit. `gap` is room under it, which
-/// goes with it when it is not drawn. When its labels do not fit (large text),
+/// goes with it when it is not drawn. `told` outlives it and says that its
+/// story has begun: it then stands on its still. When its labels do not fit (large text),
 /// the key alone names the shapes, and a scene without a key is not drawn;
 /// nor is any scene at the accessibility text sizes: the text beside it says
 /// what it shows.
@@ -21,6 +22,7 @@ struct SkyView: View {
     private let pose: String?
     private let waits: Bool
     private let gap: CGFloat
+    private let told: Binding<Bool>?
     private let onEnd: () -> Void
 
     @Environment(\.locale) private var locale
@@ -28,19 +30,20 @@ struct SkyView: View {
     @State private var measured = SkyMeasuredPlates<String>()
 
     init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil,
-         waits: Bool = false, gap: CGFloat = 0, onEnd: @escaping () -> Void = {}) {
+         waits: Bool = false, gap: CGFloat = 0, told: Binding<Bool>? = nil, onEnd: @escaping () -> Void = {}) {
         self.scene = scene
         self.play = play
         self.showsKey = showsKey
         self.pose = pose
         self.waits = waits
         self.gap = gap
+        self.told = told
         self.onEnd = onEnd
     }
 
     var body: some View {
         let key = scene.key.map { SkyKey.Entry(kind: $0.kind, name: $0.name, text: $0.words.text(locale)) }
-        SkyPlayer(id: scene.id, drawing: scene.drawing, play: play,
+        SkyPlayer(id: scene.id, told: told, drawing: scene.drawing, play: play,
                   offsets: play == .once ? scene.drawing.instants : scene.cycleInstants,
                   plates: { measured.plates(of: scene, locale: locale, typeSize: typeSize) },
                   key: showsKey ? key : nil,
@@ -88,6 +91,7 @@ struct SkyPlayer<ID: Equatable>: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(LockController.self) private var lock: LockController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var shown = false
@@ -96,7 +100,7 @@ struct SkyPlayer<ID: Equatable>: View {
     @State private var clock = SkyClock()
 
     private var stage: SkyStage {
-        SkyStage(shown: shown, seen: seen, active: scenePhase == .active, waits: waits,
+        SkyStage(shown: shown, seen: seen, active: scenePhase == .active && lock?.covered != true, waits: waits,
                  reduceMotion: reduceMotion, lowPower: lowPower, testsOff: Motion.testsOff)
     }
 
@@ -486,7 +490,7 @@ enum SkyCorner: CaseIterable {
 struct SkyStage: Equatable {
     /// The view is on a screen, and half of it in its scroll view.
     var shown = false, seen = false
-    /// The app is in front.
+    /// The app is in front, and not under the cover of its lock.
     var active = false
     /// Another scene of the screen plays first.
     var waits = false
@@ -497,8 +501,10 @@ struct SkyStage: Equatable {
     var runs: Bool { shown && seen && active && !waits && !isStill }
 
     /// At least half of a view of this size is within `bounds`, what its
-    /// scroll view shows; nil when it is in none.
+    /// scroll view shows; nil when it is in none. A sky that did not fit has
+    /// no size, and nobody sees it.
     static func sees(_ size: CGSize, in bounds: CGRect?) -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
         guard let bounds else { return true }
         let part = CGRect(origin: .zero, size: size).intersection(bounds)
         return !part.isNull && part.width * part.height * 2 >= size.width * size.height

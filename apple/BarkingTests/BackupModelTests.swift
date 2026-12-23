@@ -447,6 +447,8 @@ final class BackupModelTests: XCTestCase {
         let strings = try XCTUnwrap(NSDictionary(contentsOfFile: path) as? [String: String])
         XCTAssertEqual(strings["Erase your backup from the network?"], "Effacer ta sauvegarde du réseau\u{202F}?")
         XCTAssertEqual(strings["Go on without your backup?"], "Continuer sans ta sauvegarde\u{202F}?")
+        XCTAssertEqual(strings["Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days."],
+                       "Rien n’est effacé des nœuds\u{00A0}: ils peuvent garder l’ancienne copie chiffrée jusqu’à 90 jours.")
         let colon = try XCTUnwrap(strings["Never backed up: messages, photos, invitations."])
         XCTAssertEqual(colon, "Jamais sauvegardés\u{00A0}: les messages, les photos, les invitations.")
     }

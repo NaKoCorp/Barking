@@ -16,27 +16,9 @@ struct MediaSettingsView: View {
         // waits, off and disabled.
         let name = model.provider?.name ?? ""
         Group {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                FormCard {
-                    Toggle(isOn: Binding(get: { model.enabled }, set: { on in
-                        if on { showsWarning = true } else { Task { await model.disable() } }
-                    })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Use \(name)").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
-                            // The kinds this provider serves for the app.
-                            Text(verbatim: Self.kindsLabel(model.provider?.kinds ?? [], locale: locale))
-                                .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
-                        }
-                    }
-                    .tint(Color.toggleOn)
-                    .disabled(model.provider == nil)
-                    .padding(.horizontal, FormRowMetrics.inset)
-                    .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: true))
-                    .accessibilityIdentifier("media.use")
-                    .accessibilityHint(Text(stateNote(name)))
-                }
-                // What the switch means in its current state, never the other.
-                note(stateNote(name)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("media-direct", shown: model.drawsScene)
+                use(name)
             }
             if model.enabled {
                 VStack(alignment: .leading, spacing: Space.s2) {
@@ -64,13 +46,7 @@ struct MediaSettingsView: View {
                 Banner(kind: .danger, title: "Not saved. Try again.")
             }
             VStack(alignment: .leading, spacing: Space.s2) {
-                NavigationLink { TransparencyView(core: core) } label: {
-                    Text("See what was sent in Transparency ›").font(.bBody.weight(.semibold))
-                        .foregroundStyle(Color.accent)
-                        .frame(minHeight: 44, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("media.transparency")
+                WhoSeesWhatLink(core: core, point: .media, identifier: "media.transparency")
                 note("These settings apply to all your linked devices")
             }
         }
@@ -83,6 +59,31 @@ struct MediaSettingsView: View {
                     Task { try? await model.enable() }
                 }
             }
+        }
+    }
+
+    private func use(_ name: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            FormCard {
+                Toggle(isOn: Binding(get: { model.enabled }, set: { on in
+                    if on { showsWarning = true } else { Task { await model.disable() } }
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use \(name)").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                        // The kinds this provider serves for the app.
+                        Text(verbatim: Self.kindsLabel(model.provider?.kinds ?? [], locale: locale))
+                            .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                    }
+                }
+                .tint(Color.toggleOn)
+                .disabled(model.provider == nil)
+                .padding(.horizontal, FormRowMetrics.inset)
+                .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: true))
+                .accessibilityIdentifier("media.use")
+                .accessibilityHint(Text(stateNote(name)))
+            }
+            // What the switch means in its current state, never the other.
+            note(stateNote(name)).accessibilityHidden(true)
         }
     }
 

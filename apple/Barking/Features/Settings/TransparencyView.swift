@@ -1,8 +1,8 @@
 import BarkingKit
 import SwiftUI
 
-/// Settings › Transparency (spec block 2b §5): the journal of what the core
-/// did, and where my data is.
+/// Settings › Transparency (spec block 2b §5): who sees what, where my data
+/// is, and the journal of what the core did.
 struct TransparencyView: View {
     /// Icon tiles grow with the text, up to 48 pt.
     @ScaledMetric(relativeTo: .subheadline) private var tile: CGFloat = 32
@@ -11,13 +11,34 @@ struct TransparencyView: View {
     @State private var expanded: Set<Int64> = []
     @Environment(\.dynamicTypeSize) private var size
 
-    init(core: CoreService) {
+    /// The point of the map whose card shows.
+    @State private var selected: DataPoint
+    /// The card a link opens the page on, until it is brought into view.
+    @State private var toReveal: DataPoint?
+    @Environment(\.scenePhase) private var phase
+
+    /// `opening`: the point the page opens on; nil, from Settings: its top.
+    init(core: CoreService, opening point: DataPoint? = nil) {
+        _selected = State(initialValue: point ?? .relays)
+        _toReveal = State(initialValue: point)
         _model = State(initialValue: TransparencyModel(core: core))
     }
 
     var body: some View {
+        ScrollViewReader { page in list(page) }
+            .background(Color.surface)
+            .navigationTitle(Text("Transparency"))
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await model.load() }
+            .onChange(of: phase) { _, now in if now == .active { Task { await model.readSettings() } } }
+    }
+
+    private func list(_ page: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s2) {
+                heading("Who sees what")
+                DataMapView(map: model.map, selected: $selected, toReveal: $toReveal) { page.scrollTo($0, anchor: .top) }
+
                 heading("Where my data is")
                 VStack(spacing: 0) {
                     ForEach(Array(model.dataRows.enumerated()), id: \.element.id) { i, row in
@@ -30,18 +51,6 @@ struct TransparencyView: View {
                 .accessibilityIdentifier("transparency.data")
 
                 wakeUps
-
-                // Its own section, outside the wake-ups and their notes: a
-                // media provider sees which items are shown (spec §6.3).
-                if !model.mediaRows.isEmpty {
-                    heading("Media (settings)")
-                    card(id: "transparency.who.media") {
-                        ForEach(Array(model.mediaRows.enumerated()), id: \.element.id) { i, row in
-                            if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
-                            dataRow(row)
-                        }
-                    }
-                }
 
                 heading("Journal")
                 BarkingSegmented("Journal filter",
@@ -77,14 +86,10 @@ struct TransparencyView: View {
             .padding(.horizontal, Space.gutter)
             .padding(.bottom, Space.section)
         }
-        .background(Color.surface)
-        .navigationTitle(Text("Transparency"))
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await model.load() }
     }
 
     /// "Wake-ups" (spec §5.7): the state and why, the nodes holding a
-    /// subscription, who sees what, and the last wake handled.
+    /// subscription, and the last wake handled.
     @ViewBuilder private var wakeUps: some View {
         heading("Wake-ups")
         card(id: "transparency.wake.state") {
@@ -108,20 +113,10 @@ struct TransparencyView: View {
             }
         }
 
-        SectionLabel("Who sees what").padding(.top, Space.section - Space.s2)
-        card(id: "transparency.wake.who") {
-            dataRow(DataRow(id: "node", icon: "network", title: String(localized: "Node"),
-                            detail: String(localized: "A mailbox, an opaque sealed token and the relay's address.")))
-            Rectangle().fill(Color.border).frame(height: 1)
-            dataRow(DataRow(id: "relay", icon: "refresh", title: String(localized: "Relay"),
-                            detail: String(localized: "That a node asks to wake a token.")))
-            Rectangle().fill(Color.border).frame(height: 1)
-            dataRow(DataRow(id: "apple", icon: DataRow.appleLogo, title: String(localized: "Apple"),
-                            detail: String(localized: "That an iPhone receives a Barking push.")))
-        }
-        Text("None of them sees the sender or the content.")
+        Text("Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content.")
             .font(BarkingFont.sans(.caption, size: 12.5)).foregroundStyle(Color.fgMuted)
-        Text("Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it.")
+            .padding(.top, Space.s2)
+        Text("Limit: a node that cooperates with the relay or with Apple can link a mailbox to this iPhone. Turning instant notifications off prevents it once the nodes have dropped your subscription.")
             .font(BarkingFont.sans(.caption, size: 12.5)).foregroundStyle(Color.fgMuted)
 
         card(id: "transparency.wake.last") {
@@ -195,18 +190,11 @@ struct TransparencyView: View {
     }
 
     private func icon(_ name: String, accent: Bool) -> some View {
-        Group {
-            if name == DataRow.appleLogo {
-                // Apple's own mark, where the row names Apple.
-                Image(systemName: "apple.logo").font(.bSymbol(18, relativeTo: .subheadline, maximum: 24))
-            } else {
-                PixelIcon(name)
-            }
-        }
-        .foregroundStyle(accent ? Color.accent : Color.fgMuted)
-        .frame(width: min(tile, 48), height: min(tile, 48))
-        .background(accent ? Color.wash : Color.field, in: .rect(cornerRadius: Radius.tile))
-        .accessibilityHidden(true)
+        PixelIcon(name)
+            .foregroundStyle(accent ? Color.accent : Color.fgMuted)
+            .frame(width: min(tile, 48), height: min(tile, 48))
+            .background(accent ? Color.wash : Color.field, in: .rect(cornerRadius: Radius.tile))
+            .accessibilityHidden(true)
     }
 }
 

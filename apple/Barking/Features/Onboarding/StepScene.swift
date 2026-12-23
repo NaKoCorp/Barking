@@ -9,19 +9,8 @@ struct StepScene: View {
 
     init(_ id: String) { self.id = id }
 
-    /// Each scene is a whole file, and a step is drawn at every keystroke:
-    /// read once.
-    @MainActor private static var read: [String: SkyScene?] = [:]
-
-    @MainActor private static func scene(_ id: String) -> SkyScene? {
-        if let known = read[id] { return known }
-        let scene = SkyScene.load(id)
-        read[id] = .some(scene)
-        return scene
-    }
-
     var body: some View {
-        if let scene = Self.scene(id) {
+        if let scene = SkyScene.kept(id) {
             SkyView(scene, play: .once, showsKey: false, gap: Space.s4)
         }
     }

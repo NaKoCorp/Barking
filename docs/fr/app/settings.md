@@ -29,7 +29,7 @@ Une fois activés, **Dans les discussions** contient deux interrupteurs, désact
 - **Charger automatiquement** : chaque élément d'une conversation est demandé à Klipy dès qu'il s'affiche. Désactivé, vous touchez chacun pour le charger.
 - **Lire les clips avec le son** : les clips démarrent avec le son. Le bouton sonnerie/silencieux les coupe toujours.
 
-Ces réglages s'appliquent à tous vos appareils liés. **Voir ce qui a été envoyé dans Transparence ›** ouvre la page [Transparence](#transparence).
+Ces réglages s'appliquent à tous vos appareils liés. **Qui voit quoi ›** ouvre la page [Transparence](#transparence) sur le service de médias.
 
 ## Sauvegarde des contacts
 
@@ -41,7 +41,7 @@ Désactivée par défaut. Quand vous l'activez avec **Activer la sauvegarde**, l
 
 La copie est gardée 90 jours après la dernière écriture, et s'écrit quand l'app est ouverte sur l'iPhone qui détient votre phrase. Une liste de contacts de plus de 1 Mo ne peut pas être sauvegardée. Qui a votre phrase peut lire votre liste de contacts.
 
-**Désactiver et effacer du réseau** demande aux nœuds de l'effacer. Un nœud injoignable peut garder la copie chiffrée jusqu'à 90 jours.
+**Désactiver et effacer du réseau** demande aux nœuds de l'effacer. Un nœud injoignable peut garder la copie chiffrée jusqu'à 90 jours. Après une restauration, **Continuer sans ta sauvegarde** n'efface rien des nœuds : ils peuvent garder l'ancienne copie chiffrée jusqu'à 90 jours. **Qui voit quoi ›** ouvre la page [Transparence](#transparence) sur les relais.
 
 ## Sécurité
 
@@ -71,6 +71,7 @@ La clé de secours permet à vos contacts de vous joindre après un changement d
 
 ![Transparence : où sont vos données, et l'état des réveils](../../assets/screens/fr/transparency-light.png)
 
+- **Qui voit quoi** : une carte de sept points : vous, les relais, votre contact, le relais de réveil, Apple, le service de médias et le [guichet d'admission](../server/admission.md#ce-que-voit-le-guichet) de NakoCorp. Touchez-en un pour lire ce qu'il voit, ne voit pas, peut deviner et garde. Un point que vous avez désactivé est pâle et marqué **éteint** ; si son réglage n'a pas pu être lu, il est marqué **indisponible**. Aux plus grandes tailles de texte, les sept fiches remplacent la carte.
 - **Où sont mes données** : une base chiffrée sur cet iPhone (SQLCipher), sa clé protégée par le Secure Enclave ou par le trousseau, rien en clair sur les nœuds, et le journal gardé 30 jours.
 - **Réveils** : voir [Notifications](notifications.md#qui-voit-quoi).
 - **Journal** : chaque événement, comme un paquet scellé, déposé ou relevé, avec ce qu'un relais a pu en voir. **Clés et appareils** ne garde que les changements de clé, les appareils ajoutés ou retirés et les messages illisibles : les événements à surveiller en priorité.

@@ -446,7 +446,7 @@ struct ConversationView: View {
             }
             .sheet(isPresented: $verifying) {
                 NavigationStack {
-                    SafetyCodeView(core: core, contact: model.contact)
+                    SafetyCodeView(core: core, contact: model.contact, known: model.known)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) { Button("Close") { verifying = false } }
                         }
@@ -1477,7 +1477,7 @@ private struct ChatHeader: View {
 
     var body: some View {
         NavigationLink {
-            SafetyCodeView(core: core, contact: model.contact)
+            SafetyCodeView(core: core, contact: model.contact, known: model.known)
         } label: {
             ChatTitle(name: model.name, fingerprint: model.contact, trust: model.trust)
                 .contentShape(.rect)

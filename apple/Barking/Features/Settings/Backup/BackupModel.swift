@@ -98,6 +98,10 @@ final class BackupModel {
         }
     }
 
+    /// Whether the screen shows where the copy of the contacts goes: before
+    /// the backup is on, and never beside an erase that is not done.
+    var drawsScene: Bool { phase == .off && pendingErase == nil }
+
     func load() async {
         do {
             status = try await core.backupStatus()

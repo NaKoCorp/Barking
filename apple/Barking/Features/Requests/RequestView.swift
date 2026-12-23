@@ -33,10 +33,12 @@ struct RequestView: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
-    init(core: CoreService, fingerprint: String, onAccepted: @escaping (String) -> Void) {
+    /// `request`: what the list that opens the page knows of it.
+    init(core: CoreService, fingerprint: String, request: ContactRequestInfo? = nil,
+         onAccepted: @escaping (String) -> Void) {
         self.core = core
         self.onAccepted = onAccepted
-        _model = State(initialValue: RequestModel(fingerprint: fingerprint, core: core))
+        _model = State(initialValue: RequestModel(fingerprint: fingerprint, core: core, request: request))
     }
 
     private var quoted: String {
@@ -50,7 +52,11 @@ struct RequestView: View {
                 Banner(kind: .warning, title: "Same name as one of your contacts")
                     .accessibilityIdentifier("request.clash")
             }
-            codeSection
+            // Under who it says it comes from, where the warning would be.
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("invitation", shown: model.drawsScene, gap: Space.section)
+                codeSection
+            }
             if let request = model.request { historySection(request) }
             actions
             DangerZone {

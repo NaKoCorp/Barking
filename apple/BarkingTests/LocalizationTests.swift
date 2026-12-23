@@ -54,7 +54,7 @@ final class LocalizationTests: XCTestCase {
         let en = Set(try XCTUnwrap(table("en")?.allKeys as? [String]))
         let fr = Set(try XCTUnwrap(table("fr")?.allKeys as? [String]))
         XCTAssertEqual(en.subtracting(fr), [], "missing in French")
-        XCTAssertLessThanOrEqual(fr.subtracting(en).count, 1086, "a new string is missing in English")
+        XCTAssertLessThanOrEqual(fr.subtracting(en).count, 1079, "a new string is missing in English")
     }
 
     /// The composer's "+" menu and the camera's permission alert (spec
@@ -353,7 +353,7 @@ final class LocalizationTests: XCTestCase {
                     "Waiting for Apple's token", "Unavailable", "until %@", "messages", "receipts",
                     "Off: instant notifications are turned off",
                     "Off: notifications are not allowed on this iPhone", "Off: no wake-up relay in this build",
-                    "None of them sees the sender or the content."] {
+                    "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
         for lang in ["en", "fr"] {

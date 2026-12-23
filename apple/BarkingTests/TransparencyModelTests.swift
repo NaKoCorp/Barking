@@ -522,24 +522,144 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertTrue(m.days.allSatisfy { $0.media.isEmpty })
     }
 
-    /// "Who sees what" names Klipy only while it is on, with every kind it
-    /// sees (spec §6.3).
-    func testWhoSeesWhatNamesKlipyOnlyWhenOn() async {
+    // MARK: Who sees what
+
+    /// The map follows the settings; what is not read is "unavailable".
+    func testTheMapFollowsTheSettings() async {
         let d = FakeDevice()
         let m = model(d)
+        XCTAssertNil(m.map, "nothing is said before the settings are read")
         await m.load()
-        XCTAssertTrue(m.mediaRows.isEmpty)
+        XCTAssertEqual(m.map, .make(wake: .on, subscribed: false, media: false, provider: "Klipy", backup: .notHeld))
         d.gifSettingsInfo.enabled = true
+        d.prefs.instant = false
+        d.backup.enabled = true
         await m.load()
-        XCTAssertEqual(m.mediaRows.map(\.title), ["Klipy"])
-        XCTAssertEqual(m.mediaRows.first?.detail,
-                       "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with.")
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: false, media: true, provider: "Klipy", backup: .held))
     }
 
-    func testMediaTransparencyStringsInFrench() throws {
-        let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
-                                                forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
-        XCTAssertNotNil(fr["Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."])
-        XCTAssertNil(fr["Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."])
+    /// Off, a node not reached since may still hold the token: the map says
+    /// it as "Subscribed nodes" does.
+    func testANodeThatKeepsTheSubscriptionIsOnTheMap() async {
+        let d = FakeDevice()
+        d.prefs.instant = false
+        d.wakeStatusValue = WakeStatus(configSet: false, nodes: [
+            WakeNode(node: "K7QX2M4A", mailboxes: 1, messages: true, acks: false, expiresDay: 20_405)])
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.wakeRows.count, 1)
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: true, media: false, provider: "Klipy", backup: .notHeld))
+        d.wakeStatusError = Boom()
+        await m.load()
+        XCTAssertEqual(m.map, .make(wake: .off, subscribed: nil, media: false, provider: "Klipy", backup: .notHeld))
+    }
+
+    /// Back in the app, the settings are read again and the journal stays:
+    /// what failed, or changed in the iPhone's Settings, is not shown as
+    /// before.
+    func testTheSettingsAreReadAgain() async {
+        let d = FakeDevice()
+        d.logEntries = (0..<150).map { entry(noon + UInt64(150 - $0)) }
+        let push = Self.push(.authorized)
+        d.prefsError = BarkingError.Storage(detail: "locked")
+        let m = model(d, push: push)
+        await m.load()
+        await m.loadMore()
+        XCTAssertEqual(m.map?.state(.apple), .unavailable)
+        d.prefsError = nil
+        await m.readSettings()
+        XCTAssertEqual(m.map?.state(.apple), .on)
+        XCTAssertFalse(m.prefsFailed)
+        push.authorization = { .denied }
+        await m.readSettings()
+        XCTAssertEqual(m.wakeState, .denied)
+        XCTAssertNotEqual(m.map?.state(.apple), .on)
+        XCTAssertEqual(m.days.flatMap(\.rows).count, 150, "the journal keeps its pages")
+    }
+
+    /// Holds the first call until `release`, then fails every other call, as
+    /// a read that waited for the core's lock and did not get it.
+    private final class LateRunner: CallRunner, @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var calls = 0
+        private var failing = false
+        var isHolding: Bool { lock.withLock { waiting != nil } }
+
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            if lock.withLock({ calls += 1; return calls == 1 }) {
+                await withCheckedContinuation { c in lock.withLock { waiting = c } }
+            }
+            if lock.withLock({ failing }) { throw BarkingError.Locked }
+            return try body()
+        }
+
+        func release() {
+            let c = lock.withLock { failing = true; defer { waiting = nil }; return waiting }
+            c?.resume()
+        }
+    }
+
+    /// The person left while the first read waited for the lock, and came
+    /// back: it ends last, and does not undo what the second one read.
+    func testALateReadDoesNotReplaceANewerOne() async throws {
+        let d = FakeDevice(), runner = LateRunner()
+        d.gifSettingsInfo.enabled = true
+        d.prefs.lastWake = noon
+        d.wakeStatusValue = WakeStatus(configSet: true, nodes: [
+            WakeNode(node: "K7QX2M4A", mailboxes: 1, messages: true, acks: false, expiresDay: 20_405)])
+        let m = TransparencyModel(core: CoreService(device: d, runner: runner), push: Self.push(.authorized),
+                                  protection: { "keychain" }, calendar: utc, locale: Locale(identifier: "en_US_POSIX"))
+        let first = Task { await m.readSettings() }
+        for _ in 0..<500 where !runner.isHolding { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(runner.isHolding)
+        await m.readSettings()
+        let read = DataMap.make(wake: .on, subscribed: true, media: true, provider: "Klipy", backup: .notHeld)
+        XCTAssertEqual(m.map, read)
+        runner.release()
+        await first.value
+        XCTAssertEqual(m.map, read)
+        XCTAssertFalse(m.prefsFailed)
+        XCTAssertFalse(m.nodesFailed)
+        XCTAssertEqual(m.wakeRows.count, 1)
+        XCTAssertNotNil(m.lastWake)
+    }
+
+    func testASettingNotReadIsUnavailable() async {
+        let d = FakeDevice()
+        let error = BarkingError.Storage(detail: "locked")
+        d.prefsError = error
+        d.gifSettingsError = error
+        d.backupStatusError = error
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.map, .make(wake: nil, subscribed: false, media: nil, provider: "Klipy", backup: nil))
+    }
+
+    /// Turned off, the copy stays on the nodes that the erase did not reach;
+    /// while a backup is looked for, nobody knows.
+    func testABackupNotErasedStillCounts() {
+        var status = FakeDevice().backup
+        XCTAssertEqual(TransparencyModel.backup(status), .notHeld)
+        status.erase = EraseSummary(reached: 1, expected: 3, done: false)
+        XCTAssertEqual(TransparencyModel.backup(status), .held)
+        status.erase = nil
+        status.restorePending = true
+        XCTAssertNil(TransparencyModel.backup(status))
+        XCTAssertNil(TransparencyModel.backup(nil))
+    }
+
+    /// A linked device is told that the backup is off, never that a node
+    /// still holds a copy: it does not say the backup is gone.
+    func testALinkedDeviceDoesNotSayTheBackupIsGone() async {
+        let d = FakeDevice()
+        d.backup.isAdmin = false
+        XCTAssertEqual(TransparencyModel.backup(d.backup), .managedElsewhere)
+        let m = model(d)
+        await m.load()
+        let sees = m.map?.card(.relays, locale: Locale(identifier: "en_US")).sees ?? []
+        XCTAssertTrue(sees.contains { $0.hasPrefix("Contacts backup: managed from the device that holds your phrase.") }, "\(sees)")
+        d.backup.enabled = true
+        XCTAssertEqual(TransparencyModel.backup(d.backup), .held)
     }
 }

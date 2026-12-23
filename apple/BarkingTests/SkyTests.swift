@@ -8,7 +8,8 @@ import XCTest
 @MainActor
 final class SkyTests: XCTestCase {
     private static let scenes = ["route", "welcome-low", "relay-down", "quiet", "first-key", "words", "words-checked",
-                                 "key-again", "locked-key", "second-device", "contacts-back"]
+                                 "key-again", "locked-key", "second-device", "contacts-back",
+                                 "wake-up", "contacts-copy", "same-code", "media-direct", "invitation"]
     private let en = Locale(identifier: "en_US")
     private let fr = Locale(identifier: "fr_FR")
 
@@ -380,6 +381,9 @@ final class SkyTests: XCTestCase {
         XCTAssertTrue(SkyStage.sees(sky, in: CGRect(x: 0, y: 50, width: 300, height: 600)))
         XCTAssertFalse(SkyStage.sees(sky, in: CGRect(x: 0, y: 51, width: 300, height: 600)))
         XCTAssertFalse(SkyStage.sees(sky, in: CGRect(x: 0, y: 400, width: 300, height: 600)))
+        for bounds in [nil, CGRect(x: 0, y: 0, width: 300, height: 600)] {
+            XCTAssertFalse(SkyStage.sees(.zero, in: bounds), "it did not fit: nothing is drawn")
+        }
     }
 
     // MARK: The schedule

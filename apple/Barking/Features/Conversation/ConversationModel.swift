@@ -232,6 +232,8 @@ final class ConversationModel {
     static let deviceChangeShownFor: TimeInterval = 7 * 86_400
     /// The contact was read from the core: until then `verified` says nothing.
     private var contactLoaded = false
+    /// For the contact's page; nil until the contact is read.
+    var known: KnownContact? { contactLoaded ? KnownContact(name: name, verified: verified) : nil }
     /// Writing to a contact whose safety code was never compared: a warning,
     /// never a block. The key-changed banner says more and replaces it.
     var showsUnverified: Bool { contactLoaded && !verified && !keyChanged }

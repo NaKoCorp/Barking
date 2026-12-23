@@ -6,29 +6,20 @@ import SwiftUI
 struct NotificationsView: View {
     @Environment(\.openURL) private var openURL
     @State private var model: NotificationsModel
+    private let core: CoreService
 
-    init(core: CoreService) {
-        _model = State(initialValue: NotificationsModel(core: core))
+    init(core: CoreService, push: PushToken = .shared) {
+        self.core = core
+        _model = State(initialValue: NotificationsModel(core: core, push: push))
     }
 
     private var switchEnabled: Bool { model.state == .on || model.state == .off }
 
     var body: some View {
         Group {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel("Notifications")
-                FormCard {
-                    Toggle(isOn: Binding(get: { model.instant }, set: { on in Task { await model.setInstant(on) } })) {
-                        Text("Instant notifications").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
-                    }
-                    .tint(Color.toggleOn)
-                    .disabled(!switchEnabled)
-                    .padding(.horizontal, FormRowMetrics.inset)
-                    .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
-                    .accessibilityIdentifier("notifications.instant")
-                }
-                stateNote
-                action
+            VStack(alignment: .leading, spacing: 0) {
+                DataScene("wake-up", shown: model.drawsScene)
+                instant
             }
             // Its own card: the notes above describe the instant switch. Not
             // tied to the permission, like the preview: the core keeps it.
@@ -66,6 +57,25 @@ struct NotificationsView: View {
         .barkingScreen()
         .navigationTitle(Text("Notifications"))
         .task { await model.load() }
+    }
+
+    private var instant: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            SectionLabel("Notifications")
+            FormCard {
+                Toggle(isOn: Binding(get: { model.instant }, set: { on in Task { await model.setInstant(on) } })) {
+                    Text("Instant notifications").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                }
+                .tint(Color.toggleOn)
+                .disabled(!switchEnabled)
+                .padding(.horizontal, FormRowMetrics.inset)
+                .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
+                .accessibilityIdentifier("notifications.instant")
+            }
+            stateNote
+            action
+            WhoSeesWhatLink(core: core, point: .apple, identifier: "notifications.who")
+        }
     }
 
     /// The line under the switch: what it does, or why it is off the table.

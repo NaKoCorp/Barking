@@ -1,14 +1,14 @@
 {
   "id": "contacts-back",
   "title": {
-    "en": "Your contacts come back from a relay",
-    "fr": "Vos contacts reviennent d’un relais",
-    "fr-tu": "Tes contacts reviennent d’un relais"
+    "en": "Your contacts come back from the relays",
+    "fr": "Vos contacts reviennent des relais",
+    "fr-tu": "Tes contacts reviennent des relais"
   },
   "desc": {
-    "en": "Your iPhone fetches the sealed copy of your contacts from one of three relays and lights up. Your contacts light next.",
-    "fr": "Votre iPhone récupère la copie scellée de vos contacts auprès de l’un des trois relais et s’allume. Vos contacts s’allument ensuite.",
-    "fr-tu": "Ton iPhone récupère la copie scellée de tes contacts auprès de l’un des trois relais et s’allume. Tes contacts s’allument ensuite."
+    "en": "Your iPhone asks several relays for the sealed copy of your contacts, fetches it and lights up. Your contacts light next.",
+    "fr": "Votre iPhone demande à plusieurs relais la copie scellée de vos contacts, la récupère et s’allume. Vos contacts s’allument ensuite.",
+    "fr-tu": "Ton iPhone demande à plusieurs relais la copie scellée de tes contacts, la récupère et s’allume. Tes contacts s’allument ensuite."
   },
   "key": [
     {

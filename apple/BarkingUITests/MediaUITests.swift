@@ -346,7 +346,9 @@ final class MediaUITests: XCTestCase {
         let line = app.staticTexts["transparency.media.day"]
         for _ in 0..<4 where !line.exists { app.swipeUp() }
         XCTAssertFalse(line.waitForExistence(timeout: 2), "a request was made: \(line.label)")
-        XCTAssertFalse(app.descendants(matching: .any)["transparency.who.media"].exists, "Klipy listed while off")
+        let media = app.buttons["transparency.map.media"]
+        for _ in 0..<6 where !media.exists { app.swipeDown() }
+        XCTAssertEqual(media.value as? String, "off", "Klipy on the map while off")
     }
 
     /// A tap on a GIF that is off opens the warning (never anything else);
@@ -412,8 +414,8 @@ final class MediaUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Message"].isHittable, "not back in the conversation")
     }
 
-    /// Transparency once GIFs are on: Klipy in "Who sees what", and the
-    /// day's line counting every call.
+    /// Transparency once GIFs are on: the map opens on Klipy, and the day's
+    /// line counts every call.
     func testTransparencyShowsKlipyWhenOn() {
         let app = launch(extra: ["-BarkingUITestGifUsage"])
         let toggle = openGifs(app)
@@ -423,13 +425,14 @@ final class MediaUITests: XCTestCase {
         let link = app.buttons["media.transparency"]
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()
+        let media = app.buttons["transparency.map.media"]
+        XCTAssertTrue(media.waitForExistence(timeout: 10))
+        XCTAssertTrue(media.isSelected)
+        XCTAssertEqual(media.label, "Media service: Klipy")
+        XCTAssertEqual(media.value as? String, "on")
         let line = app.staticTexts["transparency.media.day"]
-        XCTAssertTrue(app.descendants(matching: .any)["transparency.data"].waitForExistence(timeout: 10))
         for _ in 0..<6 where !line.exists { app.swipeUp() }
         XCTAssertTrue(line.waitForExistence(timeout: 5), "no Klipy line")
         XCTAssertEqual(line.label, "Klipy contacted 3 times · 2 searches, 0 previews, 1 item shown")
-        let who = app.descendants(matching: .any)["transparency.who.media"]
-        for _ in 0..<6 where !who.exists { app.swipeDown() }
-        XCTAssertTrue(who.exists, "Klipy is not in Who sees what")
     }
 }

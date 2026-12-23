@@ -107,7 +107,7 @@ final class PixelIconTests: XCTestCase {
     func testEveryIconExists() throws {
         var seen = Set<String>()
         for file in try sources() {
-            for name in Self.iconNames(in: file.text) where name != DataRow.appleLogo {
+            for name in Self.iconNames(in: file.text) {
                 assertExists(name, file.name)
                 seen.insert(name)
             }
@@ -116,6 +116,7 @@ final class PixelIconTests: XCTestCase {
 
         // The names the models give.
         for state in DeliveryState.ordered { assertExists(state.icon, "\(state)") }
+        for point in DataPoint.allCases { assertExists(point.icon, "\(point)") }
         for appearance in AppAppearance.allCases { assertExists(appearance.icon, "\(appearance)") }
         for kind in PendingModel.SyncRow.order {
             assertExists(PendingModel.SyncRow(kind: kind, packets: 1, names: []).icon, "\(kind)")
@@ -129,10 +130,9 @@ final class PixelIconTests: XCTestCase {
 
     // MARK: No Apple symbol
 
-    /// The symbols Apple draws and the app keeps: the logo names Apple, on
-    /// the row that says what Apple sees. System sheets, the back chevron
-    /// and native pickers need no name in the code.
-    private static let kept: Set<String> = ["TransparencyView.swift: apple.logo"]
+    /// The symbols Apple draws and the app keeps: none by name. System
+    /// sheets, the back chevron and native pickers need none in the code.
+    private static let kept: Set<String> = []
 
     func testNoAppleSymbol() throws {
         let use = try NSRegularExpression(pattern: #"\b(?:systemImage|systemName|systemImageName|systemSymbolName)\b:?\s*(?:"([^"]*)")?"#)
@@ -227,7 +227,8 @@ final class PixelIconTests: XCTestCase {
 
     func testScenesAndMascotAreBundled() {
         for scene in ["route", "welcome-low", "relay-down", "quiet", "first-key", "words", "words-checked", "key-again",
-                      "locked-key", "second-device", "contacts-back"] {
+                      "locked-key", "second-device", "contacts-back", "wake-up", "contacts-copy", "same-code",
+                      "media-direct", "invitation"] {
             XCTAssertNotNil(Bundle.main.url(forResource: scene, withExtension: "json"), scene)
         }
         XCTAssertNotNil(UIImage(named: "blanche-sleeping"))

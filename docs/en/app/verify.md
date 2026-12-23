@@ -14,7 +14,7 @@ A card you scanned or received by link could, in theory, be someone else's: a pe
 2. **Read the numbers aloud together.** In person, or on a call you trust: a voice you recognize. The code is 12 groups of 5 digits, the same on both phones.
 3. **Tap The numbers match if every group is the same.** The contact is marked **Verified**.
 
-![Compare with Sam: the safety code in groups of digits, with The numbers match and They don't match](../../assets/screens/en/safety-code-light.png)
+![Compare with Sam: a small drawing of the code on two iPhones, then the safety code in groups of digits, with The numbers match and They don't match](../../assets/screens/en/safety-code-light.png)
 
 The same code shows on all your linked devices, and the verified mark follows: verifying once, on one device, is enough.
 

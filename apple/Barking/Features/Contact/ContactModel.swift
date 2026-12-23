@@ -2,6 +2,14 @@ import BarkingKit
 import Foundation
 import Observation
 
+/// What the screen that opens a contact's page knows of it: the page then
+/// opens as it stays, instead of moving once the contact is read.
+struct KnownContact: Equatable {
+    /// The alias, else the declared name.
+    let name: String
+    let verified: Bool
+}
+
 /// Safety code and contact page (screen 6, spec §5.6).
 @MainActor @Observable
 final class ContactModel {
@@ -42,12 +50,41 @@ final class ContactModel {
 
     enum Saving: Equatable { case match, undo }
 
-    init(contact: String, core: CoreService, now: @escaping () -> Date = Date.init,
+    /// Whether the mark is known: nil until the contact is read, false when
+    /// it cannot be.
+    private var markKnown: Bool?
+    /// The contact was read, whatever came of it: its name, which may be
+    /// empty, is the one the page keeps.
+    var wasRead: Bool { markKnown != nil }
+
+    init(contact: String, core: CoreService, known: KnownContact? = nil, now: @escaping () -> Date = Date.init,
          slowAfter: Duration = .seconds(1)) {
         self.contact = contact
         self.core = core
         self.now = now
         self.slowAfter = slowAfter
+        if let known {
+            name = known.name
+            verified = known.verified
+            markKnown = true
+        }
+    }
+
+    /// Whether the page shows the two codes to compare: only before the
+    /// person's answer, and not with the warning of a card too old, nor beside
+    /// the banner of an invitation that did not go: on a small iPhone the two
+    /// would push the safety code off the first screen. Nil until the contact
+    /// is read, and once more after a match, when the page is about to close:
+    /// nothing moves until then.
+    func drawsScene(after invitation: AddContactModel.InviteResult?) -> Bool? {
+        switch invitation {
+        case .staleCard, .tooLarge, .failed: return false
+        case .sent, .tooSoon, nil: break
+        }
+        if mismatched || resendStaleCard { return false }
+        if justVerified { return nil }
+        guard let markKnown else { return nil }
+        return markKnown && !verified
     }
 
     /// A day between two invitations, as the core counts it.
@@ -134,6 +171,9 @@ final class ContactModel {
             name = c.alias ?? c.displayName
             alias = c.alias ?? ""
             verified = c.verified
+            markKnown = true
+        } else if markKnown == nil {
+            markKnown = false
         }
         groups = (try? await core.safetyNumber(for: contact)) ?? []
         devices = (try? await core.contactDevices(contact)) ?? []

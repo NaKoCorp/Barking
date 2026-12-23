@@ -35,7 +35,7 @@ If your card is too large to travel as an invitation, or the invitation could no
 
 A request shows in Chats with the tag **Invitation** and the name the person gave. That name is not verified: anyone can choose any name.
 
-![A contact request from “Alice”: the declared name, the safety code, the history, Accept and Hide](../../assets/screens/en/request-light.png)
+![A contact request from “Alice”: the declared name, a small drawing of an invitation arriving through a relay, the safety code and the history](../../assets/screens/en/request-light.png)
 
 Open it to see the safety code and the history of the request, then choose:
 

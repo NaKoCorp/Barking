@@ -29,7 +29,7 @@ Once it is on, **In chats** holds two switches, both off by default:
 - **Load automatically**: each item in a conversation is requested from Klipy as soon as it shows. Off, you tap each one to load it.
 - **Play clips with sound**: clips start with sound. The ring/silent switch still mutes them.
 
-These settings apply to all your linked devices. **See what was sent in Transparency ›** opens the [Transparency](#transparency) page.
+These settings apply to all your linked devices. **Who sees what ›** opens the [Transparency](#transparency) page on the media service.
 
 ## Contacts backup
 
@@ -41,7 +41,7 @@ Off by default. When you turn it on with **Turn on backup**, the app keeps an en
 
 The copy is kept 90 days after the last write, and is written while the app is open on the iPhone that holds your phrase. A contact list over 1 MB cannot be backed up. Whoever has your phrase can read your contact list.
 
-**Turn off and erase from the network** asks the nodes to erase it. A node that cannot be reached may keep the encrypted copy up to 90 days.
+**Turn off and erase from the network** asks the nodes to erase it. A node that cannot be reached may keep the encrypted copy up to 90 days. After a recovery, **Go on without your backup** erases nothing from the nodes: they may keep the old encrypted copy up to 90 days. **Who sees what ›** opens the [Transparency](#transparency) page on the relays.
 
 ## Security
 
@@ -71,6 +71,7 @@ The rescue key lets your contacts reach you after you change phones without a ba
 
 ![Transparency: where your data is, and the state of wake-ups](../../assets/screens/en/transparency-light.png)
 
+- **Who sees what**: a map of seven points: you, the relays, your contact, the wake-up relay, Apple, the media service and NakoCorp's [admission desk](../server/admission.md#what-the-gate-sees). Touch one to read what it sees, does not see, can work out and keeps. A point you turned off is dim and marked **off**; if its setting could not be read, it is marked **unavailable**. At the largest text sizes, the seven cards replace the map.
 - **Where my data is**: an encrypted database on this iPhone (SQLCipher), its key protected by the Secure Enclave or the keychain, nothing in clear on the nodes, and the journal kept 30 days.
 - **Wake-ups**: see [Notifications](notifications.md#who-sees-what).
 - **Journal**: each event, such as a packet sealed, deposited or fetched, with what a relay could see. **Keys and devices** filters key changes, devices added or removed, and unreadable messages: the events to watch first.

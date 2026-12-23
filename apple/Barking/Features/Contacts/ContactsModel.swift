@@ -67,6 +67,11 @@ final class ContactsModel {
     /// Requests not seen yet: the entry's "new" dot.
     var invitationUnseen: Int { requests.count { $0.unseen } }
 
+    /// What the list knows of a contact, for its page.
+    func known(_ fingerprint: String) -> KnownContact? {
+        rows.first { $0.fingerprint == fingerprint }.map { KnownContact(name: $0.name, verified: $0.verified) }
+    }
+
     /// Rows whose name contains the query, ignoring case and accents.
     var visibleRows: [ContactRow] {
         let q = query.trimmingCharacters(in: .whitespaces)

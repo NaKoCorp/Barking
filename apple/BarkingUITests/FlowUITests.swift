@@ -400,7 +400,7 @@ final class ChatUITests: XCTestCase {
         app.buttons["Add"].tap()
         let match = app.buttons["The numbers match"]
         XCTAssertTrue(match.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !match.isHittable { app.swipeUp() }
+        app.bring(match, above: app.frame.maxY - 40)
         match.tap()
         XCTAssertTrue(app.textFields["Message"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.descendants(matching: .any)["conversation.unverified"].exists)
@@ -419,7 +419,7 @@ final class ChatUITests: XCTestCase {
         app.buttons["Add"].tap()
         let match = app.buttons["contact.match"]
         XCTAssertTrue(match.waitForExistence(timeout: 5))
-        for _ in 0..<6 where !match.isHittable { app.swipeUp() }
+        app.bring(match, above: app.frame.maxY - 40)
         match.tap()
         XCTAssertEqual(match.value as? String, "In progress")
         XCTAssertFalse(app.buttons["They don't match"].isEnabled)
@@ -730,12 +730,18 @@ final class DevicesUITests: XCTestCase {
         let row = app.buttons["settings.transparency"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
-        XCTAssertTrue(app.staticTexts["Nothing in clear on the nodes"].waitForExistence(timeout: 5))
+        // Under the map and its card.
+        XCTAssertTrue(app.buttons["transparency.map.relays"].waitForExistence(timeout: 5))
+        let nodes = app.staticTexts["Nothing in clear on the nodes"]
+        for _ in 0..<4 where !nodes.exists { app.swipeUp() }
+        XCTAssertTrue(nodes.exists)
         XCTAssertTrue(app.staticTexts["Journal and paths"].exists)
         // BarkingSegmented: a container of selectable buttons (UI review B2).
         let filter = app.descendants(matching: .any)["transparency.filter"]
+        for _ in 0..<6 where !filter.exists { app.swipeUp() }
         XCTAssertTrue(filter.exists)
         XCTAssertTrue(filter.buttons["Everything"].isSelected)
+        app.bring(filter.buttons["Keys and devices"], above: app.tabBars.firstMatch.frame.minY)
         filter.buttons["Keys and devices"].tap()
         XCTAssertTrue(filter.buttons["Keys and devices"].isSelected)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys and devices: key changes")).firstMatch.exists)
@@ -1251,67 +1257,64 @@ final class SafetyCodeUITests: XCTestCase {
 
     /// From a contact's page: the reason, the messages (none chosen), the
     /// recap gated by the consent, then (no mail account here) the share
-    /// sheet's fallback; at the largest accessibility size too.
-    func testReportSheetFromAContact() throws {
-        for look in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
-            let app = try openSafetyCode(extra: ["-BarkingUITestModerationKey"] + look)
-            let report = app.buttons["contact.report"]
-            for _ in 0..<8 where !report.isHittable { app.swipeUp() }
-            report.tap()
-            XCTAssertTrue(app.staticTexts["Why are you reporting?"].waitForExistence(timeout: 5), "\(look)")
-            XCTAssertTrue(app.staticTexts["Child sexual abuse, or someone in danger now?"].exists, "emergency first")
-            let next = app.buttons["report.continue"]
-            XCTAssertFalse(next.isEnabled, "no reason chosen yet")
-            XCTAssertEqual(next.value as? String, "Choose a reason to continue", "the disabled button says why")
-            let harassment = app.buttons["report.category.1"]
-            for _ in 0..<6 where !harassment.isHittable { app.swipeUp() }
-            harassment.tap()
-            XCTAssertTrue(next.isEnabled)
-            next.tap()
-            XCTAssertTrue(app.staticTexts["Messages to attach"].waitForExistence(timeout: 5))
-            let photo = app.buttons["report.message.9002"]
-            XCTAssertTrue(photo.waitForExistence(timeout: 5))
-            // The decimal separator follows the simulator's region.
-            XCTAssertTrue(photo.label.contains("Photo · 2") && photo.label.hasSuffix("MB · not attached"), photo.label)
-            XCTAssertFalse(photo.isSelected, "none chosen by default")
-            let threat = app.buttons["report.message.9001"]
-            threat.tap()
-            XCTAssertTrue(threat.isSelected)
-            next.tap()
-            XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
-            let recap = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
-                                                                             "1 message in clear, with its date")).firstMatch
-            XCTAssertTrue(recap.waitForExistence(timeout: 5), "the recap counts the chosen message")
-            XCTAssertFalse(next.isEnabled, "the consent gates the e-mail")
-            XCTAssertEqual(next.value as? String, "Turn on the agreement to open the e-mail")
-            let consent = app.switches["report.consent"]
-            // At AX5 the recap runs several screens long, and XCUI calls the
-            // switch hittable while the button bar still covers it.
-            for _ in 0..<14 where !consent.isHittable || consent.frame.maxY > next.frame.minY { app.swipeUp() }
-            // A swipe moves about 400 pt and may overshoot past the top: a drag
-            // of the exact distance brings the row just under the navigation bar.
-            let top = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
-            if consent.frame.minY < top || consent.frame.maxY > next.frame.minY {
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-                start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: top + 16 - consent.frame.minY)))
-                _ = consent.waitUntilStill()
-            }
-            // The knob sits at the trailing edge; a tap that lands while the
-            // swipe still scrolls is lost, so one more try.
-            for _ in 0..<2 where !next.isEnabled {
-                _ = consent.waitUntilStill()
-                consent.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-                _ = next.waitUntil({ $0.isEnabled }, timeout: 3)
-            }
-            XCTAssertTrue(next.isEnabled, "the consent turns the e-mail on")
-            next.tap()
-            XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5), "no mail account: the share fallback")
-            app.buttons["report.fallback.done"].tap()
-            // Sent without the block: the renewal is offered.
-            let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
-            XCTAssertTrue(later.waitForExistence(timeout: 5))
-            later.tap()
-            app.terminate()
+    /// sheet's fallback.
+    func testReportSheetFromAContact() throws { try report() }
+
+    /// The same at the largest text size, where the button's bar takes half
+    /// of a small iPhone.
+    func testReportSheetAtTheLargestTextSize() throws {
+        try report(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    private func report(_ look: [String] = []) throws {
+        let app = try openSafetyCode(extra: ["-BarkingUITestModerationKey"] + look)
+        let report = app.buttons["contact.report"]
+        for _ in 0..<8 where !report.isHittable { app.swipeUp() }
+        report.tap()
+        XCTAssertTrue(app.staticTexts["Why are you reporting?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Child sexual abuse, or someone in danger now?"].exists, "emergency first")
+        let next = app.buttons["report.continue"]
+        XCTAssertFalse(next.isEnabled, "no reason chosen yet")
+        XCTAssertEqual(next.value as? String, "Choose a reason to continue", "the disabled button says why")
+        let harassment = app.buttons["report.category.1"]
+        for _ in 0..<6 where !harassment.isHittable { app.swipeUp() }
+        harassment.tap()
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Messages to attach"].waitForExistence(timeout: 5))
+        let photo = app.buttons["report.message.9002"]
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        // The decimal separator follows the simulator's region.
+        XCTAssertTrue(photo.label.contains("Photo · 2") && photo.label.hasSuffix("MB · not attached"), photo.label)
+        XCTAssertFalse(photo.isSelected, "none chosen by default")
+        let threat = app.buttons["report.message.9001"]
+        threat.tap()
+        XCTAssertTrue(threat.isSelected)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["What leaves"].waitForExistence(timeout: 5))
+        let recap = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                                         "1 message in clear, with its date")).firstMatch
+        XCTAssertTrue(recap.waitForExistence(timeout: 5), "the recap counts the chosen message")
+        XCTAssertFalse(next.isEnabled, "the consent gates the e-mail")
+        XCTAssertEqual(next.value as? String, "Turn on the agreement to open the e-mail")
+        let consent = app.switches["report.consent"]
+        // At AX5 the recap runs several screens long, and XCUI calls the
+        // switch hittable while the button bar still covers it.
+        app.bring(consent, above: next.frame.minY)
+        // The knob sits at the trailing edge; a tap that lands while the
+        // swipe still scrolls is lost, so one more try.
+        for _ in 0..<2 where !next.isEnabled {
+            _ = consent.waitUntilStill()
+            consent.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            _ = next.waitUntil({ $0.isEnabled }, timeout: 3)
         }
+        XCTAssertTrue(next.isEnabled, "the consent turns the e-mail on")
+        next.tap()
+        XCTAssertTrue(app.buttons["report.share"].waitForExistence(timeout: 5), "no mail account: the share fallback")
+        app.buttons["report.fallback.done"].tap()
+        // Sent without the block: the renewal is offered.
+        let later = app.alerts.buttons["renewCard.offer.later"].firstMatch
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
+        later.tap()
     }
 }

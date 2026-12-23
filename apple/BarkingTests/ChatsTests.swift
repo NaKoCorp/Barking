@@ -142,6 +142,9 @@ final class AddContactModelTests: XCTestCase {
         let m = AddContactModel(core: CoreService(device: me, runner: DirectRunner()))
         await m.scanned(try bob.contactCardBytes())
         XCTAssertEqual(m.preview?.displayName, "Bob")
+        // No invitation: its sync goes on after the add, and the reads below
+        // can meet its lock as it starts (`Locked`).
+        m.sendsInvitation = false
         async let a: Bool = m.add(alias: "bob")
         async let b: Bool = m.add(alias: "bob")
         let results = await [a, b]
@@ -149,6 +152,8 @@ final class AddContactModelTests: XCTestCase {
         XCTAssertEqual(try me.contacts().count, 1)
         // The sheet goes on to this contact's safety code.
         XCTAssertEqual(m.added, try me.contacts().first?.fingerprint)
+        let read = try XCTUnwrap(me.contacts().first)
+        XCTAssertEqual(m.known, KnownContact(name: read.alias ?? read.displayName, verified: false), "its page opens as it stays")
         XCTAssertNotNil(m.added)
     }
 
@@ -171,6 +176,18 @@ final class AddContactModelTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(d.invited, ["fp-new"])
         XCTAssertEqual(m.inviteResult, .sent)
+    }
+
+    /// The sync that carries the invitation takes the database: a read that
+    /// comes as it starts waits for it, and gives up. The contact is read first.
+    func testAddReadsTheContactBeforeTheInvitationsSync() async throws {
+        let d = FakeDevice()
+        d.contactList = [Contact(fingerprint: "fp-new", alias: nil, displayName: "Bob", verified: false, inviteLine: .none)]
+        d.onInvite = { [weak d] _ in d?.contactsError = BarkingError.Locked }
+        let m = try await previewing(d)
+        _ = await m.add(alias: "")
+        XCTAssertEqual(d.invited, ["fp-new"])
+        XCTAssertEqual(m.known, KnownContact(name: "Bob", verified: false))
     }
 
     func testAddWithoutInvitation() async throws {

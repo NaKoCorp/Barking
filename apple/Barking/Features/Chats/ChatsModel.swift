@@ -227,6 +227,8 @@ final class AddContactModel {
     private(set) var isAdding = false
     /// The contact just added: the sheet then shows its safety code.
     private(set) var added: String?
+    /// The contact just added, for that page; nil when it could not be read.
+    private(set) var known: KnownContact?
     /// Send an invitation with the add. Not remembered: on for every add.
     var sendsInvitation = true
     /// What came of the invitation sent with the last add; nil when none
@@ -317,6 +319,11 @@ final class AddContactModel {
             } else if let text {
                 fp = try await core.addContact(text: text, alias: a.isEmpty ? nil : a)
             }
+            // Before the invitation, whose sync takes the database: a read
+            // that begins just then waits for it, and gives up (`Locked`).
+            if let contact = try? await core.contacts().first(where: { $0.fingerprint == fp }) {
+                known = KnownContact(name: contact.alias ?? contact.displayName, verified: contact.verified)
+            }
             // The invitation is settled before `added` is set: the safety
             // code then opens with its notice, not one that pops in.
             if invites, let fp { inviteResult = await invite(fp) }
@@ -352,7 +359,7 @@ final class AddContactModel {
         }
     }
 
-    func reset() { preview = nil; error = nil; bytes = nil; text = nil; added = nil; inviteResult = nil }
+    func reset() { preview = nil; error = nil; bytes = nil; text = nil; added = nil; known = nil; inviteResult = nil }
 }
 
 extension BarkingError {

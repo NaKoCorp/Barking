@@ -38,7 +38,7 @@ Une fois par jour, l'app demande 128 jetons au guichet en passant par un nœud q
 
 | Qui | Apprend |
 |---|---|
-| Le guichet | Quelle identité et quel appareil demandent des jetons, le jour, et le nombre de lots : une activité par tranches de 128 paquets. Ni adresse IP, ni contact, ni boîte, ni l'usage des jetons. Il ne journalise que des totaux. |
+| Le guichet | Quelle identité et quel appareil demandent des jetons, le nom de l'appareil, le jour, et le nombre de lots : une activité par tranches de 128 paquets. Ni adresse IP, ni contact, ni boîte, ni l'usage des jetons. Il ne journalise que des totaux. |
 | Le nœud qui relaie une demande | Qu'une adresse demande des jetons. Pas pour quelle identité. |
 | Un nœud qui reçoit un message | Qu'il vient d'une identité admise ce jour-là. Rien qui relie deux messages. |
 

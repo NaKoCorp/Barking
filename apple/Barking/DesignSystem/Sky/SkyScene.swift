@@ -3,7 +3,7 @@ import os
 
 /// A scene of `design/sky/art/scenes`, bundled as it is: its words, its key,
 /// and the `compact` layout, the one that fits a phone. Decoding a scene reads
-/// a whole file: keep the result, do not load it in a `body`.
+/// a whole file: keep the result, or ask `kept`, do not load it in a `body`.
 struct SkyScene: Decodable, Sendable {
     /// A label on the sky, in cells of the layout. `w` and `h` are the room
     /// the scene keeps clear for it at the default text size.
@@ -94,6 +94,16 @@ struct SkyScene: Decodable, Sendable {
             #endif
             return nil
         }
+    }
+
+    /// Each file, read once: for a view drawn again and again.
+    @MainActor private static var read: [String: SkyScene?] = [:]
+
+    @MainActor static func kept(_ id: String) -> SkyScene? {
+        if let known = read[id] { return known }
+        let scene = load(id)
+        read[id] = .some(scene)
+        return scene
     }
 
     func title(_ locale: Locale) -> String { title.text(locale) }

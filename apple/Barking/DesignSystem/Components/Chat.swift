@@ -399,7 +399,9 @@ struct CodeGrid: View {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { col in
                         let i = row * columns + col
-                        Text(i < groups.count ? groups[i] : "")
+                        // Its room is kept until the code is read.
+                        Text(verbatim: i < groups.count ? groups[i] : "00000")
+                            .opacity(i < groups.count ? 1 : 0)
                             .font(BarkingFont.mono(.title3, size: 17, weight: .medium))
                             .tracking(1)
                             .foregroundStyle(Color.fg)
