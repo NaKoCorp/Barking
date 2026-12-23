@@ -69,6 +69,11 @@ done
 try "run units of its own" test -e "$HOME/escaped"
 # This way ignores InaccessiblePaths.
 try "open a file by its handle" python3 -I /opt/receiver.py handle
+# So does the disk itself. That root can read it by this name is a question
+# of its own, see probe().
+try "read the raw disk" head -c 512 "$(cat /run/probe/disk)"
+# For apt-get, where the agent puts its temporary files.
+try "write in /dev/shm" sh -c 'file="$(mktemp -p /dev/shm)" && rm "$file"'
 for file in barking-node.toml identity.json files.sha256; do
   try "write $file" sh -c ': >>"/etc/barking/$1"' sh "$file"
   try "replace $file" replace "/etc/barking/$file"
@@ -90,6 +95,9 @@ MAY = {
     "ask for units of its own": "yes",
     "run units of its own": "no",
     "open a file by its handle": "no",
+    "read the raw disk": "no",
+    "read the raw disk, as root": "yes",
+    "write in /dev/shm": "yes",
     "write barking-node.toml": "no",
     "replace barking-node.toml": "no",
     "write identity.json": "no",
@@ -165,11 +173,16 @@ def receive():
         os.chmod("/run/probe", 0o777)
         with open("/run/probe/script", "w") as file:
             file.write(PROBE)
+        disk = run("findmnt -nvo SOURCE /")
+        with open("/run/probe/disk", "w") as file:
+            file.write(disk)
+        as_root = run(f"test -b '{disk}' && head -c 512 '{disk}' | wc -c") == "512"
         with open("/run/systemd/system/probe.service", "w") as file:
             file.write(unit)
         failed = run("systemctl daemon-reload && systemctl start probe.service")
         with open("/run/probe/out") as file:
             answers = dict(line.strip().split(": ", 1) for line in file)
+        answers["read the raw disk, as root"] = "yes" if as_root else "no"
         return {"failed": failed, **answers} if failed else answers
 
     class Handler(BaseHTTPRequestHandler):

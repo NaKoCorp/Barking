@@ -1,5 +1,5 @@
 [Unit]
-Description=Barking agent: reports the state of this machine, obeys nothing
+Description=Barking agent: reports, obeys nothing
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -21,8 +21,9 @@ StateDirectoryMode=0700
 ProtectSystem=strict
 ReadWritePaths=/var/lib/barking-agent /etc/barking
 InaccessiblePaths=/var/lib/barking-node
-# It would open a file there all the same.
+# Ways around it: a file's handle, the raw disk.
 SystemCallFilter=~open_by_handle_at
+PrivateDevices=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
