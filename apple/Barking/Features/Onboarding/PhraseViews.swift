@@ -374,7 +374,13 @@ struct RecoverView: View {
 
     var body: some View {
         Group {
-            Banner(kind: .info, title: "Your message history doesn’t come back. Your contacts do if you had turned on their backup.")
+            Card {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    ComebackLine("Your identity comes back", icon: "check")
+                    ComebackLine("Your contacts too, if you had turned on their backup", icon: "people")
+                    ComebackLine("Your message history does not come back", icon: "cross")
+                }
+            }
             PhraseEntry(model: model)
             BarkingTextField("This device's name", text: $model.deviceName,
                              footer: "Shown on your other devices, and to your contacts in your card.",
@@ -385,12 +391,45 @@ struct RecoverView: View {
         }
         .barkingScreen()
         .ctaBar {
-            PrimaryButton("Recover (\(model.filledRecoveryWords)/24)", enabled: model.canRecover,
+            WordMarks(valid: model.validRecoveryWords)
+            PrimaryButton("Recover (\(model.validRecoveryWords)/24)", enabled: model.canRecover,
                           isLoading: model.busy, reason: Self.reason(for: model.recoverBlocker)) {
                 Task { if let core = await model.recover() { onRecovered(core) } }
             }
         }
         .navigationTitle(Text("Recover with 24 words"))
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+/// 24 marks, as many lit as there are valid words: how many, never which
+/// one is wrong. A state, nothing moves. The button under them says the same,
+/// alone for VoiceOver and at the accessibility text sizes.
+struct WordMarks: View {
+    let valid: Int
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    static let count = 24
+    /// Two dots by two, one cell apart.
+    private static let step = 3
+
+    static func dots(valid: Int) -> [SkyDrawing.Dot] {
+        (0..<count).flatMap { mark -> [SkyDrawing.Dot] in
+            let kind: SkyKind = mark < valid ? .route : .ahead
+            let x = mark * step
+            return [.init(x: x, y: 0, kind: kind), .init(x: x + 1, y: 0, kind: kind),
+                    .init(x: x, y: 1, kind: kind), .init(x: x + 1, y: 1, kind: kind)]
+        }
+    }
+
+    var body: some View {
+        if !typeSize.isAccessibilitySize {
+            let width = CGFloat(Self.count * Self.step - 1) * DotSky.pitch
+            Canvas { context, _ in context.draw(Self.dots(valid: valid), left: 0, contrast: contrast) }
+                .frame(width: width, height: 2 * DotSky.pitch)
+                .accessibilityHidden(true)
+        }
     }
 }
 

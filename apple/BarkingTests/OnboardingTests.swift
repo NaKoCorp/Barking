@@ -105,6 +105,7 @@ final class OnboardingModelTests: XCTestCase {
         words[5] = "notaword"
         m.recoveryWords = words
         XCTAssertEqual(m.filledRecoveryWords, 23)
+        XCTAssertEqual(m.validRecoveryWords, 22, "the button counts the words that are in the list")
         XCTAssertEqual(m.recoverBlocker, .unknownWord(6))
         words[5] = "zoo"
         m.recoveryWords = words

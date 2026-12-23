@@ -16,6 +16,18 @@ final class LinkModel {
         case cancelled
     }
 
+    /// Where this phone stands: 0 its code, 1 the new device's, which it
+    /// scanned, 2 the file, which it made. It moves on nothing the other
+    /// phone did. Nil outside the three steps.
+    var stop: Int? {
+        switch state {
+        case .offer: 0
+        case .confirm: 1
+        case .share: 2
+        case .idle, .refused, .cancelled: nil
+        }
+    }
+
     private let core: CoreService
     private let inspect: (Data) throws -> String
     private let owner: (String) async -> Bool
@@ -129,6 +141,20 @@ final class LinkModel {
 final class NewDeviceLinkModel {
     enum State: Equatable { case scanOffer, request(Data), waiting, done, refused(String) }
 
+    /// Where this phone stands: 0 the code to scan, 1 its own code, which it
+    /// made, 2 the file, once opened here. Nil when refused.
+    var stop: Int? {
+        switch state {
+        case .scanOffer: 0
+        case .request, .waiting: 1
+        case .done: 2
+        case .refused: nil
+        }
+    }
+
+    /// What the last page says; nil before the link is done.
+    private(set) var facts: ReadyFacts?
+
     typealias Begin = (Data, String) async throws -> (CoreService, Data)
 
     private(set) var state: State
@@ -172,19 +198,30 @@ final class NewDeviceLinkModel {
     }
 
     func received(package: Data) async {
-        guard let core, !busy else { return }
+        guard let core, !busy, state != .done else { return }
         busy = true
         defer { busy = false }
         do {
             try await core.finishLink(package)
             // A linked device has no phrase of its own to write down.
             defaults.set(true, forKey: OnboardingModel.confirmedKey)
+            facts = await Self.facts(core)
             state = .done
         } catch BarkingError.LinkRefused(let reason) {
             state = .refused(LinkModel.text(for: reason))
         } catch {
             state = .refused("Something went wrong. Your data is safe.")
         }
+    }
+
+    /// What came with the link, read from what this phone now holds: nothing
+    /// has synced yet. The file does not say whether the history was chosen,
+    /// so without a message, or unread, nothing is said of it.
+    private static func facts(_ core: CoreService) async -> ReadyFacts {
+        let contacts = (try? await core.contacts()) ?? []
+        let chats = (try? await core.chatSummaries()) ?? []
+        return ReadyFacts(origin: .linked, phrase: .notHere, lock: .notHere,
+                          contacts: !contacts.isEmpty, messages: chats.contains { $0.last != nil })
     }
 
     /// Drops the pending link (it holds nothing yet) and starts over. Its

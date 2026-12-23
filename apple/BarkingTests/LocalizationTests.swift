@@ -20,7 +20,7 @@ final class LocalizationTests: XCTestCase {
                     "Disconnect this device", "Remove %@", "Handing over to %@…",
                     "Everything on this iPhone will be erased. Your contacts will not be told. To get your identity back, you will need the 24-word phrase.",
                     "The handover to %@ did not finish. Nothing was erased: this device is still your admin.",
-                    "Your message history doesn’t come back. Your contacts do if you had turned on their backup.",
+                    "Your message history does not come back",
                     "Your backup was found but couldn’t be opened. Try again later.",
                     "Looking for your backup on the nodes…", "Continue without",
                     "Internet relay · %@", "%@'s phone", "Path not recorded",
@@ -703,7 +703,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(fr["Nothing was pasted."] as? String, "Rien n’a été collé")
         XCTAssertEqual(fr["The clipboard holds no words."] as? String, "Le presse-papiers ne contient aucun mot.")
         for key in ["Pasted.", "Expires in %@ · usable once", "Valid until %@ and usable once.", "This code has expired.", "New code",
-                    "On the new device, tap I already have an identity, then I still have my other device. Scan this code.",
+                    "Tap I already have an identity, then I still have my other device. Scan this code.",
                     "Then tap Scan the new device's code and scan the code it shows.",
                     "Link code. The new device scans it.",
                     "everything: it is the sender.", "everything: it is the recipient."] {
@@ -738,12 +738,46 @@ final class LocalizationTests: XCTestCase {
         for gone in ["Only your first device can link new ones", "Show your code from your first device"] {
             XCTAssertNil(fr[gone], "false once the role was handed over")
         }
-        let step = "On the new device, tap I already have an identity, then I still have my other device. Scan this code."
+        let step = "Tap I already have an identity, then I still have my other device. Scan this code."
         let steps = try XCTUnwrap(fr[step] as? String)
         for button in ["I already have an identity", "I still have my other device"] {
             XCTAssertTrue(step.contains(button))
             XCTAssertTrue(steps.contains(try XCTUnwrap(expected[button])), steps)
         }
+    }
+
+    /// The steps of a link, what it brought, and what a recovery brings
+    /// back, in both tables; the button an instruction names is the screen's.
+    func testTransferAndRecoveryStrings() throws {
+        let en = try XCTUnwrap(table("en"))
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "1st code": "1er code",
+            "2nd code": "2e code",
+            "file": "fichier",
+            "On this device": "Sur cet appareil",
+            "On your other device": "Sur ton autre appareil",
+            "Then on the new device": "Puis sur le nouvel appareil",
+            "Usable once, within a day.": "Utilisable une seule fois, sous un jour.",
+            "Your contacts are here": "Tes contacts sont là",
+            "Messages from your other device are here": "Des messages de ton autre appareil sont là",
+            "Your identity comes back": "Ton identité revient",
+            "Your contacts too, if you had turned on their backup": "Tes contacts aussi, si tu avais activé leur sauvegarde",
+            "Your message history does not come back": "Ton historique de messages ne revient pas",
+        ]
+        for (key, french) in expected {
+            XCTAssertEqual(en[key] as? String, key)
+            XCTAssertEqual(fr[key] as? String, french)
+        }
+        let button = "Scan the new device's code"
+        let frenchButton = try XCTUnwrap(fr[button] as? String)
+        for step in ["Tap Scan the new device's code, then scan this code.",
+                     "Then tap Scan the new device's code and scan the code it shows."] {
+            XCTAssertTrue(step.contains(button))
+            XCTAssertTrue(try XCTUnwrap(fr[step] as? String).contains(frenchButton), step)
+        }
+        XCTAssertNil(fr["Valid for 10 minutes and usable once. Hand the file to the new device over a channel you control."],
+                     "false of the file: ten minutes are the code's")
     }
 
     /// The steps of creation and the page that ends them, in both tables.
@@ -1432,7 +1466,6 @@ final class LocalizationTests: XCTestCase {
         "Your card is too large for an invitation",
         "Your contact list is over 1 MB and can’t be backed up.",
         "Your contacts weren’t backed up. Those who write to you will appear in Invitations. Add the others with their code.",
-        "Your message history doesn’t come back. Your contacts do if you had turned on their backup.",
         "Your messages will reach them once it’s accepted.",
         "Your name",
         "Your name travels in your contact card. No phone number, no email.",

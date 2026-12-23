@@ -24,6 +24,11 @@ struct Track: View {
         Track(["your name", "your phrase", "check", "lock"], current: current, skipped: skipped)
     }
 
+    /// Linking a device, on both phones: the first code, the second, the file.
+    static func link(_ current: Int) -> Track {
+        Track(["1st code", "2nd code", "file"], current: current)
+    }
+
     var body: some View {
         Group {
             if typeSize.isAccessibilitySize {
@@ -119,6 +124,7 @@ struct Track: View {
 #Preview("Track") {
     PreviewMatrix {
         ForEach(0..<4, id: \.self) { Track.creation($0) }
+        ForEach(0..<3, id: \.self) { Track.link($0) }
     }
 }
 #endif

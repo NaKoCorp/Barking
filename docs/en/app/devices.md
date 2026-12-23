@@ -18,7 +18,7 @@ The device where you created or recovered your identity holds the root key: it i
 
 ## Link a new device
 
-You need both devices in hand. The exchange goes offer, request, acceptance, then a file that finishes the link.
+You need both devices in hand. The exchange goes offer, request, acceptance, then a file that finishes the link. On both phones, a line of three stops says where you are: **1st code**, **2nd code**, **file**. Each instruction says which phone it is for.
 
 <!-- figure: link-device -->
 
@@ -26,9 +26,10 @@ You need both devices in hand. The exchange goes offer, request, acceptance, the
 2. **On the new iPhone, tap I already have an identity on the welcome screen, then I still have my other device.** Give the device a name, then scan the code on the admin device. The new iPhone then shows a code of its own.
 3. **On the admin device, tap Scan the new device's code** and scan it.
 4. **Confirm the link.** The admin device asks **Link** with the new device's name. Tick **Transfer encrypted history** to bring your messages along, then tap **Link**.
-5. **Send the link file.** Tap **Send the link file** and hand the `.barkinglink` file to the new device over a channel you control: AirDrop between your own devices, for example. On the new device, the file opens in Barking, or tap **Open the link file**.
+5. **Send the link file.** Tap **Send the link file** and hand the `.barkinglink` file to the new device over a channel you control: AirDrop between your own devices, for example. The file works once, within a day. On the new device, the file opens in Barking, or tap **Open the link file**.
+6. **On the new iPhone, read what is ready.** The last page says what is on it: your identity, your contacts and, if you brought the history, messages from your other device. **Add a contact** or **Later** opens the app; the iPhone may then ask to allow notifications.
 
-![Link a device: two numbered steps, the link code and the time it has left](../../assets/screens/en/link-device-light.png)
+![Link a device: three stops, 1st code, 2nd code and file, then what to do on the new device, the link code and the time it has left, and what to do next on this one](../../assets/screens/en/link-device-light.png)
 
 The link file holds your contacts and, with the history, your messages, encrypted with a secret from the first code. Do not send it through email or a cloud folder. Once the link is done, your contacts learn your new device list and write to the new device too.
 

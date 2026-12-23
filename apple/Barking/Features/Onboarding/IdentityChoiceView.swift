@@ -25,9 +25,9 @@ struct IdentityChoiceView: View {
                     SkyView(scene, play: .once, showsKey: false, gap: Space.s3, onEnd: { firstIsOver = true })
                 }
             } lines: {
-                Line("Your identity and your contacts", icon: "check")
-                Line("Your history, if you choose it", icon: "check")
-                Line("It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to.",
+                ComebackLine("Your identity and your contacts", icon: "check")
+                ComebackLine("Your history, if you choose it", icon: "check")
+                ComebackLine("It must be your admin device: the one where you created or recovered your identity, or the one you handed that role to.",
                      icon: "key")
             }
             .accessibilityIdentifier("existing.device")
@@ -36,9 +36,9 @@ struct IdentityChoiceView: View {
                     SkyView(scene, play: .once, showsKey: false, waits: !firstIsOver, gap: Space.s3)
                 }
             } lines: {
-                Line("Your identity", icon: "check")
-                Line("Your contacts, if you had turned on their backup", icon: "people")
-                Line("Your history does not come back", icon: "cross")
+                ComebackLine("Your identity", icon: "check")
+                ComebackLine("Your contacts, if you had turned on their backup", icon: "people")
+                ComebackLine("Your history does not come back", icon: "cross")
             }
             .accessibilityIdentifier("existing.words")
             Text("If you have both, use your other device: it transfers the most.")
@@ -85,7 +85,7 @@ private struct Choice<Scene: View, Lines: View>: View {
 }
 
 /// What comes back, or not, with its icon.
-private struct Line: View {
+struct ComebackLine: View {
     let text: LocalizedStringKey
     let icon: String
 

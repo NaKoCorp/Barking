@@ -13,20 +13,23 @@ Votre identité tient dans votre phrase de récupération. Avec les 24 mots, un 
 
 ## Restaurer avec vos 24 mots
 
-![Restaurer avec 24 mots : 24 champs numérotés, Coller les 24 mots et le nom de l'appareil](../../assets/screens/fr/recover-light.png)
+![Restaurer avec 24 mots : ce qui revient et ce qui ne revient pas, puis 24 champs numérotés](../../assets/screens/fr/recover-light.png)
 
 1. **Sur l'écran d'accueil, touchez J'ai déjà une identité, puis Je n'ai que mes 24 mots.**
 2. **Saisissez vos mots.** Tapez-les dans les 24 champs, dans l'ordre. Un mot absent de la liste de mots est signalé. Si la phrase est dans le presse-papiers, **Coller les 24 mots** remplit les champs et vide le presse-papiers.
 3. **Vérifiez le nom de l'appareil.** **Nom de cet appareil** est ce que verront vos autres appareils et vos contacts.
-4. **Touchez Restaurer.** Le bouton indique combien de mots sont remplis, par exemple **Restaurer (24/24)**. Si les mots ne correspondent à aucune identité, l'app vous le dit : reprenez votre copie.
+4. **Touchez Restaurer.** Le bouton compte les mots qui figurent dans la liste de mots, par exemple **Restaurer (24/24)**, et les petites marques au-dessus des champs se remplissent avec eux. Si les mots ne correspondent à aucune identité, l'app vous le dit : reprenez votre copie.
 
 ## Ce qui revient
+
+L'écran le dit avant la saisie : votre identité revient, vos contacts aussi si vous aviez activé leur sauvegarde, votre historique de messages non.
 
 L'app cherche ensuite une sauvegarde des contacts sur les nœuds (voir [Sauvegarde des contacts](settings.md#sauvegarde-des-contacts)), et dit ce qu'elle a trouvé :
 
 - Contacts retrouvés : vos contacts reviennent, et Barking leur envoie votre nouvelle carte. **Continuer** ouvre l'app.
 - Pas de sauvegarde : vos contacts n'étaient pas sauvegardés. Ceux qui vous écrivent arriveront dans Invitations ; ajoutez les autres avec leur code. **Ajouter un contact** ou **Plus tard**.
 - Les nœuds n'ont pas répondu, ou la sauvegarde n'a pas pu être ouverte : rien n'est perdu. **Réessayer**, ou **Continuer sans** et réessayer plus tard depuis Réglages › Sauvegarde des contacts.
+- Votre identité est encore verrouillée, parce que Face ID a été annulé par exemple : Barking en a besoin pour chercher la sauvegarde. **Réessayer** la redemande ; **Continuer sans** remet la recherche à plus tard, dans Réglages › Sauvegarde des contacts.
 
 Dans tous les cas, votre historique de messages ne revient pas. Sans sauvegarde, vos contacts peuvent encore vous joindre : leurs messages arrivent en copie de secours (voir [Réglages](settings.md#clé-de-secours-et-identité)).
 

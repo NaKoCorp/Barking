@@ -75,16 +75,7 @@ struct OnboardingFlow: View {
 
     /// The ways out of the restore screen and of the ready page, with the app's real effects.
     private var exits: OnboardingModel.RestoreExits {
-        .init(becomeReady: { core in
-                  PhraseMemory.shared.phrase = model.phrase
-                  router.becomeReady(core: core)
-              },
-              requestAddContact: { router.requestAddContact() },
-              askNotifications: { core in Task { await Self.askForNotifications(core: core) } },
-              askNotificationsAfterSheet: { core in
-                  // The alert would land over the add sheet: it waits for it.
-                  router.deferUntilAddSheetCloses { Task { await Self.askForNotifications(core: core) } }
-              })
+        .app(router) { PhraseMemory.shared.phrase = model.phrase }
     }
 
     private func restoreAction(_ action: RestoreState.Action) {
@@ -115,6 +106,22 @@ struct OnboardingFlow: View {
     ) async {
         await request()
         await push.subscribeNow(core)
+    }
+}
+
+@MainActor extension OnboardingModel.RestoreExits {
+    /// The app's real effects; `beforeReady` runs as the app opens.
+    static func app(_ router: AppRouter, beforeReady: @escaping () -> Void = {}) -> Self {
+        .init(becomeReady: { core in
+                  beforeReady()
+                  router.becomeReady(core: core)
+              },
+              requestAddContact: { router.requestAddContact() },
+              askNotifications: { core in Task { await OnboardingFlow.askForNotifications(core: core) } },
+              askNotificationsAfterSheet: { core in
+                  // The alert would land over the add sheet: it waits for it.
+                  router.deferUntilAddSheetCloses { Task { await OnboardingFlow.askForNotifications(core: core) } }
+              })
     }
 }
 
