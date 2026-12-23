@@ -27,7 +27,7 @@ for line in \
   "broken link in en/cli/index.md: ../cli/nope.md" \
   "no description: fr/app/help.md" \
   "bad frontmatter: fr/app/index.md"; do
-  printf '%s\n' "$out" | grep -qxF "$line" || fail "broken/ lacks the line '$line' in: $out"
+  grep -qxF "$line" <<<"$out" || fail "broken/ lacks the line '$line' in: $out"
 done
 [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" -eq 5 ] || fail "broken/ should print exactly 5 lines: $out"
 

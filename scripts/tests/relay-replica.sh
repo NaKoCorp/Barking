@@ -155,7 +155,7 @@ for v in barking_relay-secrets barking_node-data; do
   std_args
   run "${ra[@]}"
   t="refuses_when_target_has_secrets $v"
-  if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF "$v" && nothing_changed
+  if [ "$code" -eq 1 ] && grep -qF "$v" <<<"$out" && nothing_changed
   then ok "$t"; else ko "$t (code $code)"; fi
 done
 
@@ -188,9 +188,9 @@ for log in empty missing other-id; do
   std_args
   run "${ra[@]}"
   t="source_log_is_irrelevant ($log)"
-  if [ "$code" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "relay id : $relay_id" \
+  if [ "$code" -eq 0 ] && grep -qxF "relay id : $relay_id" <<<"$out" \
     && ! grep -qE $'(^|\t)(logs|restart)(\t|$)' "$src/docker.log" \
-    && ! printf '%s' "$out" | grep -qi 'restart' \
+    && ! grep -qi 'restart' <<<"$out" \
     && grep -q 'sha256sum node.key seal1.key seal2.key' "$src/ssh.log" \
     && grep -q 'sha256sum node.key seal1.key seal2.key' "$dst/ssh.log"
   then ok "$t"; else ko "$t (code $code)"; fi
@@ -200,7 +200,7 @@ echo sha256sum > "$src/fail"
 std_args
 run "${ra[@]}"
 t=refuses_when_source_keys_cannot_be_hashed
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF 'src: cannot hash the relay keys' && nothing_changed
+if [ "$code" -eq 1 ] && grep -qF 'src: cannot hash the relay keys' <<<"$out" && nothing_changed
 then ok "$t"; else ko "$t (code $code)"; fi
 
 # --- streams_relay_keys_without_local_copy
@@ -211,14 +211,14 @@ t=streams_relay_keys_without_local_copy
 leaks="$(grep -rlF "$secret" "$repo" "$tmp/tmpdir$n" 2>/dev/null || true)"
 named="$(find "$repo" "$tmp/tmpdir$n" \( -name '*node.key*' -o -name '*seal*' \) 2>/dev/null || true)"
 if [ "$code" -eq 0 ] && [ -z "$leaks" ] && [ -z "$named" ] \
-  && ! printf '%s' "$out" | grep -qF "$secret" \
+  && ! grep -qF "$secret" <<<"$out" \
   && grep -qF -- "-cf - node.key seal1.key seal2.key" "$src/ssh.log" \
   && ! grep -q 'apns.p8' "$src/ssh.log" \
   && grep -qF -- "-xpf -" "$dst/ssh.log" \
   && has "$dst/received-keys" "$secret" \
   && grep -q $'\trun\t--rm\t.*node\tinit\t--config\t/etc/barking-node.toml' "$dst/docker.log" \
   && cmp -s "$repo/Key Dir/AuthKey.p8" "$dst/received-apns" \
-  && ! printf '%s' "$out" | grep -qF "REPLICA-APNS" \
+  && ! grep -qF "REPLICA-APNS" <<<"$out" \
   && grep -qF "install -m 0600 -o 65532 -g 65532 /tmp/apns.p8 /s/apns.p8" "$dst/ssh.log" \
   && [ -f "$dst/home/barking/deploy/compose.yaml" ] && [ -f "$dst/home/barking/docker/push.Dockerfile" ] \
   && [ -f "$dst/home/barking/dist/barking-push-0.1.0-aarch64-unknown-linux-musl" ] \
@@ -263,15 +263,15 @@ sed 's/^0/f/' "$src/key-hashes" > "$dst/hashes-on-copy"
 std_args
 run "${ra[@]}"
 t=fails_on_key_hash_mismatch
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF "identity mismatch" \
-  && ! printf '%s' "$out" | grep -q 'push.barking.nakocorp.com' \
-  && ! printf '%s' "$out" | grep -q 'relay id :' \
+if [ "$code" -eq 1 ] && grep -qF "identity mismatch" <<<"$out" \
+  && ! grep -q 'push.barking.nakocorp.com' <<<"$out" \
+  && ! grep -q 'relay id :' <<<"$out" \
   && ! grep -q $'\tup\t-d' "$dst/docker.log" \
   && grep -qE $'\tdown(\t|$)' "$dst/docker.log" \
   && grep -q $'volume\trm\t-f\tbarking_relay-secrets' "$dst/docker.log" \
   && grep -q $'volume\trm\t-f\tbarking_node-data' "$dst/docker.log" \
   && ! grep -qE $'(^|\t)(down|rm)(\t|$)' "$src/docker.log" \
-  && ! printf '%s' "$out" | grep -q 'WARNING'
+  && ! grep -q 'WARNING' <<<"$out"
 then ok "$t"; else ko "$t (code $code)"; fi
 # A target relay logging another identity cannot happen with matching keys;
 # whatever it logs is only displayed.
@@ -280,14 +280,14 @@ printf 'INFO barking_push: relay %s started\n' "$other_id" > "$dst/relay-log-on-
 std_args
 run "${ra[@]}"
 t=target_relay_id_is_displayed
-if [ "$code" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "relay id : $other_id"
+if [ "$code" -eq 0 ] && grep -qxF "relay id : $other_id" <<<"$out"
 then ok "$t"; else ko "$t (code $code)"; fi
 fresh
 rm "$dst/relay-log-on-up"
 std_args
 run "${ra[@]}"
 t=fails_when_target_never_starts
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF "did not log 'relay <id> started'" \
+if [ "$code" -eq 1 ] && grep -qF "did not log 'relay <id> started'" <<<"$out" \
   && grep -q $'volume\trm\t-f\tbarking_relay-secrets' "$dst/docker.log"
 then ok "$t"; else ko "$t (code $code)"; fi
 fresh
@@ -295,7 +295,7 @@ touch "$dst/no-container"
 std_args
 run "${ra[@]}"
 t=fails_when_target_relay_log_unreadable
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF 'dst: cannot read the log of the relay container barking-relay-1' \
+if [ "$code" -eq 1 ] && grep -qF 'dst: cannot read the log of the relay container barking-relay-1' <<<"$out" \
   && grep -q $'volume\trm\t-f\tbarking_relay-secrets' "$dst/docker.log"
 then ok "$t"; else ko "$t (code $code)"; fi
 
@@ -306,9 +306,9 @@ run "${ra[@]}" --public-addr '[2A01:E0A::1]:4433'
 t=prints_dns_records
 ncfg="$dst/home/barking/deploy/config/barking-node.toml"
 pcfg="$dst/home/barking/deploy/config/barking-push.toml"
-if [ "$code" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "relay id : $relay_id" \
-  && printf '%s\n' "$out" | grep -qxF 'A push.barking.nakocorp.com 80.67.169.12' \
-  && printf '%s\n' "$out" | grep -qxF 'AAAA push.barking.nakocorp.com 2a01:e0a::1' \
+if [ "$code" -eq 0 ] && grep -qxF "relay id : $relay_id" <<<"$out" \
+  && grep -qxF 'A push.barking.nakocorp.com 80.67.169.12' <<<"$out" \
+  && grep -qxF 'AAAA push.barking.nakocorp.com 2a01:e0a::1' <<<"$out" \
   && grep -qx 'BARKING_IPV6=true' "$dst/home/barking/deploy/.env" \
   && has "$ncfg" 'public_addr = ["80.67.169.12:4433", "[2a01:e0a::1]:4433"]' \
   && has "$ncfg" 'listen = ["[::]:4433"]' && has "$pcfg" 'listen = ["[::]:4434"]'
@@ -317,8 +317,8 @@ fresh
 std_args
 run --from src --to dst --public-addr '[2a01:e0a::1]:4433' --apns-key "$repo/Key Dir/AuthKey.p8" \
   --team-id ABCDE12345 --key-id KLMNO12345 --version 0.1.0
-if [ "$code" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^A push' \
-  && printf '%s\n' "$out" | grep -qxF 'AAAA push.barking.nakocorp.com 2a01:e0a::1'
+if [ "$code" -eq 0 ] && ! grep -q '^A push' <<<"$out" \
+  && grep -qxF 'AAAA push.barking.nakocorp.com 2a01:e0a::1' <<<"$out"
 then ok "$t ipv6 only"; else ko "$t ipv6 only (code $code)"; fi
 
 # --- usage errors: exit 2, no ssh at all
@@ -349,7 +349,7 @@ for missing in --from --to --public-addr --apns-key --team-id --key-id --version
     args+=("${ra[$i]}"); i=$((i + 1))
   done
   run "${args[@]}"
-  if [ "$code" -eq 2 ] && printf '%s' "$out" | grep -qF -- "$missing" && [ ! -e "$dst/ssh.log" ]
+  if [ "$code" -eq 2 ] && grep -qF -- "$missing" <<<"$out" && [ ! -e "$dst/ssh.log" ]
   then ok "$t missing $missing"; else ko "$t missing $missing (code $code)"; fi
 done
 
@@ -359,7 +359,7 @@ grep -v "barking-push-0.1.0-aarch64-" "$repo/dist/SHA256SUMS" > "$tmp/sums" && c
 std_args
 run "${ra[@]}"
 t=missing_binary_for_target_arch
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF "barking-push-0.1.0-aarch64-unknown-linux-musl" \
+if [ "$code" -eq 1 ] && grep -qF "barking-push-0.1.0-aarch64-unknown-linux-musl" <<<"$out" \
   && nothing_changed; then ok "$t"; else ko "$t (code $code)"; fi
 
 # --- failed_build_is_cleaned: nothing left that blocks a retry, source untouched
@@ -379,9 +379,9 @@ for broken in down rm; do
   std_args
   run "${ra[@]}"
   t="failed_cleanup_warns ($broken)"
-  if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF 'WARNING: the clean-up of dst FAILED' \
-    && printf '%s' "$out" | grep -qF 'cd ~/barking/deploy && docker compose --profile relay down' \
-    && printf '%s' "$out" | grep -qF 'docker volume rm barking_relay-secrets barking_node-data'
+  if [ "$code" -eq 1 ] && grep -qF 'WARNING: the clean-up of dst FAILED' <<<"$out" \
+    && grep -qF 'cd ~/barking/deploy && docker compose --profile relay down' <<<"$out" \
+    && grep -qF 'docker volume rm barking_relay-secrets barking_node-data' <<<"$out"
   then ok "$t"; else ko "$t (code $code)"; fi
 done
 fresh
@@ -389,7 +389,7 @@ echo build > "$dst/fail"
 std_args
 run "${ra[@]}"
 t=successful_cleanup_does_not_warn
-if [ "$code" -eq 1 ] && ! printf '%s' "$out" | grep -q 'WARNING'
+if [ "$code" -eq 1 ] && ! grep -q 'WARNING' <<<"$out"
 then ok "$t"; else ko "$t (code $code)"; fi
 
 [ "$echecs" -eq 0 ] || { echo "$echecs failure(s)" >&2; exit 1; }

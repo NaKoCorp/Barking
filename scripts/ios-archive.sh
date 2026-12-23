@@ -69,10 +69,15 @@ xcodebuild -exportArchive -archivePath "$out/Barking.xcarchive" -exportOptionsPl
 check="$(mktemp -d)"
 trap 'rm -rf "$check"' EXIT
 unzip -q "$out/$method/Barking.ipa" -d "$check"
-codesign -d --entitlements :- "$check/Payload/Barking.app" 2>/dev/null | grep -q "<string>production</string>" \
+entitlements() { # BUNDLE; codesign's messages are shown only if it fails
+  codesign -d --entitlements :- "$check/$1" 2>"$check/codesign.log" \
+    || { cat "$check/codesign.log" >&2; fail "cannot read the entitlements of $1"; }
+}
+signed="$(entitlements Payload/Barking.app)"
+grep -q "<string>production</string>" <<<"$signed" \
   || fail "the app is not signed for the production APNs environment"
-codesign -d --entitlements :- "$check/Payload/Barking.app/PlugIns/NotificationService.appex" 2>/dev/null \
-  | grep -q "usernotifications.filtering" || fail "NotificationService lacks the filtering entitlement"
+signed="$(entitlements Payload/Barking.app/PlugIns/NotificationService.appex)"
+grep -q "usernotifications.filtering" <<<"$signed" || fail "NotificationService lacks the filtering entitlement"
 # Without a Klipy key the app ships with GIFs, stickers, clips and memes
 # unavailable: an App Store export must carry one (docs/RELEASING.md, Klipy key).
 if ! app_has_media_key "$check/Payload/Barking.app/Info.plist"; then

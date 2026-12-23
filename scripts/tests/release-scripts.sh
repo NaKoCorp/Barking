@@ -108,7 +108,7 @@ attendre_code() { # $1 = expected code
   [ "$CODE" -eq "$1" ] || { echo "    code $CODE instead of $1; output:" >&2; montrer_sortie; return 1; }
 }
 attendre_texte() { # $1 = pattern
-  printf '%s' "$SORTIE" | grep -q -- "$1" || { echo "    pattern missing: $1; output:" >&2; montrer_sortie; return 1; }
+  grep -q -- "$1" <<<"$SORTIE" || { echo "    pattern missing: $1; output:" >&2; montrer_sortie; return 1; }
 }
 attendre_log() { # $1 = pattern expected in gh.log
   grep -qF -- "$1" "$tmp/gh.log" || { echo "    gh.log lacks: $1; content:" >&2; sed 's/^/    | /' "$tmp/gh.log" >&2; return 1; }
