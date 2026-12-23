@@ -251,6 +251,12 @@ do
 done
 absent "$banner" "$tmp/second.console" "a second start does not run the installer again"
 ok "a second start does not run the installer again"
+# This image does show one until the installer locks it: cloud-init runs the
+# installer after the getty has started. Without this, the absence of a prompt,
+# here and after the failure above, would prove nothing. Either console will do:
+# the kernel may write in the middle of one.
+grep -aqF "barking-vm login:" "$tmp/refused.console" "$tmp/machine.console" \
+  || echec "the image shows a login prompt before it is locked"
 absent "login:" "$tmp/second.console" "no login prompt on the console"
 ok "no login prompt on the console"
 power_button
