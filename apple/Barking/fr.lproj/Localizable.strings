@@ -1219,3 +1219,7 @@
 "Keep Barking open for a minute. Invitations and notifications start once both are done." = "Garde Barking ouvert une minute. Les invitations et les notifications démarrent quand les deux sont prêtes.";
 "Ready" = "Prête";
 "Connecting to relays" = "Connexion aux relais";
+
+/* The Pause button of a sky scene, named after the scene. */
+"Pause: %@" = "Pause : %@";
+"Play: %@" = "Lecture : %@";

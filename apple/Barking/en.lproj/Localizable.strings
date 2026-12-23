@@ -23,3 +23,7 @@
 "file.state.downloaded" = "downloaded";
 "file.state.sent" = "sent";
 "file.state.expired" = "expired";
+
+/* The Pause button of a sky scene, named after the scene. */
+"Pause: %@" = "Pause: %@";
+"Play: %@" = "Play: %@";

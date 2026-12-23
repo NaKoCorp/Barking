@@ -265,6 +265,8 @@ targets:
     platform: iOS
     sources:
       - BarkingTests
+      # The stars another renderer draws, which SkyTests compares its own to.
+      - path: ../design/sky/ios/SkyFixture.json
     dependencies:
       - target: Barking
       - target: BarkingKit
