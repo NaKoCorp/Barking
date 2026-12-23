@@ -3,7 +3,7 @@ import SwiftUI
 /// An empty list or a failure: a picture, what it is, one sentence if any,
 /// what to do. The words say everything, so the picture is silent, and the
 /// first to go: under other cards (`crowded`) and at the accessibility text
-/// sizes.
+/// sizes. While such a card may still come (`waiting`) its room is kept empty.
 struct Moment<Actions: View>: View {
     enum Picture {
         /// The quiet sky, where Blanche sleeps. Nothing moves in it.
@@ -15,21 +15,23 @@ struct Moment<Actions: View>: View {
     private let title: LocalizedStringKey
     private let message: LocalizedStringKey?
     private let crowded: Bool
+    private let waiting: Bool
     private let actions: Actions
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ picture: Picture, title: LocalizedStringKey, message: LocalizedStringKey? = nil,
-         crowded: Bool = false, @ViewBuilder actions: () -> Actions) {
+         crowded: Bool = false, waiting: Bool = false, @ViewBuilder actions: () -> Actions) {
         self.picture = picture
         self.title = title
         self.message = message
         self.crowded = crowded
+        self.waiting = waiting
         self.actions = actions()
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !crowded, !typeSize.isAccessibilitySize { drawing }
+            if !crowded, !typeSize.isAccessibilitySize { drawing.opacity(waiting ? 0 : 1) }
             VStack(spacing: Space.s4) {
                 VStack(spacing: Space.s2) {
                     heading.multilineTextAlignment(.center)

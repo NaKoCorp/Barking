@@ -62,6 +62,8 @@ final class ChatsModel {
     /// Every pending contact request, hidden ones included.
     private(set) var requests: [ContactRequestInfo] = []
     private(set) var offline = false
+    /// A sync has ended: `offline` is known, not supposed.
+    private(set) var synced = false
     /// The first read has answered: an empty list is really empty.
     private(set) var loaded = false
     var query = ""
@@ -159,7 +161,9 @@ final class ChatsModel {
     }
 
     func reload() async {
-        offline = await core.lastSync.map { !$0.networkUp } ?? false
+        let last = await core.lastSync
+        offline = last.map { !$0.networkUp } ?? false
+        synced = last != nil
         // A failed read keeps the last list rather than blanking it.
         if let requests = try? await core.requests() { self.requests = requests }
         guard let summaries = try? await core.chatSummaries() else { return }

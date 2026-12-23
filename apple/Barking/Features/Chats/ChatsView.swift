@@ -12,6 +12,11 @@ enum ChatsRoute: Hashable {
 /// Screen 3 of the mockup.
 struct ChatsView: View {
     let core: CoreService
+    /// How long the picture of the empty list waits for what may put a card
+    /// above it: some of it may never answer. Longer than one slice of the
+    /// stamp's search, which only then says that the identity is not ready.
+    private let patience: Duration
+    @State private var waited = false
     @Environment(AppRouter.self) private var router
     /// The app's one album sender, handed to each conversation (nil in previews).
     @Environment(AttachmentSender.self) private var sender: AttachmentSender?
@@ -49,8 +54,9 @@ struct ChatsView: View {
     /// changes; that dependency looped SwiftUI's layout at 100 % CPU.
     @State private var focus: (contact: String, id: Int64)?
 
-    init(core: CoreService) {
+    init(core: CoreService, patience: Duration = .milliseconds(Int(Budget.stampSliceMs) + 2_000)) {
         self.core = core
+        self.patience = patience
         _model = State(initialValue: ChatsModel(core: core))
         _exclusion = State(initialValue: ExclusionWatch(core: core))
         _stamp = State(initialValue: StampWatch(core: core))
@@ -87,13 +93,13 @@ struct ChatsView: View {
                         if model.hasContacts {
                             Moment(.sleepingSky, title: "No chats yet",
                                    message: "Pick a contact to write to. Your contacts stay under Contacts.",
-                                   crowded: crowded) {
+                                   crowded: cards.any, waiting: !settled) {
                                 PrimaryButton("New message") { composing = true }
                             }
                         } else {
                             Moment(.sleepingSky, title: "No chats yet",
                                    message: "Add someone from their code, or show them yours.",
-                                   crowded: crowded) {
+                                   crowded: cards.any, waiting: !settled) {
                                 PrimaryButton("Add a contact") { adding = true }
                             }
                         }
@@ -133,6 +139,11 @@ struct ChatsView: View {
             }
             .listStyle(.plain)
             .task { await exclusion.watch() }
+            .task {
+                // Cut short when the screen goes: it starts again with it.
+                guard (try? await Task.sleep(for: patience)) != nil else { return }
+                waited = true
+            }
             // The first time this exclusion is seen, its screen says what it means.
             .onChange(of: exclusion.unseen) { _, unseen in
                 guard unseen, !adding, !composing else { return }
@@ -214,13 +225,34 @@ struct ChatsView: View {
     }
 }
 
+/// The cards above the chats. Any of them needs the room of the empty state's
+/// picture.
+struct ChatsCards {
+    var removed = false
+    var excluded = false
+    var setup = false
+    var phrase = false
+    var offline = false
+    var invitations = false
+
+    var any: Bool {
+        if removed || excluded || setup { return true }
+        return phrase || offline || invitations
+    }
+}
+
 extension ChatsView {
     private var showsSetup: Bool { stamp.preparing || wake.pending }
 
-    /// A card above the empty state: it needs the room of the picture.
-    private var crowded: Bool {
-        if removed || exclusion.excluded || showsSetup { return true }
-        return PhraseBanner.current != .hidden || model.offline || model.hiddenCount > 0
+    private var cards: ChatsCards {
+        ChatsCards(removed: removed, excluded: exclusion.excluded, setup: showsSetup,
+                   phrase: PhraseBanner.current != .hidden, offline: model.offline,
+                   invitations: model.hiddenCount > 0)
+    }
+
+    /// Whether every card that could come has been heard of, or waited for.
+    private var settled: Bool {
+        waited || (exclusion.answered && stamp.answered && wake.answered && model.synced)
     }
 
     /// A blocked contact leaves the chats: its open conversation closes.

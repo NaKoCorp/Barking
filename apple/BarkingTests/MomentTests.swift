@@ -115,6 +115,122 @@ final class MomentTests: XCTestCase {
         XCTAssertTrue(model.showsEmptyState)
     }
 
+    /// A first read that fails says nothing of the list; the next one does.
+    func testAFailedFirstReadIsNotAnEmptyList() async {
+        let device = FakeDevice()
+        device.summariesError = BarkingError.Storage(detail: "busy")
+        let model = ChatsModel(core: CoreService(device: device, runner: DirectRunner()))
+        await model.reload()
+        XCTAssertFalse(model.showsEmptyState, "said of a list that was not read")
+        device.summariesError = nil
+        await model.reload()
+        XCTAssertTrue(model.showsEmptyState)
+    }
+
+    /// Each card that can sit above the empty state takes the picture's room.
+    func testEachCardTakesThePicturesRoom() {
+        XCTAssertFalse(ChatsCards().any)
+        XCTAssertTrue(ChatsCards(removed: true).any)
+        XCTAssertTrue(ChatsCards(excluded: true).any)
+        XCTAssertTrue(ChatsCards(setup: true).any)
+        XCTAssertTrue(ChatsCards(phrase: true).any)
+        XCTAssertTrue(ChatsCards(offline: true).any)
+        XCTAssertTrue(ChatsCards(invitations: true).any)
+    }
+
+    /// The pink of her ears, which nothing else in the app has.
+    private func showsBlanche(_ window: UIWindow) throws -> Bool {
+        let picture = try XCTUnwrap(ScreenPixels(window))
+        let pink: [Float] = [0xF4, 0xB0, 0xC8]
+        return stride(from: 0, to: picture.levels.count, by: 4).contains { at in
+            (0..<3).allSatisfy { abs(picture.levels[at + $0] - pink[$0]) <= 3 }
+        }
+    }
+
+    private func chats(_ core: CoreService, patience: Duration) throws -> UIWindow {
+        try window(ChatsView(core: core, patience: patience).environment(AppRouter(start: .onboarding))
+            .environment(\.locale, en))
+    }
+
+    /// While a card may still come, the words are there and the picture is
+    /// not; it then comes into the room kept for it, and nothing moves.
+    func testTheSkyWaitsUntilNoCardCanCome() async throws {
+        let core = CoreService(device: FakeDevice(), runner: DirectRunner())
+        let window = try chats(core, patience: .seconds(3600))
+        defer { window.isHidden = true }
+        try await until("no words") { AccessibilityProbe.find("Add a contact", in: window) != nil }
+        let title = try XCTUnwrap(AccessibilityProbe.find("No chats yet", in: window))
+        let before = title.accessibilityFrame
+        XCTAssertFalse(try showsBlanche(window), "before the stamp and the sync have answered")
+        _ = await core.sync(reason: .pull)
+        XCTAssertFalse(try showsBlanche(window), "before the stamp has answered")
+        await core.prepareStamp()
+        try await until("no sky") { (try? self.showsBlanche(window)) == true }
+        XCTAssertEqual(try XCTUnwrap(AccessibilityProbe.find("No chats yet", in: window)).accessibilityFrame, before)
+    }
+
+    /// Nothing ever answers: the picture comes all the same.
+    func testTheSkyDoesNotWaitForEver() async throws {
+        let core = CoreService(device: FakeDevice(), runner: DirectRunner())
+        let window = try chats(core, patience: .milliseconds(100))
+        defer { window.isHidden = true }
+        try await until("no sky") { (try? self.showsBlanche(window)) == true }
+    }
+
+    /// The cards themselves, in the list: each is there, and no sky.
+    func testNoSkyUnderACard() async throws {
+        let phrase = PhraseMemory.shared.phrase
+        let confirmed = UserDefaults.standard.object(forKey: OnboardingModel.confirmedKey)
+        defer {
+            PhraseMemory.shared.phrase = phrase
+            UserDefaults.standard.set(confirmed, forKey: OnboardingModel.confirmedKey)
+        }
+        for card in ["setup", "excluded", "phrase"] {
+            let device = FakeDevice()
+            let core = CoreService(device: device, runner: DirectRunner())
+            var label = ""
+            switch card {
+            case "setup":
+                device.stampSlices = [StampProgress(ready: false, found: false, evaluated: 3, expected: 9)]
+                let turn = OneTurn()
+                await core.prepareStamp { await turn.take() }
+                label = "Getting Barking ready"
+            case "excluded":
+                device.moderation.identityExcluded = true
+                label = "NakoCorp excluded your identity"
+            default:
+                PhraseMemory.shared.phrase = ["one"]
+                UserDefaults.standard.removeObject(forKey: OnboardingModel.confirmedKey)
+                label = "Recovery phrase not confirmed"
+            }
+            let window = try chats(core, patience: .milliseconds(100))
+            defer { window.isHidden = true }
+            try await until("no \(card)") { self.says(label, in: window) }
+            // Another list with the same patience has its sky: this one's wait is over too.
+            PhraseMemory.shared.phrase = nil
+            let alone = try chats(CoreService(device: FakeDevice(), runner: DirectRunner()), patience: .milliseconds(100))
+            defer { alone.isHidden = true }
+            try await until("no sky alone") { (try? self.showsBlanche(alone)) == true }
+            if card == "phrase" { PhraseMemory.shared.phrase = ["one"] }
+            XCTAssertFalse(try showsBlanche(window), card)
+        }
+    }
+
+    private actor OneTurn {
+        private var left = 1
+        func take() -> Bool { left -= 1; return left >= 0 }
+    }
+
+    /// Any element whose label holds `text`: a banner reads as one message.
+    private func says(_ text: String, in o: NSObject) -> Bool {
+        if o.isAccessibilityElement { return o.accessibilityLabel?.contains(text) == true }
+        let count = o.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            return (0..<count).contains { i in (o.accessibilityElement(at: i) as? NSObject).map { says(text, in: $0) } ?? false }
+        }
+        return (o as? UIView)?.subviews.contains { says(text, in: $0) } ?? false
+    }
+
     func testAnEmptyInvitationsScreenKeepsItsLine() async throws {
         let core = CoreService(device: FakeDevice(), runner: DirectRunner())
         let view = NavigationStack { InvitationsView(core: core) { $0 } }

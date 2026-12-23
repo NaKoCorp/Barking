@@ -15,6 +15,8 @@ final class StampWatch {
     /// Searching, and not found yet. Nothing before the first slice: a
     /// recovered identity whose stamp is already there never shows it.
     var preparing: Bool { progress.map { !$0.ready } ?? false }
+    /// The first slice has answered.
+    var answered: Bool { progress != nil }
 
     /// How far the search has gone against its average length, held under
     /// the end: the search is random and may run past its average.
@@ -71,6 +73,7 @@ final class WakeWatch {
     }
 
     var pending: Bool { state == .pending }
+    var answered: Bool { state != .unknown }
 
     /// Reads now, then after each sync (its end publishes `.network`).
     func watch() async {
