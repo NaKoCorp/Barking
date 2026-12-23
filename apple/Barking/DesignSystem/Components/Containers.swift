@@ -74,17 +74,17 @@ struct Banner: View {
     var body: some View {
         let content = VStack(alignment: .leading, spacing: Space.s1) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: kind == .info ? "info.circle" : "exclamationmark.triangle")
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    title.fontWeight(.semibold).foregroundStyle(colors.strong)
-                    if let message { Text(message) }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    PixelIcon(kind == .info ? "info" : "warning", size: .small)
+                    VStack(alignment: .leading, spacing: 2) {
+                        title.fontWeight(.semibold).foregroundStyle(colors.strong)
+                        if let message { Text(message) }
+                    }
                 }
                 Spacer(minLength: 0)
                 if let close {
                     Button(action: close.perform) {
-                        Image(systemName: "xmark")
-                            .font(.footnote.weight(.semibold))
+                        PixelIcon("cross")
                             .frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }
@@ -174,7 +174,7 @@ struct FormRow<Accessory: View>: View {
     private let title: Text
     private let subtitle: Text?
     private let icon: String?
-    /// The glyph's colour: `accent`, or `danger` for a row that says what
+    /// The icon's colour: `accent`, or `danger` for a row that says what
     /// no longer works.
     private let iconTint: Color
     private let accessory: Accessory
@@ -201,11 +201,10 @@ struct FormRow<Accessory: View>: View {
     var body: some View {
         HStack(spacing: Space.s3) {
             if let icon {
-                Image(systemName: icon).font(.bSymbol(15, relativeTo: .subheadline, maximum: 22))
+                PixelIcon(icon)
                     .foregroundStyle(iconTint)
                     .frame(width: min(tile, 48), height: min(tile, 48))
                     .background(Color.wash, in: .rect(cornerRadius: Radius.tile))
-                    .accessibilityHidden(true)
             }
             // Leading, also when a long French subtitle wraps (U-10).
             VStack(alignment: .leading, spacing: 2) {
@@ -230,15 +229,13 @@ extension FormRow where Accessory == EmptyView {
     }
 }
 
-/// The trailing glyph of a row that opens something: a chevron, or an
+/// The trailing icon of a row that opens something: a chevron, or an
 /// arrow for a row that leaves the app. Not read by VoiceOver.
 struct RowGlyph: View {
-    var symbol = "chevron.right"
+    var icon = "chevron-right"
 
     var body: some View {
-        Image(systemName: symbol).font(.bSymbol(13, relativeTo: .footnote, weight: .semibold, maximum: 20))
-            .foregroundStyle(Color.fgMuted)
-            .accessibilityHidden(true)
+        PixelIcon(icon, size: .small).foregroundStyle(Color.fgMuted)
     }
 }
 
@@ -303,8 +300,8 @@ extension View {
 #Preview("Form card") {
     PreviewMatrix {
         FormCard {
-            FormRow("Linked devices", subtitle: "receive, write, send", icon: "laptopcomputer.and.iphone") { RowGlyph() }
-            FormRow("Security", subtitle: "Lock and erase", icon: "lock") { RowGlyph() }
+            FormRow("Linked devices", subtitle: "receive, write, send", icon: "device") { RowGlyph() }
+            FormRow("Security", subtitle: "Lock and erase", icon: "padlock") { RowGlyph() }
             FormRow("Lock Barking") { Toggle(isOn: .constant(true)) { EmptyView() }.labelsHidden().tint(Color.toggleOn) }
         }
     }

@@ -127,9 +127,9 @@ struct InvitationsView<Route: Hashable>: View {
             .swipeActions {
                 Button { Task { await model.setHidden(request.fingerprint, hidden: !request.hidden) } } label: {
                     if request.hidden {
-                        Label("Show", systemImage: "eye")
+                        Label("Show", pixel: "eye")
                     } else {
-                        Label("Hide", systemImage: "eye.slash")
+                        Label("Hide", pixel: "eye-off")
                     }
                 }
                 .tint(Color.fgMuted)
@@ -151,8 +151,7 @@ struct InvitationsEntry<Route: Hashable>: View {
     var body: some View {
         NavigationLink(value: route) {
             HStack(spacing: Space.s3) {
-                Image(systemName: "envelope").font(.bSymbol(16, relativeTo: .body))
-                    .foregroundStyle(Color.fgMuted).accessibilityHidden(true)
+                PixelIcon("mailbox").foregroundStyle(Color.fgMuted)
                 Text("Invitations").font(.bBody).foregroundStyle(Color.fg)
                 Spacer(minLength: Space.s2)
                 if unseen > 0 {

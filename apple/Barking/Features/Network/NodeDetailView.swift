@@ -52,7 +52,7 @@ struct NodeDetailView: View {
             if let node = model.node, !node.addr.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button { sharing = AppRouter.RelayLink(id: node.id, addr: node.addr) } label: {
-                        Label("Share this relay", systemImage: "square.and.arrow.up")
+                        Label("Share this relay", pixel: "share")
                     }
                     .accessibilityIdentifier("node.share")
                 }
@@ -105,8 +105,7 @@ struct NodeDetailView: View {
                     copied = true
                     Haptic.success.play()
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.bSymbol(13, relativeTo: .footnote, maximum: 22))
+                    PixelIcon(copied ? "check" : "copy")
                         .foregroundStyle(Color.accent)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
@@ -466,8 +465,7 @@ private struct InfoRow<Value: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if explain != nil {
-                Image(systemName: "info.circle")
-                    .font(.bSymbol(15, relativeTo: .subheadline, maximum: 24))
+                PixelIcon("info", size: .small)
                     .foregroundStyle(Color.accent)
             }
         }

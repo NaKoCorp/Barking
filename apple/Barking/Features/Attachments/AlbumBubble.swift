@@ -554,19 +554,19 @@ private struct AlbumCell: View {
     /// Moving now: on its own, or from its play button.
     private var moving: Bool { (!reduceMotion && playAnimatedImages) || playing }
 
-    /// A kind this part does not show yet: its symbol and its name.
+    /// A kind this part does not show yet: its icon and its name.
     private var tile: some View {
         let kind = content.kind ?? .file
-        let symbol = switch kind {
+        let icon = switch kind {
         case .video: "video"
-        case .voice: "waveform"
-        case .photo, .file: "doc"
+        case .voice: "wave"
+        case .photo, .file: "words"
         }
         let name = kind.oneItemName(locale: locale)
         return Color.surfaceAlt
             .overlay {
                 VStack(spacing: Space.s1) {
-                    Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    PixelIcon(icon)
                     Text(verbatim: name).font(.bBodySmall)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .lineLimit(2).multilineTextAlignment(.center)
@@ -652,7 +652,7 @@ struct AlbumOverlay: View {
             // A video compresses: its ring, its cancel, how far it is.
             VStack(spacing: Space.s2) {
                 Ring(fraction: progress) {
-                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                    circleButton("cross", label: "Cancel") { onAction(.cancel) }
                 }
                 onScrim(Self.preparing(progress, bundle: strings, locale: locale))
             }
@@ -661,7 +661,7 @@ struct AlbumOverlay: View {
             // the short ring once 300 ms have passed (C#14).
             VStack(spacing: Space.s2) {
                 PreparingRing(diameter: Self.circle) {
-                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                    circleButton("cross", label: "Cancel") { onAction(.cancel) }
                 }
                 onScrim(Text("Preparing").font(Self.words))
             }
@@ -673,14 +673,14 @@ struct AlbumOverlay: View {
         case .uploading(let done, let total), .downloading(let done, let total):
             VStack(spacing: Space.s2) {
                 Ring(fraction: total > 0 ? min(1, Double(done) / Double(total)) : 0) {
-                    circleButton("xmark", label: "Cancel") { onAction(.cancel) }
+                    circleButton("cross", label: "Cancel") { onAction(.cancel) }
                 }
                 onScrim(Text(verbatim: ByteText.progress(done: done, total: total, bundle: strings, locale: locale))
                     .font(.bMeta))
             }
         case .toDownload:
             VStack(spacing: Space.s2) {
-                circleButton("arrow.down", label: "Download") { onAction(.download) }
+                circleButton("download", label: "Download") { onAction(.download) }
                     .frame(width: Self.circle, height: Self.circle)
                     .background(Color.scrim, in: .circle)
                 onScrim(Self.tapToDownload(phase, bundle: strings, locale: locale))
@@ -688,7 +688,7 @@ struct AlbumOverlay: View {
         case .failed:
             Button { onAction(.retry) } label: {
                 HStack(spacing: Space.s1) {
-                    Image(systemName: "arrow.clockwise")
+                    PixelIcon("refresh", size: .small)
                     Text("Retry")
                 }
                 .font(Self.words)
@@ -770,10 +770,10 @@ struct AlbumOverlay: View {
         return Text("Preparing · \(percent)", bundle: bundle).font(words)
     }
 
-    /// A 44 pt `onMedia` symbol button, for the 48 pt circle.
-    private func circleButton(_ symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    /// A 44 pt `onMedia` icon button, for the 48 pt circle.
+    private func circleButton(_ icon: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon(icon)
                 .foregroundStyle(Color.onMedia)
                 .frame(width: 44, height: 44)
                 .contentShape(.circle)
@@ -783,21 +783,14 @@ struct AlbumOverlay: View {
     }
 }
 
-/// The play glyph on a video or a GIF: `play.fill` in `onMedia` on the
+/// The play icon on a video or a GIF: `play` in `onMedia` on the
 /// scrim's circle, `diameter` wide (44 on a cell, 64 on the viewer's
 /// page). The one play button (F13); the caller makes it a button or not.
 struct PlayButton: View {
     let diameter: CGFloat
 
-    /// The glyph's size and its cap (C#8): 18 up to 26 in the 44 pt circle,
-    /// 26 up to 34 in the viewer's 64 pt one; semibold, as the controls.
-    static func symbol(diameter: CGFloat) -> (size: CGFloat, maximum: CGFloat) {
-        diameter >= 64 ? (26, 34) : (18, 26)
-    }
-
     var body: some View {
-        let symbol = Self.symbol(diameter: diameter)
-        Image(systemName: "play.fill").font(.bSymbol(symbol.size, weight: .semibold, maximum: symbol.maximum))
+        PixelIcon("play")
             .foregroundStyle(Color.onMedia)
             .frame(width: diameter, height: diameter)
             .background(Color.scrim, in: .circle)

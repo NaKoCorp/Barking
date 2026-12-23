@@ -209,8 +209,7 @@ private struct ShareErrorLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-            Image(systemName: "exclamationmark.triangle").font(.bSymbol(13, weight: .semibold, maximum: 20))
-                .accessibilityHidden(true)
+            PixelIcon("warning", size: .small)
             Text(text).font(.bBodySmall).fixedSize(horizontal: false, vertical: true)
         }
         // A failure is a warning, as everywhere in the attachments (H-V10).
@@ -219,7 +218,7 @@ private struct ShareErrorLine: View {
 }
 
 /// One item: its thumbnail (a photo or a video), or a `surfaceAlt` square
-/// with its symbol: a file's is the bubble's (`FileType.symbol`), with its
+/// with its icon: a file's is the bubble's (`FileType.icon`), with its
 /// extension in Fira under it (« PDF », H-V9). A spinner while copying,
 /// shown after 300 ms only (no flash); for a failed item the warning glyph,
 /// a `warnBorder` and the shared `RemoveBadge` (H-V10, H-V18).
@@ -243,8 +242,7 @@ private struct ShareItemTile: View {
                 Image(uiImage: thumbnail).resizable().scaledToFill()
             } else if !(copying && spinner) {
                 VStack(spacing: Space.s1) {
-                    Image(systemName: symbol)
-                        .font(.bSymbol(22, weight: .semibold, maximum: 28))
+                    PixelIcon(icon)
                         .foregroundStyle(failed ? Color.warnFg : Color.fgMuted)
                     if let tag {
                         Text(verbatim: tag)
@@ -293,17 +291,17 @@ private struct ShareItemTile: View {
         if case .failed = item.state { true } else { false }
     }
 
-    private var symbol: String {
-        if failed { return "exclamationmark.triangle" }
+    private var icon: String {
+        if failed { return "warning" }
         return switch item.kind {
         case .photo: "photo"
         case .video: "video"
-        case .file, .voice: FileType.symbol(name: item.fileName, mime: item.mime)
+        case .file, .voice: FileType.icon(name: item.fileName, mime: item.mime)
         }
     }
 
     /// A file's extension, uppercased (« PDF »); nil for a photo, a video,
-    /// a failed item, or a name with no extension (the symbol alone).
+    /// a failed item, or a name with no extension (the icon alone).
     private var tag: String? {
         guard !failed, item.kind == .file || item.kind == .voice else { return nil }
         return FileType.extensionLabel(item.fileName)
@@ -407,8 +405,7 @@ private struct ShareRecipients: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s2) {
-                Image(systemName: "magnifyingglass").font(.bSymbol(17, weight: .semibold, maximum: 26))
-                    .foregroundStyle(Color.fgSoft).accessibilityHidden(true)
+                PixelIcon("search").foregroundStyle(Color.fgSoft)
                 TextField(text: $model.query, prompt: Text("Search").foregroundStyle(Color.fgSoft)) { Text("Search") }
                     .font(.bBody)
                     .foregroundStyle(Color.fg)
@@ -419,7 +416,7 @@ private struct ShareRecipients: View {
             }
             .padding(.horizontal, Space.s3)
             .frame(minHeight: 44)
-            .background(Color.field, in: .rect(cornerRadius: Radius.field))
+            .fieldGround(.field, in: .rect(cornerRadius: Radius.field))
 
             let chosen = model.chosen.compactMap { fp in model.targets.first { $0.contact.fingerprint == fp } }
             if chosen.isEmpty {
@@ -497,10 +494,8 @@ private struct ShareTargetRow: View {
                     .foregroundStyle(Color.fg)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.bSymbol(24, weight: .semibold, maximum: 32))
+                PixelIcon(selected ? "radio-on" : "radio")
                     .foregroundStyle(selected ? Color.accent : Color.fgSoft)
-                    .accessibilityHidden(true)
             }
             .padding(.vertical, Space.s2)
             .frame(minHeight: 56)
@@ -539,8 +534,7 @@ private struct ShareChipLabel: View {
     var body: some View {
         HStack(spacing: Space.s2) {
             Text(verbatim: name).font(.bBodySmall).foregroundStyle(Color.fg).lineLimit(1)
-            Image(systemName: "xmark")
-                .font(.bSymbol(13, weight: .semibold, maximum: 20))
+            PixelIcon("cross", size: .small)
                 .foregroundStyle(Color.fgMuted)
         }
         .padding(.horizontal, Space.s3)

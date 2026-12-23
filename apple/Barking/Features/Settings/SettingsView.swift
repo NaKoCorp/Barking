@@ -39,7 +39,7 @@ struct SettingsView: View {
                 }
                 FormCard {
                     NavigationLink { DevicesView(core: core) } label: {
-                        FormRow("Linked devices", subtitle: "receive, write, send", icon: "laptopcomputer.and.iphone") { RowGlyph() }
+                        FormRow("Linked devices", subtitle: "receive, write, send", icon: "device") { RowGlyph() }
                     }
                     NavigationLink { MyIdentityView(core: core, model: model) } label: {
                         FormRow(title: Text("My identity"),
@@ -54,7 +54,7 @@ struct SettingsView: View {
                     NavigationLink { MediaSettingsView(core: core, model: media) } label: {
                         FormRow(title: Text("Media (settings)"),
                                 subtitle: mediaSubtitle,
-                                icon: "face.smiling") { RowGlyph() }
+                                icon: "smile") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.media")
                     NavigationLink { BackupView(model: backup) } label: {
@@ -63,14 +63,14 @@ struct SettingsView: View {
                                     Text(verbatim: $0)
                                         .foregroundStyle(BackupModel.subtitleWarns(backup.status) ? Color.warnFg : Color.fgMuted)
                                 },
-                                icon: "archivebox") { RowGlyph() }
+                                icon: "archive") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.backup")
                     NavigationLink { SecuritySettingsView(core: core) } label: {
-                        FormRow("Security", subtitle: "Lock, wipe, rescue key", icon: "lock") { RowGlyph() }
+                        FormRow("Security", subtitle: "Lock, wipe, rescue key", icon: "padlock") { RowGlyph() }
                     }
                     NavigationLink { BlockedContactsView(core: core) } label: {
-                        FormRow("Blocked contacts", subtitle: "Their messages no longer reach you", icon: "hand.raised") { RowGlyph() }
+                        FormRow("Blocked contacts", subtitle: "Their messages no longer reach you", icon: "hand") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.blocked")
                     RenewCardRow(core: core)
@@ -79,7 +79,7 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settings.transparency")
                     Button(action: openNetwork) {
-                        FormRow("Network and relays", subtitle: "Internet", icon: "dot.radiowaves.left.and.right") { RowGlyph() }
+                        FormRow("Network and relays", subtitle: "Internet", icon: "signal") { RowGlyph() }
                     }
                 }
                 FormCard {
@@ -88,11 +88,11 @@ struct SettingsView: View {
                     } label: {
                         FormRow(title: Text("Language"),
                                 subtitle: Text("\(Self.languageName) · change it in the iPhone's Settings"),
-                                icon: "globe") { RowGlyph(symbol: "arrow.up.forward") }
+                                icon: "internet") { RowGlyph(icon: "external") }
                     }
                     .accessibilityIdentifier("settings.language")
                     NavigationLink { LicensesView() } label: {
-                        FormRow("Licenses", subtitle: "Data and font Barking ships with", icon: "doc.text") { RowGlyph() }
+                        FormRow("Licenses", subtitle: "Data and font Barking ships with", icon: "words") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.licenses")
                 }
@@ -102,19 +102,19 @@ struct SettingsView: View {
                 FormCard {
                     Button { openURL(LegalLinks.privacy(for: locale)) } label: {
                         FormRow("Privacy policy", subtitle: "What Barking and NakoCorp can and cannot see",
-                                icon: "lock.doc") { RowGlyph(symbol: "arrow.up.forward") }
+                                icon: "padlock") { RowGlyph(icon: "external") }
                     }
                     .accessibilityIdentifier("settings.privacy")
                     Button { openURL(LegalLinks.terms(for: locale)) } label: {
                         FormRow("Terms of use", subtitle: "What you accepted by using Barking",
-                                icon: "doc.plaintext") { RowGlyph(symbol: "arrow.up.forward") }
+                                icon: "words") { RowGlyph(icon: "external") }
                     }
                     .accessibilityIdentifier("settings.terms")
                     Button {
                         openURL(LegalLinks.support) { opened in if !opened { supportUnopened = true } }
                     } label: {
                         FormRow(title: Text("Contact support"), subtitle: Text(verbatim: LegalLinks.supportAddress),
-                                icon: "envelope") { RowGlyph(symbol: "arrow.up.forward") }
+                                icon: "mailbox") { RowGlyph(icon: "external") }
                     }
                     .accessibilityIdentifier("settings.support")
                 }
@@ -123,14 +123,14 @@ struct SettingsView: View {
                 FormCard {
                     Button { openURL(Self.repository) } label: {
                         FormRow("Star Barking on GitHub", subtitle: "Its code is open: a star helps others find it",
-                                icon: "star") { RowGlyph(symbol: "arrow.up.forward") }
+                                icon: "star") { RowGlyph(icon: "external") }
                     }
                     .accessibilityIdentifier("settings.github")
                 }
                 #if BARKING_DEV
                 FormCard {
                     NavigationLink { DevView() } label: {
-                        FormRow(title: Text("Development"), subtitle: Text(verbatim: "BARKING_DEV"), icon: "hammer") { RowGlyph() }
+                        FormRow(title: Text("Development"), subtitle: Text(verbatim: "BARKING_DEV"), icon: "terminal") { RowGlyph() }
                     }
                 }
                 #endif

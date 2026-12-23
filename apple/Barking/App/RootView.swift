@@ -104,11 +104,13 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: .chats) { ChatsView(core: core) }
-            Tab("Contacts", systemImage: "person.2", value: .contacts) { ContactsView(core: core) }
-            Tab("Network", systemImage: "point.3.connected.trianglepath.dotted", value: .network) { NetworkView(core: core) }
-            Tab("Settings", systemImage: "gearshape", value: .settings) {
+            Tab(value: Tabs.chats) { ChatsView(core: core) } label: { Label("Chats", pixel: "chat") }
+            Tab(value: Tabs.contacts) { ContactsView(core: core) } label: { Label("Contacts", pixel: "people") }
+            Tab(value: Tabs.network) { NetworkView(core: core) } label: { Label("Network", pixel: "network") }
+            Tab(value: Tabs.settings) {
                 SettingsView(core: core) { tab = .network }
+            } label: {
+                Label("Settings", pixel: "gear")
             }
         }
         // A tapped notification opens a conversation, which lives under Chats.

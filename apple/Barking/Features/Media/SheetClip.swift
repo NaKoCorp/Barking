@@ -61,8 +61,7 @@ struct SheetClip: View {
                             audio?.turnOn(ClipAudio.sheetID, explicit: true)
                         }
                     } label: {
-                        Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                            .font(.bSymbol(17, weight: .semibold, maximum: 26))
+                        PixelIcon(sounding ? "speaker" : "speaker-off")
                             .foregroundStyle(Color.onMedia)
                             .frame(width: 36, height: 36)
                             .background(Color.scrim, in: .circle)

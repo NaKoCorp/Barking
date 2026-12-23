@@ -140,7 +140,7 @@ final class PendingModelTests: XCTestCase {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(PendingModel.title(of: m.sync[1], bundle: en.bundle, locale: en.locale), "Reactions · 2")
         XCTAssertEqual(PendingModel.title(of: m.sync[1], bundle: fr.bundle, locale: fr.locale), "Réactions · 2")
-        XCTAssertFalse(m.sync[1].symbol.isEmpty)
+        XCTAssertFalse(m.sync[1].icon.isEmpty)
     }
 
     /// One of my messages whose row is gone (an ephemeral expired, a
@@ -158,7 +158,7 @@ final class PendingModelTests: XCTestCase {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(PendingModel.title(of: m.sync[1], bundle: en.bundle, locale: en.locale), "Erased message · 1")
         XCTAssertEqual(PendingModel.title(of: m.sync[1], bundle: fr.bundle, locale: fr.locale), "Message effacé · 1")
-        XCTAssertFalse(m.sync[1].symbol.isEmpty)
+        XCTAssertFalse(m.sync[1].icon.isEmpty)
     }
 
     func testEmptyAndSyncOnlyStates() async {

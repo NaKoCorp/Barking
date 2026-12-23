@@ -242,7 +242,7 @@ struct MyCodeView: View {
                     .toolbar {
                         if shareInToolbar {
                             ToolbarItem(placement: .primaryAction) {
-                                ShareLink(item: link) { Label("Share my link", systemImage: "square.and.arrow.up") }
+                                ShareLink(item: link) { Label("Share my link", pixel: "share") }
                             }
                         }
                     }

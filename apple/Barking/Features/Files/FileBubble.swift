@@ -180,16 +180,16 @@ struct FileBubble: View {
     /// The slot is the type square in every state (H-V6): a ring sits
     /// inside it, never replacing it with a circle.
     @ViewBuilder private func control(_ content: FileBubbleContent) -> some View {
-        let symbol = Self.symbol(info: info, local: local)
+        let icon = Self.icon(info: info, local: local)
         let slot = Self.slot(content)
         Group {
             switch slot {
             case .type(let dimmed):
                 // Expired or unavailable: nothing to open; the type stays,
                 // dimmed, where it always is.
-                glyph(symbol).opacity(dimmed ? 0.4 : 1)
+                glyph(icon).opacity(dimmed ? 0.4 : 1)
             case .download:
-                Button { onAction(.download) } label: { glyph("arrow.down").contentShape(.rect) }
+                Button { onAction(.download) } label: { glyph("download").contentShape(.rect) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text("Download"))
             case .ring:
@@ -205,12 +205,12 @@ struct FileBubble: View {
                 // No disc: the ring turns around the type's glyph, which
                 // stays in view.
                 ZStack {
-                    glyph(symbol)
+                    glyph(icon)
                     PreparingRing(diameter: Self.ring, style: Self.ringStyle, filled: false)
                 }
             case .retry:
                 Button { onAction(.retry) } label: {
-                    Image(systemName: "arrow.clockwise").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    PixelIcon("refresh")
                         .foregroundStyle(Color.warnFg)
                         .frame(width: Self.square, height: Self.square)
                         .contentShape(.rect)
@@ -236,9 +236,9 @@ struct FileBubble: View {
     /// fill: the incoming neutral style, in either direction.
     private static let ringStyle = RingStyle.neutral(outgoing: false)
 
-    /// The cancel in the ring: a 17 pt `xmark`, the ring's glyph colour.
+    /// The cancel in the ring: a cross in the ring's glyph colour.
     private var cross: some View {
-        Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+        PixelIcon("cross")
     }
 
     /// The whole 44 pt square cancels.
@@ -250,9 +250,9 @@ struct FileBubble: View {
         .accessibilityLabel(Text("Cancel"))
     }
 
-    /// A 17 pt symbol in `fgMuted`, on the slot's square.
-    private func glyph(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+    /// An icon in `fgMuted`, on the slot's square.
+    private func glyph(_ icon: String) -> some View {
+        PixelIcon(icon)
             .foregroundStyle(Color.fgMuted)
             .frame(width: Self.square, height: Self.square)
     }
@@ -396,11 +396,11 @@ extension FileBubble {
         FileType.isWeb(name: info?.fileName ?? local?.fileName, mime: mime(info: info, local: local))
     }
 
-    /// The type square's symbol; web content always shows the code symbol,
+    /// The type square's icon; web content always shows the code icon,
     /// so the icon says what a tap does.
-    static func symbol(info: AttachmentInfo?, local: LocalItem?) -> String {
-        if webContent(info: info, local: local) { return "chevron.left.forwardslash.chevron.right" }
-        return FileType.symbol(name: name(info: info, local: local), mime: mime(info: info, local: local))
+    static func icon(info: AttachmentInfo?, local: LocalItem?) -> String {
+        if webContent(info: info, local: local) { return "code" }
+        return FileType.icon(name: name(info: info, local: local), mime: mime(info: info, local: local))
     }
 
     /// A row of the column beside the type square.
@@ -506,7 +506,7 @@ extension FileBubble {
 
     /// What the type square holds.
     enum Slot: Equatable {
-        /// The type's symbol; dimmed when nothing opens.
+        /// The type's icon; dimmed when nothing opens.
         case type(dimmed: Bool)
         case download
         /// The determinate ring around a cancel.

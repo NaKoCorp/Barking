@@ -395,7 +395,7 @@ private struct DeviceLine: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            DeliveryGlyph(row.state, relativeTo: .body, maximum: 28)
+            DeliveryGlyph(row.state, column: 28)
         }
         .padding(.horizontal, FormRowMetrics.inset)
         .padding(.vertical, 12)

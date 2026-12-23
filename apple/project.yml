@@ -75,6 +75,13 @@ targets:
       - path: ShareExtension/ShareModel.swift
       - path: ShareExtension/ShareView.swift
       - path: ShareExtension/ShareLockView.swift
+      # The shared design: icons, mascot, sky colours and tokens, and the
+      # scenes, flat at the root of the bundle. A copy, never edited here.
+      - path: ../design/sky/ios/DesignTokens.swift
+      - path: ../design/sky/ios/Colors.xcassets
+      - path: ../design/sky/ios/Icons.xcassets
+      - path: ../design/sky/ios/Mascot.xcassets
+      - path: ../design/sky/art/scenes
     dependencies:
       - target: BarkingKit
       - target: NotificationService
@@ -194,6 +201,11 @@ targets:
     platform: iOS
     sources:
       - ShareExtension
+      - path: ../design/sky/ios/DesignTokens.swift
+      - path: ../design/sky/ios/Colors.xcassets
+      - path: ../design/sky/ios/Icons.xcassets
+      - path: ../design/sky/ios/Mascot.xcassets
+      - path: Barking/DesignSystem/PixelIcon.swift
       - path: Barking/DesignSystem/Theme.swift
       - path: Barking/DesignSystem/Typography.swift
       - path: Barking/DesignSystem/Motion.swift

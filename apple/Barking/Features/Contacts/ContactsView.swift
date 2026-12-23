@@ -55,7 +55,7 @@ struct ContactsView: View {
                             // No `role: .destructive`: in swipe actions it animates the row away
                             // at once, before the confirmation; the row then came back behind it.
                             Button { confirmDelete = row } label: {
-                                Label("Delete", systemImage: "trash")
+                                Label("Delete", pixel: "trash")
                             }
                             .tint(Color.danger)
                         }
@@ -66,7 +66,7 @@ struct ContactsView: View {
             .scrollContentBackground(.hidden)
             .background(Color.surface)
             .safeAreaInset(edge: .top, spacing: 0) {
-                ListHeader(title: "Contacts", symbol: "person.badge.plus", actionLabel: "Add a contact",
+                ListHeader(title: "Contacts", icon: "person-add", actionLabel: "Add a contact",
                            query: $model.query) { adding = true }
             }
             .navigationTitle(Text("Contacts"))
@@ -179,11 +179,10 @@ struct NewMessageSheet: View {
             List {
                 Button { onAdd(); dismiss() } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "person.badge.plus").font(.bSymbol(18, maximum: 26))
+                        PixelIcon("person-add")
                             .foregroundStyle(Color.accent)
                             .frame(width: 44, height: 44)
                             .background(Color.wash, in: .circle)
-                            .accessibilityHidden(true)
                         Text("Add a contact").font(BarkingFont.sans(.headline, size: 16, weight: .semibold))
                             .foregroundStyle(Color.accent)
                     }

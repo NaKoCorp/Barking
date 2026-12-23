@@ -26,7 +26,7 @@ struct AttachMenu: View {
         Menu {
             ForEach(Self.rows(hasCamera: onCamera != nil), id: \.self) { row($0) }
         } label: {
-            Image(systemName: "plus").font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon("plus")
                 .foregroundStyle(Color.fgMuted)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
@@ -46,19 +46,19 @@ struct AttachMenu: View {
     @ViewBuilder private func row(_ row: Row) -> some View {
         switch row {
         case .photos:
-            Button(action: onPhotos) { Label("Photos", systemImage: "photo.on.rectangle") }
+            Button(action: onPhotos) { Label("Photos", pixel: "photo") }
         case .camera:
             if let onCamera {
-                Button(action: onCamera) { Label("Camera", systemImage: "camera") }
+                Button(action: onCamera) { Label("Camera", pixel: "camera") }
             }
         case .file:
-            Button(action: onFile) { Label("File", systemImage: "doc") }
+            Button(action: onFile) { Label("File", pixel: "words") }
         case .delays:
             Divider()
             Menu {
                 EphemeralChoices(model: model) { customizing = true }
             } label: {
-                Label("Disappearing messages", systemImage: "hourglass")
+                Label("Disappearing messages", pixel: "hourglass")
             }
         }
     }
@@ -141,7 +141,7 @@ struct ComposerTrailingControl: View {
     private var sendButton: some View {
         Button(action: onSend) {
             // Disabled is a slot, never a translucent purple (U-3).
-            Image(systemName: "arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon("arrow-up")
                 .foregroundStyle(canSend ? Color.white : Color.fgDisabled)
                 .frame(width: 44, height: 44)
                 .background(canSend ? Color.accentFill : Color.fillDisabled, in: .circle)

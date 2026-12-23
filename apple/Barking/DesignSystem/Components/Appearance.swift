@@ -9,10 +9,10 @@ extension AppAppearance {
         }
     }
 
-    var symbol: String {
+    var icon: String {
         switch self {
-        case .system: "circle.lefthalf.filled"
-        case .light: "sun.max"
+        case .system: "theme"
+        case .light: "sun"
         case .dark: "moon"
         }
     }
@@ -27,10 +27,11 @@ struct AppearanceIcons: View {
             ForEach(AppAppearance.allCases, id: \.self) { a in
                 let on = settings.appearance == a
                 Button { settings.appearance = a } label: {
-                    Image(systemName: a.symbol)
-                        .font(.bSymbol(15, weight: on ? .semibold : .regular, maximum: 24))
+                    PixelIcon(a.icon)
                         .foregroundStyle(on ? Color.accent : Color.fgMuted)
                         .frame(width: 44, height: 44)
+                        // The one chosen has a ground too, never colour alone.
+                        .background(on ? Color.wash : .clear, in: .circle)
                 }
                 .accessibilityLabel(Text(a.title))
                 .accessibilityAddTraits(on ? .isSelected : [])

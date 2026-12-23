@@ -346,9 +346,10 @@ final class LegalTests: XCTestCase {
         XCTAssertTrue(recap.contains { $0.hasPrefix("Your code: ") })
         m.toggle(3)
         XCTAssertEqual(m.recap(bundle: fr.bundle, locale: fr.locale).last, "2 messages en clair, avec leurs dates")
-        // Each line says what it is with a symbol of its own, never one repeated icon.
-        let symbols = m.recapLines(bundle: en.bundle, locale: en.locale).map(\.symbol)
-        XCTAssertEqual(Set(symbols).count, symbols.count, "\(symbols)")
+        // Each line says what it is with an icon of its own, never one repeated.
+        let icons = m.recapLines(bundle: en.bundle, locale: en.locale).map(\.icon)
+        XCTAssertEqual(Set(icons).count, icons.count, "\(icons)")
+        for icon in icons { XCTAssertNotNil(UIImage.pixel(icon), icon) }
         XCTAssertEqual(m.mailBody(bundle: en.bundle, locale: en.locale),
                        "Contact’s code: zab2 2ccf · kzfa fsms · q7ws a2bd · 3k1x pp0e\nReason: Harassment or threats\n\nDescribe the problem here:\n")
         let photo = ReportAttachment(kind: 5, mime: "image/jpeg", size: 2_411_725, durationMs: nil, fileName: nil)

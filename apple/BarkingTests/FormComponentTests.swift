@@ -18,11 +18,45 @@ final class FormComponentTests: XCTestCase {
 
     // MARK: Text field
 
+    /// The fields drawn outside `BarkingTextField` have its idle outline:
+    /// 1 pt of `borderControl` around the fill, in both themes.
+    func testFieldGroundOutline() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let renderer = ImageRenderer(content: Color.clear.frame(width: 60, height: 40)
+                .fieldGround(.field, in: .rect(cornerRadius: 10)).environment(\.colorScheme, scheme))
+            renderer.scale = 2
+            let image = UIImage(cgImage: try XCTUnwrap(renderer.cgImage))
+            for (row, name) in [(0, "borderControl"), (1, "borderControl"), (2, "field"), (40, "field")] {
+                for (got, want) in zip(rgb(pixel(image, x: 60, y: row)), rgb(color(name, style))) {
+                    XCTAssertEqual(got, want, accuracy: 0.02, "\(name), row \(row), \(scheme)")
+                }
+            }
+        }
+    }
+
+    private func rgb(_ color: UIColor) -> [CGFloat] {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: nil)
+        return [r, g, b]
+    }
+
+    /// One pixel of an image, in sRGB.
+    private func pixel(_ image: UIImage, x: Int, y: Int) -> UIColor {
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let cg = image.cgImage!
+        let context = CGContext(data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cg, in: CGRect(x: -x, y: y - cg.height + 1, width: cg.width, height: cg.height))
+        return UIColor(red: CGFloat(rgba[0]) / 255, green: CGFloat(rgba[1]) / 255, blue: CGFloat(rgba[2]) / 255, alpha: 1)
+    }
+
     /// A slot on `field`; focus draws a 1.5 pt ring, an error a `danger`
     /// one (an error wins over focus), never colour alone (the error line
     /// says it in words).
     func testFieldStates() {
-        XCTAssertEqual(FieldTokens.of(.idle), FieldTokens(fill: "field", text: "fg", prompt: "fgSoft", border: nil, borderWidth: 0))
+        XCTAssertEqual(FieldTokens.of(.idle), FieldTokens(fill: "field", text: "fg", prompt: "fgSoft", border: "borderControl", borderWidth: 1))
         XCTAssertEqual(FieldTokens.of(.focused).border, "focusRing")
         XCTAssertEqual(FieldTokens.of(.focused).borderWidth, 1.5)
         XCTAssertEqual(FieldTokens.of(.error).border, "danger")

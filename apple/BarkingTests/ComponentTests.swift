@@ -198,70 +198,14 @@ final class ComponentTests: XCTestCase {
                  devices: devices, devicesReceived: got, devicesLeft: 0, devicesPending: 0)
     }
 
-    /// §6.2: the table of symbols and tints.
-    func testSymbolsAndTints() {
+    /// §6.2: the table of icons and tints.
+    func testIconsAndTints() {
         XCTAssertEqual(DeliveryState.ordered, [.pending, .onNetwork, .rescued, .received, .notDelivered])
-        XCTAssertEqual(DeliveryState.ordered.map(\.symbol),
-                       ["clock", "checkmark", "lifepreserver.fill", "checkmark", "exclamationmark.triangle.fill"])
-        XCTAssertEqual(DeliveryState.ordered.map(\.isDouble), [false, false, false, true, false])
+        XCTAssertEqual(DeliveryState.ordered.map(\.icon), ["clock", "check", "lifebuoy", "check-double", "warning"])
         XCTAssertEqual(DeliveryState.ordered.map(\.tintToken), ["fgSoft", "fgSoft", "warnFg", "accent", "warnFg"])
         XCTAssertEqual(DeliveryState.ordered.map(\.tint), [.fgSoft, .fgSoft, .warnFg, .accent, .warnFg])
         // Never red for a network problem.
         XCTAssertFalse(DeliveryState.ordered.map(\.tintToken).contains("danger"))
-    }
-
-    /// Ink rows (top, bottom) and columns of a view drawn black on clear at 1x.
-    private func inkBounds<V: View>(_ view: V) throws -> (top: Int, bottom: Int, width: Int) {
-        let renderer = ImageRenderer(content: view.frame(width: 240, height: 240).foregroundStyle(Color.black))
-        renderer.scale = 1
-        let cg = try XCTUnwrap(renderer.cgImage)
-        let data = try XCTUnwrap(cg.dataProvider?.data as Data?)
-        let w = cg.width, h = cg.height
-        var rows: [Int] = [], cols: [Int] = []
-        for y in 0..<h { for x in 0..<w where data[(y * cg.bytesPerRow) + x * 4 + 3] > 40 { rows.append(y); cols.append(x) } }
-        return (try XCTUnwrap(rows.min()), try XCTUnwrap(rows.max()), (cols.max() ?? 0) - (cols.min() ?? 0))
-    }
-
-    /// The composed double check has the ink height of one checkmark and is wider.
-    func testDoubleCheckMatchesCheckmarkHeight() throws {
-        let font = Font.system(size: 60, weight: .semibold)
-        let single = try inkBounds(Image(systemName: "checkmark").font(font))
-        let double = try inkBounds(DoubleCheck(size: 60).font(font))
-        XCTAssertEqual(double.top, single.top, accuracy: 1)
-        XCTAssertEqual(double.bottom, single.bottom, accuracy: 1)
-        XCTAssertGreaterThan(double.width, single.width + 15)
-    }
-
-    /// Connected components of ink of a view drawn black on clear, 8-connected.
-    private func inkComponents<V: View>(_ view: V) throws -> Int {
-        let renderer = ImageRenderer(content: view.frame(width: 240, height: 240).foregroundStyle(Color.black))
-        renderer.scale = 1
-        let cg = try XCTUnwrap(renderer.cgImage)
-        let data = try XCTUnwrap(cg.dataProvider?.data as Data?)
-        let w = cg.width, h = cg.height
-        var seen = [Bool](repeating: false, count: w * h)
-        func ink(_ x: Int, _ y: Int) -> Bool { data[y * cg.bytesPerRow + x * 4 + 3] > 40 }
-        var count = 0
-        for y in 0..<h { for x in 0..<w where ink(x, y) && !seen[y * w + x] {
-            count += 1
-            var stack = [(x, y)]; seen[y * w + x] = true
-            while let (cx, cy) = stack.popLast() {
-                for dy in -1...1 { for dx in -1...1 {
-                    let nx = cx + dx, ny = cy + dy
-                    if nx >= 0, ny >= 0, nx < w, ny < h, !seen[ny * w + nx], ink(nx, ny) { seen[ny * w + nx] = true; stack.append((nx, ny)) }
-                } }
-            }
-        } }
-        return count
-    }
-
-    /// The front check and the back piece, nothing else: no floating fragment.
-    func testDoubleCheckIsTwoPiecesOfInk() throws {
-        for weight in [Font.Weight.regular, .semibold] {
-            let n = try inkComponents(DoubleCheck(size: 60).font(.system(size: 60, weight: weight)))
-            XCTAssertEqual(n, 2, "ink pieces at \(weight)")
-        }
-        XCTAssertEqual(try inkComponents(Image(systemName: "checkmark").font(.system(size: 60, weight: .semibold))), 1)
     }
 
     func testSentElsewhereIsSpoken() throws {
@@ -342,7 +286,7 @@ final class ComponentTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(DesignSystemTests.ratio(color("accent", style), color("wash", style)), 4.5)
         }
         // On the network and Received differ by shape, not by tint alone.
-        XCTAssertNotEqual(DeliveryState.onNetwork.isDouble, DeliveryState.received.isDouble)
+        XCTAssertNotEqual(DeliveryState.onNetwork.icon, DeliveryState.received.icon)
     }
 
     /// `warn-strong`: warning-strong on Paper, on-dark on Ink; the banner title

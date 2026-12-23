@@ -204,9 +204,9 @@ final class ReportModel {
             .formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale))
     }
 
-    /// One line of the recap, with the symbol that says what it is.
+    /// One line of the recap, with the icon that says what it is.
     struct RecapLine: Hashable {
-        let symbol: String
+        let icon: String
         let text: String
     }
 
@@ -216,26 +216,26 @@ final class ReportModel {
     }
 
     func recapLines(bundle: Bundle = .main, locale: Locale = .current) -> [RecapLine] {
-        var out = [RecapLine(symbol: "person.text.rectangle",
+        var out = [RecapLine(icon: "card",
                              text: String(localized: "Their code: \(ContactReport.code(target.fingerprint))", bundle: bundle, locale: locale))]
         switch target {
         case .contact:
             if !devices.isEmpty {
-                out.append(RecapLine(symbol: "iphone",
+                out.append(RecapLine(icon: "device",
                                      text: String(localized: "The names of their devices: \(devices.joined(separator: ", "))",
                                                   bundle: bundle, locale: locale)))
             }
         case .request:
-            out.append(RecapLine(symbol: "person.crop.rectangle",
+            out.append(RecapLine(icon: "photo",
                                  text: String(localized: "Their card, with the name they declare, and the proof of their invitation",
                                               bundle: bundle, locale: locale)))
         }
         if !myFingerprint.isEmpty {
-            out.append(RecapLine(symbol: "person.crop.circle",
+            out.append(RecapLine(icon: "person",
                                  text: String(localized: "Your code: \(ContactReport.code(myFingerprint))", bundle: bundle, locale: locale)))
         }
         if case .contact = target {
-            out.append(RecapLine(symbol: "text.bubble",
+            out.append(RecapLine(icon: "chat",
                                  text: chosen.isEmpty
                                      ? String(localized: "No message", bundle: bundle, locale: locale)
                                      : String(localized: "\(chosen.count) messages in clear, with their dates", bundle: bundle, locale: locale)))

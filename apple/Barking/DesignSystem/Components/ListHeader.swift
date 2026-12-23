@@ -5,7 +5,7 @@ import SwiftUI
 /// and Contacts so the two tabs read as one app.
 struct ListHeader: View {
     let title: LocalizedStringKey
-    let symbol: String
+    let icon: String
     let actionLabel: LocalizedStringKey
     @Binding var query: String
     let action: () -> Void
@@ -18,7 +18,7 @@ struct ListHeader: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(action: action) {
-                    Image(systemName: symbol).font(.bSymbol(18, maximum: 26))
+                    PixelIcon(icon)
                         .foregroundStyle(Color.accent)
                         .frame(width: 44, height: 44)
                         .background(Color.wash, in: .circle)
@@ -26,14 +26,14 @@ struct ListHeader: View {
                 .accessibilityLabel(Text(actionLabel))
             }
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color.fgSoft).accessibilityHidden(true)
+                PixelIcon("search").foregroundStyle(Color.fgSoft)
                 TextField(text: $query, prompt: Text("Search").foregroundStyle(Color.fgSoft)) { Text("Search") }
                     .font(.bBody).foregroundStyle(Color.fg)
                     .submitLabel(.search)
             }
             .padding(.horizontal, 12)
-            .frame(height: 40)
-            .background(Color.field, in: .rect(cornerRadius: 10))
+            .frame(minHeight: 40)
+            .fieldGround(.field, in: .rect(cornerRadius: 10))
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)

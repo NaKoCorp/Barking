@@ -89,7 +89,7 @@ struct SendPreviewSheet: View {
             }
             HStack {
                 Button(action: close) {
-                    Image(systemName: "xmark").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    PixelIcon("cross")
                         .foregroundStyle(Color.fg)
                         .frame(width: 44, height: 44)
                         .background(Color.surfaceAlt, in: .circle)
@@ -198,7 +198,7 @@ struct SendPreviewSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(role: .destructive) { preview.remove(item.id) } label: {
-                Label("Remove", systemImage: "xmark")
+                Label("Remove", pixel: "cross")
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -217,7 +217,7 @@ struct SendPreviewSheet: View {
 
     private var addTile: some View {
         Button { picking = true } label: {
-            Image(systemName: "plus").font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon("plus")
                 .foregroundStyle(Color.fgMuted)
                 .frame(width: Thumb.preview, height: Thumb.preview)
                 .background(Color.surfaceAlt, in: RoundedRectangle(cornerRadius: Radius.tile))
@@ -253,7 +253,7 @@ struct SendPreviewSheet: View {
                 TextField(prompt, text: $preview.caption, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(Color.surfaceAlt, in: .capsule)
+                    .fieldGround(.surfaceAlt, in: .capsule)
                     .accessibilityIdentifier("preview.caption")
                 ComposerTrailingControl(mode: .send, canSend: preview.canSend && !model.removed, onSend: send)
                     .padding(.bottom, sideLift)
@@ -399,13 +399,13 @@ private struct PreviewLarge: View {
         }
     }
 
-    /// C's warning symbol and the reason, on a card when a picture is under
+    /// C's warning icon and the reason, on a card when a picture is under
     /// them.
     private func failure(_ reason: PreparationFailure) -> some View {
         VStack(spacing: Space.s2) {
-            Image(systemName: "exclamationmark.triangle").font(.bSymbol(28, weight: .semibold, maximum: 40))
+            PixelIcon("warning")
                 .foregroundStyle(Color.warnFg)
-            // As in file mode (H-V20): the reason in `warnFg`, as its symbol.
+            // As in file mode (H-V20): the reason in `warnFg`, as its icon.
             Text(reason.message(bundle: Bundle.strings(for: locale), locale: locale))
                 .font(.bBodySmall).foregroundStyle(Color.warnFg)
                 .multilineTextAlignment(.center)
@@ -432,7 +432,7 @@ private struct PreviewLarge: View {
 
 /// A thumbnail of the row: the photo or the video's poster over its
 /// BlurHash, a video's duration; a slot while a photo is prepared; a failed
-/// one shows the warning symbol.
+/// one shows the warning icon.
 private struct PreviewThumbnail: View {
     let item: PreviewItem
     let side: CGFloat
@@ -451,7 +451,7 @@ private struct PreviewThumbnail: View {
             }
             .overlay {
                 if item.state.isFailed {
-                    Image(systemName: "exclamationmark.triangle").font(.bSymbol(17, weight: .semibold, maximum: 26))
+                    PixelIcon("warning")
                         .foregroundStyle(image == nil ? Color.warnFg : Color.onMedia)
                         .frame(width: 32, height: 32)
                         .background(image == nil ? Color.clear : Color.scrim, in: .circle)
@@ -485,7 +485,7 @@ private struct PreviewThumbnail: View {
 }
 
 /// A file in the place of the large item (plan partie F, Decisions "preview
-/// sheet, file mode"): its type's symbol in a 72 pt `surfaceAlt` square,
+/// sheet, file mode"): its type's icon in a 72 pt `surfaceAlt` square,
 /// its name on three lines at most, cut in the middle, then its extension
 /// and size in Fira. While it is copied, C's short ring takes the square
 /// (after 300 ms, no flash); a failure says why in `warnFg`.
@@ -526,8 +526,7 @@ struct FilePreviewCard: View {
     private func typeSquare(name: String?) -> some View {
         let preparing = if case .preparing = item.state { true } else { false }
         return ZStack {
-            Image(systemName: FileType.symbol(name: name, mime: FilePreparer.mime(forName: name)))
-                .font(.bSymbol(28, weight: .semibold, maximum: 40))
+            PixelIcon(FileType.icon(name: name, mime: FilePreparer.mime(forName: name)))
                 .foregroundStyle(Color.fgMuted)
                 .opacity(preparing && spinner ? 0 : 1)
             if preparing && spinner { ProgressView().tint(Color.fgMuted) }

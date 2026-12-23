@@ -117,13 +117,12 @@ struct PhraseView: View {
     }
 }
 
-/// 22 pt checkbox in the accent color.
+/// 24 pt checkbox in the accent color.
 struct CheckboxStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 10) {
-                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
-                    .font(.bSymbol(22, relativeTo: .title2))
+                PixelIcon(configuration.isOn ? "box-on" : "box")
                     .foregroundStyle(Color.accent)
                 configuration.label
             }

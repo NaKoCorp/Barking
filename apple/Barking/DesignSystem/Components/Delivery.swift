@@ -15,20 +15,17 @@ extension DeliveryState {
         switch self { case .pending, .onNetwork, .rescued, .received, .notDelivered: () }
     }
 
-    /// SF symbol name (§6.2). Received is two `checkmark`s composed by
-    /// `DoubleCheck`, so it follows size, weight and tint like a symbol.
-    /// Rescued is a life buoy, filled like the not-delivered triangle.
-    var symbol: String {
+    /// The pictogram (§6.2), 12 pt beside its word or its time. Each state
+    /// has its own shape: two checks for Received, a life buoy for Rescued.
+    var icon: String {
         switch self {
         case .pending: "clock"
-        case .onNetwork, .received: "checkmark"
-        case .rescued: "lifepreserver.fill"
-        case .notDelivered: "exclamationmark.triangle.fill"
+        case .onNetwork: "check"
+        case .rescued: "lifebuoy"
+        case .received: "check-double"
+        case .notDelivered: "warning"
         }
     }
-
-    /// Drawn as two checkmarks.
-    var isDouble: Bool { self == .received }
 
     /// Asset name of the tint. Never red: `danger` is for "Delete".
     var tintToken: String {
@@ -73,11 +70,6 @@ extension DeliveryState {
         }
     }
 
-    /// The symbol at `size` points (font size). Inherits weight and foreground style.
-    @ViewBuilder func symbolView(size: CGFloat) -> some View {
-        if isDouble { DoubleCheck(size: size) } else { Image(systemName: symbol) }
-    }
-
     /// VoiceOver value (§7.1): "Pending since 14:02", "Received at 14:05, on
     /// 1 of 2 devices". `self` is the state to speak; `delivery` carries the times.
     /// Rescued needs `rescueSentAt` ("Rescue sent on Nov 27 at 14:02. Not
@@ -115,80 +107,23 @@ extension DeliveryState {
     }
 }
 
-/// Two checkmarks: one full check in front and the second behind it,
-/// shifted right. The back one is cut away where it would touch the front
-/// check (grown by about a stroke) and left of the front check's long arm,
-/// so only its long arm and a short stub show: no crossing, no sliver. Built
-/// from the system `checkmark`, so it takes the font weight, baseline and
-/// foreground style of its context. `size` is the font size in points.
-struct DoubleCheck: View {
-    let size: CGFloat
-
-    private var offset: CGFloat { size * 0.42 }
-    private var gap: CGFloat { size * 0.11 }
-
-    var body: some View {
-        let check = Image(systemName: "checkmark")
-        ZStack(alignment: .leading) {
-            check.padding(.leading, offset).mask {
-                Rectangle().overlay(alignment: .leading) {
-                    ZStack(alignment: .leading) {
-                        ForEach(0..<16, id: \.self) { i in
-                            let a = Double(i) * .pi / 8
-                            check.offset(x: cos(a) * gap, y: sin(a) * gap)
-                        }
-                        // Everything left of the front check's long arm
-                        // (in the checkmark's own frame).
-                        check.hidden().overlay {
-                            GeometryReader { g in
-                                Path { p in
-                                    let w = g.size.width, h = g.size.height
-                                    let ax = w * 0.37, ay = h * 0.92, dx = w * 0.56, dy = -h * 0.85
-                                    p.move(to: .init(x: ax + 3 * dx, y: ay + 3 * dy))
-                                    p.addLine(to: .init(x: ax - 2 * dx, y: ay - 2 * dy))
-                                    p.addLine(to: .init(x: -3 * w, y: ay - 2 * dy))
-                                    p.addLine(to: .init(x: -3 * w, y: ay + 3 * dy))
-                                    p.closeSubpath()
-                                }
-                            }
-                        }
-                    }
-                    .blendMode(.destinationOut)
-                }
-                .compositingGroup()
-            }
-            check
-        }
-        .fixedSize()
-    }
-}
-
-/// The symbol, tinted, scaled with a text style. Hidden from VoiceOver:
-/// the parent element speaks the state. `maximum` is the width of the
-/// column it sits in; the symbol never outgrows it, and is centred.
+/// The state's icon, 12 pt, tinted. Hidden from VoiceOver: the parent
+/// element speaks the state. `column` is the width and height of the column
+/// it is centred in, when it leads a row.
 struct DeliveryGlyph: View {
     let state: DeliveryState
-    let style: Font.TextStyle
-    let maximum: CGFloat?
-    @ScaledMetric private var scaled: CGFloat
+    let column: CGFloat?
 
-    init(_ state: DeliveryState, relativeTo style: Font.TextStyle = .caption, maximum: CGFloat? = nil) {
+    init(_ state: DeliveryState, column: CGFloat? = nil) {
         self.state = state
-        self.style = style
-        self.maximum = maximum
-        _scaled = ScaledMetric(wrappedValue: 12, relativeTo: style)
+        self.column = column
     }
 
-    private var size: CGFloat { maximum.map { min(scaled, $0 * 0.7) } ?? scaled }
-
     var body: some View {
-        state.symbolView(size: size)
-            .font(.system(size: size, weight: .semibold))
+        PixelIcon(state.icon, size: .small)
             .foregroundStyle(state.tint)
-            .contentTransition(.symbolEffect(.replace))
             .barkingAnimation(Motion.feedback, value: state)
-            .frame(width: maximum, height: maximum)
-            .accessibilityHidden(true)
+            .frame(width: column, height: column)
     }
 }
 
@@ -238,7 +173,7 @@ struct BubbleMeta: View {
             .accessibilityHidden(true)
             .accessibilityShowsLargeContentViewer {
                 if let state, let word = largeContentWord(bundle: .strings(for: locale), locale: locale) {
-                    Label { Text(verbatim: word) } icon: { state.symbolView(size: 24) }
+                    Label { Text(verbatim: word) } icon: { Image.pixel(state.icon, label: Text(verbatim: word)) }
                 }
             }
             if state == .notDelivered, let retry {
@@ -293,7 +228,7 @@ struct DeliveryLegend: View {
         let warn = on && Self.isWarn(state)
         let shape = RoundedRectangle(cornerRadius: Radius.tag)
         return HStack(spacing: Space.s1) {
-            DeliveryGlyph(state, relativeTo: .caption2)
+            DeliveryGlyph(state)
             Text(state.word(awaitingAcceptance: awaitingAcceptance)).font(.bTag).lineLimit(2).multilineTextAlignment(.leading)
         }
         .foregroundStyle(on ? (warn ? Color.warnFg : Color.accent) : Color.fgMuted)
@@ -391,7 +326,7 @@ struct DeliveryTimeline: View {
             Circle().strokeBorder(Color.borderStrong, lineWidth: 1.5).frame(width: 10, height: 10)
         case .done, .stopped:
             if let glyph = step.glyph {
-                DeliveryGlyph(glyph, maximum: width)
+                DeliveryGlyph(glyph, column: width)
             } else {
                 Circle().fill(step.phase == .stopped ? Color.warnFg : Color.fgSoft).frame(width: 8, height: 8)
             }
@@ -469,7 +404,7 @@ struct DeliveryRow: View {
     var body: some View {
         let accessible = dynamicTypeSize.isAccessibilitySize
         HStack(alignment: .top, spacing: Space.s3) {
-            DeliveryGlyph(state, relativeTo: .body, maximum: min(column, 28))
+            DeliveryGlyph(state, column: min(column, 28))
             VStack(alignment: .leading, spacing: 2) {
                 if accessible { metaLabel }
                 if let title { Text(verbatim: title).font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold)).foregroundStyle(Color.fg) }
@@ -490,7 +425,7 @@ struct DeliveryRow: View {
 
     private var metaLabel: some View {
         HStack(spacing: Space.s1) {
-            if warnMeta { Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true) }
+            if warnMeta { PixelIcon("warning", size: .small) }
             meta
         }
         .font(.bMeta)
@@ -530,7 +465,6 @@ private enum Sample {
 #Preview("Delivery glyphs and meta") {
     PreviewMatrix {
         HStack(spacing: 16) { ForEach(DeliveryState.ordered, id: \.self) { DeliveryGlyph($0) } }
-        HStack(spacing: 16) { ForEach(DeliveryState.ordered, id: \.self) { DeliveryGlyph($0, relativeTo: .title) } }
         BubbleMeta(state: .received, at: Sample.time, alignment: .trailing, retry: nil)
         BubbleMeta(state: .rescued, at: Sample.time, alignment: .trailing, retry: nil)
         BubbleMeta(state: nil, at: Sample.time, alignment: .leading, retry: nil)

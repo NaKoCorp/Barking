@@ -10,11 +10,11 @@ struct PhraseExportButtons: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            button("Print", "printer") {
+            button("Print", icon: "print") {
                 guard await Self.owner() else { return }
                 Self.print(words: words)
             }
-            button("Encrypted PDF", "lock.doc") {
+            button("Encrypted PDF", icon: "padlock") {
                 guard await Self.owner() else { return }
                 pdfSheet = true
             }
@@ -22,13 +22,13 @@ struct PhraseExportButtons: View {
         .sheet(isPresented: $pdfSheet) { PhrasePDFSheet(words: words) }
     }
 
-    private func button(_ title: LocalizedStringKey, _ icon: String, action: @escaping () async -> Void) -> some View {
+    private func button(_ title: LocalizedStringKey, icon: String, action: @escaping () async -> Void) -> some View {
         Button { Task { await action() } } label: {
-            Label(title, systemImage: icon)
+            Label { Text(title) } icon: { PixelIcon(icon, size: .small) }
                 .font(BarkingFont.mono(.footnote, size: 13, weight: .semibold))
                 .foregroundStyle(Color.accent)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .overlay(RoundedRectangle(cornerRadius: Radius.button).stroke(Color.borderStrong, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: Radius.button).stroke(DotSkyColor.borderControl, lineWidth: 1))
         }
     }
 
@@ -178,8 +178,8 @@ struct PhrasePDFSheet: View {
                 .accessibilityHidden(true)
             HStack(spacing: 0) {
                 SuggestedPasswordText(password: password, revealed: revealed)
-                iconButton(revealed ? "eye.slash" : "eye", revealed ? "Hide" : "Show") { revealed.toggle() }
-                iconButton(copied ? "checkmark" : "doc.on.doc", copied ? "Copied" : "Copy") {
+                iconButton(revealed ? "eye-off" : "eye", revealed ? "Hide" : "Show") { revealed.toggle() }
+                iconButton(copied ? "check" : "copy", copied ? "Copied" : "Copy") {
                     SecretPasteboard.copy(password)
                     copied = true
                     AccessibilityNotification.Announcement(String(localized: "Copied")).post()
@@ -196,9 +196,9 @@ struct PhrasePDFSheet: View {
         }
     }
 
-    private func iconButton(_ symbol: String, _ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ icon: String, _ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.bSymbol(15, relativeTo: .body, maximum: 24))
+            PixelIcon(icon)
                 .foregroundStyle(Color.accent)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)

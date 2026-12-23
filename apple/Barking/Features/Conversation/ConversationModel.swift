@@ -263,7 +263,7 @@ final class ConversationModel {
     private(set) var notice: Notice? {
         didSet { if let notice, notice != oldValue { announce(notice.text(bundle: language.bundle, locale: language.locale)) } }
     }
-    /// Rows whose deletion is running (§9: dimmed, a spinner for the symbol).
+    /// Rows whose deletion is running (§9: dimmed, a spinner for the icon).
     private(set) var deleting: Set<Int64> = []
     /// This device was removed from the account: it can no longer send.
     private(set) var removed = false

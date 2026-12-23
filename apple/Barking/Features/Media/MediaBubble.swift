@@ -510,8 +510,7 @@ struct MediaBubble: View {
             .overlay(alignment: .bottomTrailing) {
                 if let soundLabel {
                     Button(action: toggleSound) {
-                        Image(systemName: sounding ? "speaker.wave.2" : "speaker.slash")
-                            .font(.bSymbol(17, weight: .semibold, maximum: 26))
+                        PixelIcon(sounding ? "speaker" : "speaker-off")
                             .foregroundStyle(Color.onMedia)
                             .frame(width: 36, height: 36)
                             .background(Color.scrim, in: .circle)
@@ -581,7 +580,7 @@ struct MediaBubble: View {
                 line(text, color: muted)
             }
         case .tapToLoad?:
-            Label { Text(verbatim: text) } icon: { Image(systemName: "arrow.down.circle") }
+            Label { Text(verbatim: text) } icon: { PixelIcon("download", size: .small) }
                 .font(BarkingFont.sans(.footnote, size: 13, weight: .semibold)).foregroundStyle(Color.accent)
         case .failed?:
             line(text, color: Color.accent)

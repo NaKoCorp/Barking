@@ -250,10 +250,9 @@ struct PendingContent: View {
     }
 
     private func syncRow(_ row: PendingModel.SyncRow) -> some View {
-        HStack(alignment: .top, spacing: Space.s3) {
-            Image(systemName: row.symbol).font(.bSymbol(15, relativeTo: .body, maximum: 28))
+        HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+            PixelIcon(row.icon, size: .small)
                 .foregroundStyle(Color.fgSoft).frame(width: 28)
-                .accessibilityHidden(true)
             Text(verbatim: PendingModel.title(of: row, bundle: .strings(for: locale), locale: locale))
                 .font(.bBodySmall).foregroundStyle(Color.fgMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -268,8 +267,7 @@ struct PendingContent: View {
 
     private var emptyState: some View {
         VStack(spacing: Space.s3) {
-            Image(systemName: "checkmark").font(.bSymbol(28, weight: .semibold, maximum: 48)).foregroundStyle(Color.ok)
-                .accessibilityHidden(true)
+            PixelIcon("check").foregroundStyle(Color.ok)
             Text("Nothing pending. Everything has gone out.")
                 .font(.bBodySmall).foregroundStyle(Color.fgMuted).multilineTextAlignment(.center)
         }
@@ -318,7 +316,7 @@ private struct PendingRowView: View {
     let now: Date
     let selecting: Bool
     let selected: Bool
-    /// Its deletion runs: dimmed, a spinner for the symbol (§9).
+    /// Its deletion runs: dimmed, a spinner for the icon (§9).
     let busy: Bool
 
     @ScaledMetric(relativeTo: .body) private var column: CGFloat = 24
@@ -330,17 +328,15 @@ private struct PendingRowView: View {
         let accessible = dynamicTypeSize.isAccessibilitySize
         HStack(alignment: .top, spacing: Space.s3) {
             if selecting {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.bSymbol(20, relativeTo: .body, maximum: 30))
+                PixelIcon(selected ? "radio-on" : "radio")
                     .foregroundStyle(selected ? Color.accent : Color.fgSoft)
-                    .frame(width: min(column, 28))
-                    .accessibilityHidden(true)
+                    .frame(width: max(24, min(column, 28)))
             }
             Group {
                 if busy {
                     ProgressView().frame(width: min(column, 28), height: min(column, 28))
                 } else {
-                    DeliveryGlyph(.pending, relativeTo: .body, maximum: min(column, 28))
+                    DeliveryGlyph(.pending, column: min(column, 28))
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -366,11 +362,11 @@ private struct PendingRowView: View {
     }
 
     /// "2 h ago · expires in 22 h"; under two hours the expiry takes the
-    /// warning colour and the triangle (the colour is never alone).
+    /// warning colour and the warning icon (the colour is never alone).
     private func metaText(_ meta: PendingModel.Meta) -> Text {
         let ago = Text(verbatim: meta.ago + " · ")
         guard meta.warn else { return ago + Text(verbatim: meta.expires) }
-        return ago + (Text(Image(systemName: "exclamationmark.triangle.fill")) + Text(verbatim: " " + meta.expires))
+        return ago + (Text(Image.pixel("warning", size: .small)).baselineOffset(-1) + Text(verbatim: " " + meta.expires))
             .foregroundStyle(Color.warnFg)
     }
 }

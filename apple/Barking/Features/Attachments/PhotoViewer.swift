@@ -250,7 +250,7 @@ struct PhotoViewer<Details: View>: View {
 
     private var topBar: some View {
         HStack(spacing: Space.s2) {
-            barButton("xmark", label: "Close", identifier: "viewer.close") { close() }
+            barButton("cross", label: "Close", identifier: "viewer.close") { close() }
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: model.sender)
                     .font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold))
@@ -265,7 +265,7 @@ struct PhotoViewer<Details: View>: View {
                 Text(verbatim: model.title).font(.bMeta)
                     .accessibilityIdentifier("viewer.title")
             }
-            barButton("info.circle", label: "Details", identifier: "viewer.details") { showsDetails = true }
+            barButton("info", label: "Details", identifier: "viewer.details") { showsDetails = true }
         }
         .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
         .background(Color.scrim.ignoresSafeArea(edges: .top))
@@ -318,13 +318,13 @@ struct PhotoViewer<Details: View>: View {
                         .frame(maxWidth: .infinity)
                 }
                 if let save {
-                    barButton("square.and.arrow.down", label: "Save to Photos", identifier: "viewer.save") {
+                    barButton("download", label: "Save to Photos", identifier: "viewer.save") {
                         Task { await self.save(page, save) }
                     }
                     .frame(maxWidth: .infinity)
                 }
                 if let onReply {
-                    barButton("arrowshape.turn.up.left", label: "Reply", identifier: "viewer.reply", action: onReply)
+                    barButton("reply", label: "Reply", identifier: "viewer.reply", action: onReply)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -333,10 +333,10 @@ struct PhotoViewer<Details: View>: View {
         }
     }
 
-    private func barButton(_ symbol: String, label: LocalizedStringKey, identifier: String,
+    private func barButton(_ icon: String, label: LocalizedStringKey, identifier: String,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon(icon)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
@@ -397,7 +397,7 @@ private struct ViewerPage: View {
             .onTapGesture(perform: onTap)
             .overlay {
                 if failed {
-                    Image(systemName: "photo").font(.bSymbol(28, weight: .semibold, maximum: 40))
+                    PixelIcon("photo")
                         .foregroundStyle(Color.onMedia)
                 } else if near {
                     ProgressView().tint(Color.onMedia).opacity(spinner ? 1 : 0)
@@ -558,7 +558,7 @@ private struct ShareButton: View {
     @State private var thumbnail: Image?
 
     private var preview: SharePreview<Image, Never> {
-        let image = thumbnail ?? Image(systemName: page.kind == .video ? "video" : "photo")
+        let image = thumbnail ?? Image.pixel(page.kind == .video ? "video" : "photo")
         guard page.kind == .video else { return SharePreview(Text("Photo"), image: image) }
         // The kit's word, as the bubble and the notification say it.
         return SharePreview(Text(verbatim: AttachmentKind.video.oneItemName(locale: locale)), image: image)
@@ -566,7 +566,7 @@ private struct ShareButton: View {
 
     var body: some View {
         ShareLink(item: item, preview: preview) {
-            Image(systemName: "square.and.arrow.up").font(.bSymbol(17, weight: .semibold, maximum: 26))
+            PixelIcon("share")
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
