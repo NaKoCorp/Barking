@@ -9,6 +9,8 @@ final class RemovedBannerTests: XCTestCase {
     private struct Boom: Error {}
     private let told = "This device was removed from your account"
 
+    override func setUp() async throws { startWithoutPhrase() }
+
     private func removed() -> FakeDevice {
         let device = FakeDevice()
         device.removedInfo = RemovedInfo(version: 9, at: 1)

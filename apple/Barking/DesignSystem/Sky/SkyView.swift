@@ -25,14 +25,7 @@ struct SkyView: View {
 
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-    @State private var shown = false
-    /// False until its place is known: a scene below the fold has not begun.
-    @State private var seen = false
-    @State private var clock = SkyClock()
-    @State private var measured = SkyMeasuredPlates()
+    @State private var measured = SkyMeasuredPlates<String>()
 
     init(_ scene: SkyScene, play: SkyPlay, showsKey: Bool, pose: String? = nil,
          waits: Bool = false, gap: CGFloat = 0, onEnd: @escaping () -> Void = {}) {
@@ -45,6 +38,63 @@ struct SkyView: View {
         self.onEnd = onEnd
     }
 
+    var body: some View {
+        let key = scene.key.map { SkyKey.Entry(kind: $0.kind, name: $0.name, text: $0.words.text(locale)) }
+        SkyPlayer(id: scene.id, drawing: scene.drawing, play: play,
+                  offsets: play == .once ? scene.drawing.instants : scene.cycleInstants,
+                  plates: { measured.plates(of: scene, locale: locale, typeSize: typeSize) },
+                  key: showsKey ? key : nil,
+                  title: scene.title(locale), description: Text(verbatim: scene.description(locale)),
+                  mascot: scene.mascot, pose: pose, waits: waits, gap: gap, onEnd: onEnd)
+    }
+
+    /// The button says what a press does, and to which scene.
+    static func pauseName(paused: Bool, title: String, locale: Locale) -> String {
+        let bundle = Bundle.strings(for: locale)
+        return paused ? String(localized: "Play: \(title)", bundle: bundle, locale: locale)
+            : String(localized: "Pause: \(title)", bundle: bundle, locale: locale)
+    }
+}
+
+/// Any drawing, playing: what `SkyView` does with a scene file, for a drawing
+/// made from values too. `id` is what it shows.
+struct SkyPlayer<ID: Equatable>: View {
+    let id: ID
+    /// Another `id` in the same place tells its own story, or, when false,
+    /// shows its still at once.
+    var retells = true
+    /// Kept by a view that outlives this one: true once the story has begun.
+    /// This view, made again, then shows its still at once.
+    var told: Binding<Bool>?
+    let drawing: SkyDrawing
+    let play: SkyPlay
+    /// When the picture changes: the story, or the whole cycle.
+    let offsets: [TimeInterval]
+    /// The plates at this text size and the sky they need, nil when they do
+    /// not fit. Not asked for at the accessibility sizes.
+    let plates: () -> ([SkyPlate], CGFloat?)
+    /// nil: not shown.
+    let key: [SkyKey.Entry]?
+    /// Under the key, and only when the sky is drawn.
+    var footnote: String?
+    let title: String
+    let description: Text
+    var mascot: SkyScene.Mascot?
+    var pose: String?
+    var waits = false
+    var gap: CGFloat = 0
+    var onEnd: () -> Void = {}
+
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var shown = false
+    /// False until its place is known: a scene below the fold has not begun.
+    @State private var seen = false
+    @State private var clock = SkyClock()
+
     private var stage: SkyStage {
         SkyStage(shown: shown, seen: seen, active: scenePhase == .active, waits: waits,
                  reduceMotion: reduceMotion, lowPower: lowPower, testsOff: Motion.testsOff)
@@ -52,17 +102,20 @@ struct SkyView: View {
 
     var body: some View {
         if !typeSize.isAccessibilitySize {
-            let (plates, width) = measured.plates(of: scene, locale: locale, typeSize: typeSize)
+            let (plates, width) = self.plates()
             ViewThatFits(in: .horizontal) {
                 if let width {
                     sky(plates).frame(idealWidth: width, maxWidth: .infinity)
                 }
-                if showsKey {
-                    sky([]).frame(idealWidth: CGFloat(scene.drawing.cols) * DotSky.pitch, maxWidth: .infinity)
+                if key != nil {
+                    sky([]).frame(idealWidth: CGFloat(drawing.cols) * DotSky.pitch, maxWidth: .infinity)
                 }
                 Color.clear.frame(width: 0, height: 0).onAppear(perform: onEnd)
             }
-            .onAppear { shown = true }
+            .onAppear {
+                if told?.wrappedValue == true { clock.finish() }
+                shown = true
+            }
             .onDisappear { shown = false }
             .onGeometryChange(for: Bool.self) {
                 SkyStage.sees($0.size, in: $0.bounds(of: .scrollView))
@@ -76,32 +129,35 @@ struct SkyView: View {
                 clock.finish()
                 onEnd()
             }
-            // Another scene in the same place tells its own story.
-            .onChange(of: scene.id) {
+            .onChange(of: id) {
                 clock = SkyClock()
+                if !retells { clock.finish() }
                 clock.run(stage.runs, at: .now)
             }
-            .onChange(of: stage.runs, initial: true) { _, runs in clock.run(runs, at: .now) }
+            .onChange(of: stage.runs, initial: true) { _, runs in
+                clock.run(runs, at: .now)
+                if runs { told?.wrappedValue = true }
+            }
         }
     }
 
     private func sky(_ plates: [SkyPlate]) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            TimelineView(SkySchedule(clock: clock, play: play,
-                                     offsets: play == .once ? scene.drawing.instants : scene.cycleInstants)) { context in
+            TimelineView(SkySchedule(clock: clock, play: play, offsets: offsets)) { context in
                 let time = stage.isStill ? .infinity
-                    : clock.time(at: context.date, play: play, story: scene.drawing.instants.last ?? 0)
-                SkyPicture(drawing: scene.drawing, time: time, play: play, plates: plates, mascot: scene.mascot, pose: pose)
+                    : clock.time(at: context.date, play: play, story: drawing.instants.last ?? 0)
+                SkyPicture(drawing: drawing, time: time, play: play, plates: plates, mascot: mascot, pose: pose)
                     .onChange(of: time == .infinity, initial: true) { _, ended in if ended { onEnd() } }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: scene.title(locale)))
-            .accessibilityValue(Text(verbatim: scene.description(locale)))
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue(description)
             .accessibilityAddTraits(.isImage)
             .overlay { if play == .repeats, !stage.isStill { pauseButton(clear: plates.map(\.frame)) } }
-            if showsKey, !scene.key.isEmpty {
-                SkyKey(entries: scene.key.map { .init(kind: $0.kind, name: $0.name, text: $0.words.text(locale)) })
-                    .accessibilityHidden(true)
+            if let key, !key.isEmpty { SkyKey(entries: key).accessibilityHidden(true) }
+            if let footnote {
+                Text(verbatim: footnote).font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .background(Color.surface, ignoresSafeAreaEdges: [])
@@ -112,7 +168,7 @@ struct SkyView: View {
     private func pauseButton(clear plates: [CGRect]) -> some View {
         GeometryReader { geometry in
             let cols = Int(geometry.size.width / DotSky.pitch)
-            let corner = SkyCorner.clear(of: scene.drawing, plates: plates, cols: cols)
+            let corner = SkyCorner.clear(of: drawing, plates: plates, cols: cols)
             Button {
                 if clock.isPaused {
                     clock.play()
@@ -130,16 +186,9 @@ struct SkyView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: Self.pauseName(paused: clock.isPaused, title: scene.title(locale), locale: locale)))
+            .accessibilityLabel(Text(verbatim: SkyView.pauseName(paused: clock.isPaused, title: title, locale: locale)))
             .frame(width: CGFloat(cols) * DotSky.pitch, height: geometry.size.height, alignment: corner.alignment)
         }
-    }
-
-    /// The button says what a press does, and to which scene.
-    static func pauseName(paused: Bool, title: String, locale: Locale) -> String {
-        let bundle = Bundle.strings(for: locale)
-        return paused ? String(localized: "Play: \(title)", bundle: bundle, locale: locale)
-            : String(localized: "Pause: \(title)", bundle: bundle, locale: locale)
     }
 }
 
@@ -259,10 +308,17 @@ struct SkyPlate {
 
     /// What a `Text` in `bMeta` takes, known before it is laid out.
     static func size(of text: String, typeSize: DynamicTypeSize) -> CGSize {
+        size(of: text, in: font(typeSize))
+    }
+
+    static func font(_ typeSize: DynamicTypeSize) -> UIFont {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
         let metrics = UIFontMetrics(forTextStyle: .caption1)
-        let font = UIFont(name: "FiraCode-Regular", size: 12).map { metrics.scaledFont(for: $0, compatibleWith: traits) }
+        return UIFont(name: "FiraCode-Regular", size: 12).map { metrics.scaledFont(for: $0, compatibleWith: traits) }
             ?? .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+    }
+
+    static func size(of text: String, in font: UIFont) -> CGSize {
         let size = (text as NSString).size(withAttributes: [.font: font])
         return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
@@ -290,17 +346,27 @@ struct SkyPlate {
 }
 
 /// The plates of a view and the sky they need, measured again only when the
-/// scene, the language or the text size changes, not at each `body`.
+/// scene, the language or the text size changes, not at each `body`. `ID` is
+/// all that the words and the places depend on besides these two.
 @MainActor
-final class SkyMeasuredPlates {
-    private var last: (id: String, locale: Locale, typeSize: DynamicTypeSize, plates: [SkyPlate], width: CGFloat?)?
+final class SkyMeasuredPlates<ID: Equatable> {
+    private var last: (id: ID, locale: Locale, typeSize: DynamicTypeSize, plates: [SkyPlate], width: CGFloat?)?
 
-    func plates(of scene: SkyScene, locale: Locale, typeSize: DynamicTypeSize) -> ([SkyPlate], CGFloat?) {
-        if let last, last.id == scene.id, last.locale == locale, last.typeSize == typeSize { return (last.plates, last.width) }
-        let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
-        let width = SkyPlate.width(for: plates.map(\.frame), over: scene.drawing)
-        last = (scene.id, locale, typeSize, plates, width)
+    func plates(of id: ID, locale: Locale, typeSize: DynamicTypeSize,
+                measure: () -> ([SkyPlate], CGFloat?)) -> ([SkyPlate], CGFloat?) {
+        if let last, last.id == id, last.locale == locale, last.typeSize == typeSize { return (last.plates, last.width) }
+        let (plates, width) = measure()
+        last = (id, locale, typeSize, plates, width)
         return (plates, width)
+    }
+}
+
+extension SkyMeasuredPlates<String> {
+    func plates(of scene: SkyScene, locale: Locale, typeSize: DynamicTypeSize) -> ([SkyPlate], CGFloat?) {
+        plates(of: scene.id, locale: locale, typeSize: typeSize) {
+            let plates = SkyPlate.placed(of: scene, locale: locale, typeSize: typeSize)
+            return (plates, SkyPlate.width(for: plates.map(\.frame), over: scene.drawing))
+        }
     }
 }
 

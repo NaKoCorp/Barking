@@ -377,8 +377,8 @@ struct PhraseBanner: View {
         !confirmed && inMemory ? .confirmable : .hidden
     }
 
-    /// Closing the reminder, once the warning is accepted: the phrase leaves
-    /// memory for good.
+    /// Closing the reminder, once the warning is accepted, or checking the
+    /// words: the phrase leaves memory for good, and the reminder the list.
     static func dismiss(memory: PhraseMemory = .shared) {
         memory.phrase = nil
     }
@@ -415,7 +415,11 @@ struct PhraseBanner: View {
             }
             .sheet(isPresented: $checking) {
                 NavigationStack {
-                    PhraseConfirmView(model: model) { checking = false }
+                    PhraseConfirmView(model: model) {
+                        checking = false
+                        // "Later" keeps the reminder.
+                        if model.phraseConfirmed { Self.dismiss() }
+                    }
                 }
             }
         }

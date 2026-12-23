@@ -423,14 +423,15 @@
 "Expired before a relay accepted it. It never left this iPhone." = "Expiré avant qu’un relais l’accepte. Il n’a jamais quitté cet iPhone.";
 
 /* Invitations/rescue §10: the rescued state, its step and verdict in the message sheet, and "Awaiting acceptance" */
-"Rescue sent" = "Secours envoyé";
-"Rescue sent on %@. Not received yet." = "Secours envoyé le %@. Pas encore reçu.";
+"Rescue prepared" = "Secours préparé";
+"Rescue prepared on %@. Not received yet." = "Secours préparé le %@. Pas encore reçu.";
 "Awaiting acceptance" = "En attente d’acceptation";
 "Rescue copy dropped off" = "Copie de secours déposée";
+"Rescue copy prepared" = "Copie de secours préparée";
 /* Message sheet: the automatic resend step; the count is out of 3. */
 "Sent again automatically (%lld/3)" = "Renvoyé automatiquement (%lld/3)";
 "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off." = "A pu voir : un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.";
-"No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone." = "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours est partie le %2$@ : %1$@ pourra la lire même sur un nouveau téléphone.";
+"No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone." = "Aucun appareil de %1$@ n’a confirmé la réception. Une copie de secours préparée le %2$@ est partie : %1$@ pourra la lire même sur un nouveau téléphone.";
 
 /* Lot M §6.5, §7.3: Deliveries (the group titles are in the stringsdict) */
 "Couldn’t read the list. Your messages are unchanged." = "Impossible de lire la liste. Tes messages n’ont pas changé.";
@@ -1278,3 +1279,30 @@
 "Your identity comes back" = "Ton identité revient";
 "Your contacts too, if you had turned on their backup" = "Tes contacts aussi, si tu avais activé leur sauvegarde";
 "Your message history does not come back" = "Ton historique de messages ne revient pas";
+
+/* The sky of a message's path: its notes, and what VoiceOver says of it. */
+"Relay not recorded" = "Relais non enregistré";
+"Your iPhone does not know which relay it was picked up from." = "Ton iPhone ne sait pas auprès de quel relais il a été récupéré.";
+"Your iPhone does not know which relays %@ used." = "Ton iPhone ne sait pas quels relais %@ a utilisés.";
+"your contact" = "ton contact";
+"No relay is recorded for the message for %@." = "Aucun relais n’est enregistré pour le message destiné à %@.";
+"The message for %@ left your iPhone." = "Le message pour %@ a quitté ton iPhone.";
+"The message reached a device of %@." = "Le message est arrivé sur un appareil de %@.";
+"Your iPhone left the message for %@ at relay %@." = "Ton iPhone a laissé le message pour %1$@ au relais %2$@.";
+"Your iPhone left the message for %@ at relays %@." = "Ton iPhone a laissé le message pour %1$@ aux relais %2$@.";
+"It reached a device of %@." = "Il est arrivé sur un appareil de %@.";
+"It can wait there until it is picked up or expires." = "Il peut y attendre jusqu’à ce qu’il soit récupéré ou expire.";
+"It can wait at relay %@ until it is picked up or expires." = "Il peut attendre au relais %@ jusqu’à ce qu’il soit récupéré ou expire.";
+"It can wait at relays %@ until it is picked up or expires." = "Il peut attendre aux relais %@ jusqu’à ce qu’il soit récupéré ou expire.";
+"No receipt from %@ is recorded." = "Aucun accusé de réception de %@ n’est enregistré.";
+"Your iPhone received the message from %@." = "Ton iPhone a reçu le message de %@.";
+"Your iPhone picked up the message from %@ at relay %@." = "Ton iPhone a récupéré le message de %1$@ auprès du relais %2$@.";
+"Your iPhone picked up the message from %@ at relays %@." = "Ton iPhone a récupéré le message de %1$@ auprès des relais %2$@.";
+"Path of the message" = "Trajet du message";
+"you" = "toi";
+"phone" = "téléphone";
+"message received" = "message reçu";
+"relay" = "relais";
+"relay where the message was left" = "relais où le message a été laissé";
+"path taken" = "chemin parcouru";
+"message" = "message";

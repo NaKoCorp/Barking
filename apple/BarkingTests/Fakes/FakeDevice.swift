@@ -93,7 +93,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             return m
         }
     }
-    func messageRoute(messageId: Int64) throws -> [RouteStepInfo] { routes[messageId] ?? [] }
+    /// Thrown by `messageRoute` only, when set.
+    var routeError: Error?
+    func messageRoute(messageId: Int64) throws -> [RouteStepInfo] {
+        if let routeError { throw routeError }
+        return routes[messageId] ?? []
+    }
     func sendText(contact: String, text: String, replyTo: Int64?, ttlSecs: UInt32?) throws {
         if let sendError { throw sendError }
         Thread.sleep(forTimeInterval: syncDelay)

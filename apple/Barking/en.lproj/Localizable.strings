@@ -95,3 +95,34 @@
 "Your contacts too, if you had turned on their backup" = "Your contacts too, if you had turned on their backup";
 "Your message history does not come back" = "Your message history does not come back";
 "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup." = "Your contacts were not restored: Barking needs your identity to look for their backup, and it is still locked. Try again, or later in Settings › Contacts backup.";
+
+/* The sky of a message's path: its notes, and what VoiceOver says of it. */
+"Relay not recorded" = "Relay not recorded";
+"Your iPhone does not know which relay it was picked up from." = "Your iPhone does not know which relay it was picked up from.";
+"Your iPhone does not know which relays %@ used." = "Your iPhone does not know which relays %@ used.";
+"your contact" = "your contact";
+"No relay is recorded for the message for %@." = "No relay is recorded for the message for %@.";
+"The message for %@ left your iPhone." = "The message for %@ left your iPhone.";
+"The message reached a device of %@." = "The message reached a device of %@.";
+"Your iPhone left the message for %@ at relay %@." = "Your iPhone left the message for %1$@ at relay %2$@.";
+"Your iPhone left the message for %@ at relays %@." = "Your iPhone left the message for %1$@ at relays %2$@.";
+"It reached a device of %@." = "It reached a device of %@.";
+"It can wait there until it is picked up or expires." = "It can wait there until it is picked up or expires.";
+"It can wait at relay %@ until it is picked up or expires." = "It can wait at relay %@ until it is picked up or expires.";
+"It can wait at relays %@ until it is picked up or expires." = "It can wait at relays %@ until it is picked up or expires.";
+"No receipt from %@ is recorded." = "No receipt from %@ is recorded.";
+"Your iPhone received the message from %@." = "Your iPhone received the message from %@.";
+"Your iPhone picked up the message from %@ at relay %@." = "Your iPhone picked up the message from %1$@ at relay %2$@.";
+"Your iPhone picked up the message from %@ at relays %@." = "Your iPhone picked up the message from %1$@ at relays %2$@.";
+"Path of the message" = "Path of the message";
+"you" = "you";
+"phone" = "phone";
+"message received" = "message received";
+"relay" = "relay";
+"relay where the message was left" = "relay where the message was left";
+"path taken" = "path taken";
+"message" = "message";
+"Rescue copy prepared" = "Rescue copy prepared";
+"Rescue prepared" = "Rescue prepared";
+"Rescue prepared on %@. Not received yet." = "Rescue prepared on %@. Not received yet.";
+"No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone." = "No device of %1$@ confirmed receipt. A rescue copy prepared on %2$@ has left: %1$@ can read it even on a new phone.";

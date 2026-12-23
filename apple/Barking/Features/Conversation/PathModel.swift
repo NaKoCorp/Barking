@@ -49,6 +49,8 @@ final class PathModel {
     let contact: String
     let contactName: String
     private(set) var rows: [PathRow] = []
+    /// The steps as recorded: the sky of the path reads them, not the rows.
+    private(set) var steps: [RouteStepInfo] = []
     private(set) var notRecorded = false
     private(set) var quote = ""
     private(set) var routeBadge: String?
@@ -65,7 +67,8 @@ final class PathModel {
 
     func load() async {
         let message = try? await core.messages(with: contact).first { $0.id == messageId }
-        var steps = (try? await core.messageRoute(messageId)) ?? []
+        // A read that fails keeps the steps of the one before.
+        var steps = (try? await core.messageRoute(messageId)) ?? self.steps
         var hint = message?.route
         #if BARKING_DEV
         if ProcessInfo.processInfo.arguments.contains("-BarkingUITestFakeRoute"), let message, steps.count < 2 {
@@ -80,6 +83,7 @@ final class PathModel {
         routeBadge = RouteBadge.text(for: hint)
         rows = Self.rows(for: steps, outgoing: outgoing, contactName: contactName,
                          thisDevice: me ?? String(localized: "This device"))
+        self.steps = steps
         notRecorded = rows.isEmpty
         times = Self.times(for: steps, outgoing: outgoing)
     }

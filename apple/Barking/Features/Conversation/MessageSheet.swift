@@ -1,8 +1,9 @@
 import BarkingKit
 import SwiftUI
 
-/// The message sheet (spec Lot M §6.4): quote, legend, delivery timeline,
-/// the contact's devices, my copies, the privacy block and the danger zone.
+/// The message sheet (spec Lot M §6.4): quote, legend, the path as a sky,
+/// delivery timeline, the contact's devices, my copies, the privacy block and
+/// the danger zone.
 /// A received message shows its path instead of a state; one sent from
 /// another of my devices says it is tracked there. Large detent, one
 /// "Close". It closes on its own once the message is deleted, here or
@@ -180,6 +181,7 @@ struct MessageSheetBody: View {
                     transfer
                     ephemeral
                     gifSection
+                    MessagePathSky(model: model)
                     section("Delivery")
                     if let path = model.path {
                         PathStops(rows: path.rows, notRecorded: path.notRecorded)
@@ -206,18 +208,19 @@ struct MessageSheetBody: View {
         if let state = model.delivery?.state {
             DeliveryLegend(current: state, awaitingAcceptance: model.awaitingAcceptance).padding(.top, Space.s4)
         }
+        MessagePathSky(model: model)
         section("Delivery")
         DeliveryTimeline(steps: model.steps)
             .accessibilityIdentifier("sheet.timeline")
-        // Rescued: why, and when the rescue copy left; a plain line, not a banner.
-        if let rescue = model.rescueVerdict(bundle: .strings(for: locale), locale: locale) {
-            Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, Space.s2)
-                .accessibilityIdentifier("sheet.rescueVerdict")
-        }
-        // Asked again each minute: a sheet left open past the expiry says so.
+        // Asked again each minute: a sheet left open past an expiry says no more than is true.
         TimelineView(.periodic(from: .now, by: 60)) { context in
+            // Rescued: why, and when the copy that left was prepared; a plain line, not a banner.
+            if let rescue = model.rescueVerdict(at: context.date, bundle: .strings(for: locale), locale: locale) {
+                Text(verbatim: rescue).font(.bBodySmall).foregroundStyle(Color.fgSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.s2)
+                    .accessibilityIdentifier("sheet.rescueVerdict")
+            }
             if let verdict = model.verdict(at: context.date) {
                 Text(verbatim: verdict).font(.bBodySmall).foregroundStyle(Color.fgSoft)
                     .fixedSize(horizontal: false, vertical: true)

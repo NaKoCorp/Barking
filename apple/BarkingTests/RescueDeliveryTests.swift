@@ -65,23 +65,25 @@ final class RescueDeliveryTests: XCTestCase {
 
     func testRescuedWordInBothLanguages() throws {
         let en = try lang("en"), fr = try lang("fr")
-        XCTAssertEqual(DeliveryState.rescued.wordString(bundle: en.bundle, locale: en.locale), "Rescue sent")
-        XCTAssertEqual(DeliveryState.rescued.wordString(bundle: fr.bundle, locale: fr.locale), "Secours envoyé")
+        XCTAssertEqual(DeliveryState.rescued.wordString(bundle: en.bundle, locale: en.locale), "Rescue prepared")
+        XCTAssertEqual(DeliveryState.rescued.wordString(bundle: fr.bundle, locale: fr.locale), "Secours préparé")
     }
 
-    /// The word first, then the day and time the rescue copy left.
+    /// The word first, then the day and time the rescue copy was
+    /// sealed: the core calls a message Rescued while its copy still waits
+    /// here, so nothing says that it left.
     func testRescuedSpokenStartsWithWord() throws {
         let en = try lang("en"), fr = try lang("fr")
         let d = delivery(.rescued)
         let at = Date(timeIntervalSince1970: TimeInterval(rescueAt))
         let spokenFr = d.state.spoken(d, rescueSentAt: at, bundle: fr.bundle, locale: fr.locale, timeZone: utc)
-        XCTAssertEqual(spokenFr, "Secours envoyé le 27 nov. à 14:02. Pas encore reçu.")
+        XCTAssertEqual(spokenFr, "Secours préparé le 27 nov. à 14:02. Pas encore reçu.")
         let spokenEn = d.state.spoken(d, rescueSentAt: at, bundle: en.bundle, locale: en.locale, timeZone: utc)
-        XCTAssertTrue(spokenEn.hasPrefix("Rescue sent on Nov 27"), spokenEn)
+        XCTAssertTrue(spokenEn.hasPrefix("Rescue prepared on Nov 27"), spokenEn)
         XCTAssertTrue(spokenEn.hasSuffix(". Not received yet."), spokenEn)
         // Without its date (a bubble holds no rescue time), the word alone:
         // never the contact packet's deposit time passed off as the rescue's.
-        XCTAssertEqual(d.state.spoken(d, bundle: fr.bundle, locale: fr.locale, timeZone: utc), "Secours envoyé")
+        XCTAssertEqual(d.state.spoken(d, bundle: fr.bundle, locale: fr.locale, timeZone: utc), "Secours préparé")
     }
 
     /// The bubble's VoiceOver value: its delivery carries the rescue time,
@@ -93,10 +95,10 @@ final class RescueDeliveryTests: XCTestCase {
         let item = ConversationModel.Item(id: 7, outgoing: true, text: "On se voit au marché",
                                           at: Date(timeIntervalSince1970: TimeInterval(d.sealedAt)), delivery: d)
         let spokenFr = ConversationView.spoken(item, bundle: fr.bundle, locale: fr.locale)
-        XCTAssertTrue(spokenFr.hasPrefix("Secours envoyé le "), spokenFr)
+        XCTAssertTrue(spokenFr.hasPrefix("Secours préparé le "), spokenFr)
         XCTAssertTrue(spokenFr.hasSuffix(". Pas encore reçu."), spokenFr)
         let spokenEn = ConversationView.spoken(item, bundle: en.bundle, locale: en.locale)
-        XCTAssertTrue(spokenEn.hasPrefix("Rescue sent on "), spokenEn)
+        XCTAssertTrue(spokenEn.hasPrefix("Rescue prepared on "), spokenEn)
         XCTAssertTrue(spokenEn.hasSuffix(". Not received yet."), spokenEn)
     }
 

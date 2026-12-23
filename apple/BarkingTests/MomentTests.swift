@@ -9,6 +9,8 @@ import XCTest
 final class MomentTests: XCTestCase {
     private let en = Locale(identifier: "en_US")
 
+    override func setUp() async throws { startWithoutPhrase() }
+
     private func height(_ view: some View, _ size: DynamicTypeSize = .large) -> CGFloat {
         let host = UIHostingController(rootView: view.dynamicTypeSize(size).environment(\.locale, en))
         return host.sizeThatFits(in: CGSize(width: 335, height: 4000)).height
@@ -182,12 +184,6 @@ final class MomentTests: XCTestCase {
 
     /// The cards themselves, in the list: each is there, and no sky.
     func testNoSkyUnderACard() async throws {
-        let phrase = PhraseMemory.shared.phrase
-        let confirmed = UserDefaults.standard.object(forKey: OnboardingModel.confirmedKey)
-        defer {
-            PhraseMemory.shared.phrase = phrase
-            UserDefaults.standard.set(confirmed, forKey: OnboardingModel.confirmedKey)
-        }
         for card in ["setup", "excluded", "phrase"] {
             let device = FakeDevice()
             let core = CoreService(device: device, runner: DirectRunner())
@@ -217,6 +213,64 @@ final class MomentTests: XCTestCase {
             if card == "phrase" { PhraseMemory.shared.phrase = ["one"] }
             XCTAssertFalse(try showsBlanche(window), card)
         }
+    }
+
+    /// The three words checked from the card: the phrase leaves memory, and
+    /// the card leaves the list with its row.
+    func testTheCheckedPhraseTakesItsCardAway() async throws {
+        let words = Array(bip39Words().prefix(24))
+        PhraseMemory.shared.phrase = words
+        UserDefaults.standard.removeObject(forKey: OnboardingModel.confirmedKey)
+        let window = try chats(CoreService(device: FakeDevice(), runner: DirectRunner()), patience: .zero)
+        defer { window.isHidden = true }
+        try await until("no card") { AccessibilityProbe.find("Check now", in: window) != nil }
+        try await until("no words") { self.says("No chats yet", in: window) }
+        XCTAssertFalse(try firstRowIsTheEmptyState(window))
+        _ = AccessibilityProbe.find("Check now", in: window)?.accessibilityActivate()
+        try await until("no questions") { self.questions(in: window).count == 3 }
+        for question in questions(in: window) {
+            let elements = elements(in: window)
+            let row = try XCTUnwrap(elements.firstIndex { $0.accessibilityLabel == "Word \(question)" })
+            let word = words[question - 1]
+            let choice = try XCTUnwrap(elements[row...].first { $0.accessibilityLabel == word }, word)
+            _ = choice.accessibilityActivate()
+        }
+        try await until("no Confirm") {
+            AccessibilityProbe.find("Confirm", in: window)?.accessibilityTraits.contains(.notEnabled) == false
+        }
+        _ = AccessibilityProbe.find("Confirm", in: window)?.accessibilityActivate()
+        try await until("the check stays") { window.rootViewController?.presentedViewController == nil }
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: OnboardingModel.confirmedKey))
+        XCTAssertNil(PhraseMemory.shared.phrase, "a phrase that is checked has no use in memory")
+        try await until("an empty row above the empty state") { (try? self.firstRowIsTheEmptyState(window)) == true }
+    }
+
+    private func firstRowIsTheEmptyState(_ window: UIWindow) throws -> Bool {
+        let list = try XCTUnwrap(collection(in: window))
+        let row = try XCTUnwrap(list.visibleCells.min { $0.frame.minY < $1.frame.minY })
+        return says("No chats yet", in: row)
+    }
+
+    private func collection(in view: UIView) -> UICollectionView? {
+        (view as? UICollectionView) ?? view.subviews.lazy.compactMap { self.collection(in: $0) }.first
+    }
+
+    /// The places of the words asked for, from their titles.
+    private func questions(in window: UIWindow) -> [Int] {
+        elements(in: window).compactMap { element in
+            guard let label = element.accessibilityLabel, label.hasPrefix("Word ") else { return nil }
+            return Int(label.dropFirst(5))
+        }
+    }
+
+    /// What VoiceOver reads, in its order.
+    private func elements(in o: NSObject) -> [NSObject] {
+        if o.isAccessibilityElement { return [o] }
+        let count = o.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            return (0..<count).flatMap { i in (o.accessibilityElement(at: i) as? NSObject).map { elements(in: $0) } ?? [] }
+        }
+        return (o as? UIView)?.subviews.flatMap { elements(in: $0) } ?? []
     }
 
     private actor OneTurn {

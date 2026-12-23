@@ -45,11 +45,13 @@ Each message you send shows one state:
 | **Awaiting acceptance** | On the network, but your contact has not accepted your invitation yet. |
 | **Received** | Your contact's device confirmed it (two checkmarks). |
 | **Not delivered** | No confirmation came back before the message expired, about 7 days after it was sealed. |
-| **Rescue sent** | None of your contact's devices confirmed it, and a rescue copy left, which they can read even on a new phone. |
+| **Rescue prepared** | None of your contact's devices confirmed it. A rescue copy, which they can read even on a new phone, is waiting for a relay or has left. |
 
 **Details** shows each step with its time: sealed on this iPhone, deposited on which relay, received on which of your contact's devices. Under a relay, **Could see** says what that relay could learn: a sealed packet for a mailbox that changes every day, its size, and the IP address of whoever deposited it. Not the sender, not the text.
 
-![The details of a message that was not delivered: the delivery steps, the reason, Retry and the contact's devices](../../assets/screens/en/message-not-delivered-light.png)
+Above the steps, a small drawing shows the path: your iPhone, the relays that took the message, three at most, and your contact. It shows only what your iPhone recorded. Once a receipt has arrived, a line says that your iPhone does not know which relay it was picked up from. At the largest text sizes, the drawing gives way to the steps.
+
+![The details of a message that was not delivered: the drawing of its path, the delivery steps, the reason, Retry and the contact's devices](../../assets/screens/en/message-not-delivered-light.png)
 
 A message that was not delivered offers **Retry**, in its actions and in its details. To see everything waiting to leave, open the Network tab: see [Network](network.md#pending).
 

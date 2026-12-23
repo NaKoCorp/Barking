@@ -45,11 +45,13 @@ Chaque message envoyé affiche un état :
 | **En attente d'acceptation** | Sur le réseau, mais votre contact n'a pas encore accepté votre invitation. |
 | **Reçu** | Un appareil de votre contact l'a confirmé (deux coches). |
 | **Non distribué** | Aucune confirmation n'est revenue avant l'expiration du message, environ 7 jours après qu'il a été scellé. |
-| **Secours envoyé** | Aucun appareil de votre contact ne l'a confirmé, et une copie de secours est partie, qu'il pourra lire même sur un nouveau téléphone. |
+| **Secours préparé** | Aucun appareil de votre contact ne l'a confirmé. Une copie de secours, qu'il pourra lire même sur un nouveau téléphone, attend un relais ou est partie. |
 
 **Détails** montre chaque étape avec son heure : scellé sur cet iPhone, déposé sur tel relais, reçu sur tel appareil de votre contact. Sous un relais, **A pu voir** dit ce que ce relais a pu apprendre : un paquet scellé pour une boîte aux lettres qui change chaque jour, sa taille, et l'adresse IP de qui l'a déposé. Ni l'expéditeur, ni le texte.
 
-![Le détail d'un message non distribué : les étapes de l'acheminement, la raison, Réessayer et les appareils du contact](../../assets/screens/fr/message-not-delivered-light.png)
+Au-dessus des étapes, un petit dessin montre le trajet : votre iPhone, les relais qui ont pris le message, trois au plus, et votre contact. Il ne montre que ce que votre iPhone a enregistré. Quand un accusé de réception est arrivé, une ligne dit que votre iPhone ne sait pas auprès de quel relais il a été récupéré. Aux plus grandes tailles de texte, le dessin laisse la place aux étapes.
+
+![Le détail d'un message non distribué : le dessin de son trajet, les étapes de l'acheminement, la raison, Réessayer et les appareils du contact](../../assets/screens/fr/message-not-delivered-light.png)
 
 Un message non distribué propose **Réessayer**, dans ses actions et dans son détail. Pour voir tout ce qui attend de partir, ouvrez l'onglet Réseau : voir [Réseau](network.md#en-attente).
 

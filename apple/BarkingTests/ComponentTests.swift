@@ -259,9 +259,9 @@ final class ComponentTests: XCTestCase {
     func testWordsInBothLanguages() throws {
         let en = try lang("en"), fr = try lang("fr")
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: en.bundle, locale: en.locale) },
-                       ["Pending", "On the network", "Rescue sent", "Received", "Not delivered"])
+                       ["Pending", "On the network", "Rescue prepared", "Received", "Not delivered"])
         XCTAssertEqual(DeliveryState.ordered.map { $0.wordString(bundle: fr.bundle, locale: fr.locale) },
-                       ["En attente", "Sur le réseau", "Secours envoyé", "Reçu", "Non distribué"])
+                       ["En attente", "Sur le réseau", "Secours préparé", "Reçu", "Non distribué"])
     }
 
     func testLegendShowsNotDeliveredOnlyWhenCurrent() {
