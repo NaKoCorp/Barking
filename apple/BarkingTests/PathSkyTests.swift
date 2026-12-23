@@ -208,22 +208,57 @@ final class PathSkyTests: XCTestCase {
                     RelayHop(node: "CCCC3333", at: again + 11, size: 0)]
         let md = sheet(d, devices: devices, hops: hops)
         let sky = try sent(md, after: 700_060)
-        XCTAssertEqual(sky.relays.map(\.keeps), [false, true, true])
-        check(sky, "Your iPhone left the message for Alice at relays AAAA1111, BBBB2222, and CCCC3333. It can wait at relays BBBB2222 and CCCC3333 until it is picked up or expires.",
-              "Ton iPhone a laissé le message pour Alice aux relais AAAA1111, BBBB2222 et CCCC3333. Il peut attendre aux relais BBBB2222 et CCCC3333 jusqu’à ce qu’il soit récupéré ou expire.")
+        XCTAssertEqual(sky.relays.map(\.keeps), [true, true, false])
+        check(sky, "Your iPhone left the message for Alice at relays BBBB2222, CCCC3333, and AAAA1111. It can wait at relays BBBB2222 and CCCC3333 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais BBBB2222, CCCC3333 et AAAA1111. Il peut attendre aux relais BBBB2222 et CCCC3333 jusqu’à ce qu’il soit récupéré ou expire.")
         check(try sent(sheet(d, devices: devices, hops: Array(hops.prefix(2))), after: 700_060),
-              "Your iPhone left the message for Alice at relays AAAA1111 and BBBB2222. It can wait at relay BBBB2222 until it is picked up or expires.",
-              "Ton iPhone a laissé le message pour Alice aux relais AAAA1111 et BBBB2222. Il peut attendre au relais BBBB2222 jusqu’à ce qu’il soit récupéré ou expire.")
+              "Your iPhone left the message for Alice at relays BBBB2222 and AAAA1111. It can wait at relay BBBB2222 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais BBBB2222 et AAAA1111. Il peut attendre au relais BBBB2222 jusqu’à ce qu’il soit récupéré ou expire.")
         XCTAssertEqual(try sent(md, after: 700_000 + week).relays.map(\.keeps), [false, false, false])
         // The same relay took both: only its first deposit is dated.
         let same = [device("Old", .notDelivered, sealed: t0, node: "AAAA1111"),
                     device("New", .onNetwork, sealed: again, node: "AAAA1111")]
         XCTAssertEqual(try sent(sheet(d, devices: same, hops: [hops[0]]), after: 700_060).relays.map(\.keeps), [true])
-        // Of two on the network, the first sealed decides.
+        // Two on the network: each until its own expiry.
         let both = [device("A", .onNetwork, sealed: t0, node: "AAAA1111"), device("B", .onNetwork, sealed: t0 + 1200, node: "BBBB2222")]
         let two = sheet(d, ["AAAA1111", "BBBB2222"], devices: both)
         XCTAssertEqual(try sent(two, after: week - 1).relays.map(\.keeps), [true, true])
-        XCTAssertEqual(try sent(two, after: week).relays.map(\.keeps), [false, false])
+        XCTAssertEqual(try sent(two, after: week).relays, [.init(node: "BBBB2222", keeps: true), .init(node: "AAAA1111", keeps: false)])
+        XCTAssertEqual(try sent(two, after: week + 1200).relays.map(\.keeps), [false, false])
+    }
+
+    /// Two devices whose packets were lost: no verdict ever comes, and both
+    /// stay on the network. Only the one still in the contact's card is sent
+    /// to again: the other, long expired, does not age it.
+    func testALostDeviceDoesNotAgeTheNextSending() throws {
+        let again = t0 + 1_400_000
+        let d = delivery(.onNetwork, sealed: t0, deposited: t0 + 10, devices: 2, left: 2)
+        let devices = [device("Old", .onNetwork, sealed: t0, node: "AAAA1111"),
+                       device("New", .onNetwork, sealed: again, node: "BBBB2222")]
+        let hops = [RelayHop(node: "AAAA1111", at: t0 + 10, size: 0), RelayHop(node: "BBBB2222", at: again + 10, size: 0)]
+        let md = sheet(d, devices: devices, hops: hops)
+        XCTAssertEqual(try sent(md, after: 1_400_060).relays,
+                       [.init(node: "BBBB2222", keeps: true), .init(node: "AAAA1111", keeps: false)])
+        XCTAssertEqual(try sent(md, after: 1_400_000 + week).relays, relays(["AAAA1111", "BBBB2222"], keep: false))
+    }
+
+    /// Three relays of a failed sending do not take the places of those that
+    /// still have the message; in each group, the order of the steps.
+    func testTheRelaysThatKeepItAreDrawnFirst() throws {
+        let again = t0 + 1_400_000
+        let d = delivery(.onNetwork, sealed: t0, deposited: t0 + 10, devices: 2, left: 2)
+        let devices = [device("Old", .notDelivered, sealed: t0, node: "DDDD4444"),
+                       device("New", .onNetwork, sealed: again, node: "CCCC3333")]
+        let old = ["DDDD4444", "EEEE5555", "FFFF6666"].enumerated().map { RelayHop(node: $1, at: t0 + 10 + UInt64($0), size: 0) }
+        let new = ["CCCC3333", "BBBB2222", "AAAA1111"].enumerated().map { RelayHop(node: $1, at: again + 10 + UInt64($0), size: 0) }
+        let two = try sent(sheet(d, devices: devices, hops: old + new.prefix(2)), after: 1_400_060)
+        XCTAssertEqual(two.relays, relays(["CCCC3333", "BBBB2222"], keep: true) + relays(["DDDD4444"], keep: false))
+        XCTAssertEqual(two.notes, [.others(2)])
+        // All those drawn keep it, those only counted do not: "there" would be false.
+        let three = try sent(sheet(d, devices: devices, hops: old + new), after: 1_400_060)
+        XCTAssertEqual(three.relays, relays(["CCCC3333", "BBBB2222", "AAAA1111"], keep: true))
+        check(three, "Your iPhone left the message for Alice at relays CCCC3333, BBBB2222, AAAA1111, and 3 others. It can wait at relays CCCC3333, BBBB2222, and AAAA1111 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais CCCC3333, BBBB2222, AAAA1111 et 3 autres. Il peut attendre aux relais CCCC3333, BBBB2222 et AAAA1111 jusqu’à ce qu’il soit récupéré ou expire.")
     }
 
     /// The receipt of a rescue copy counts no device: the state alone says it.
@@ -262,8 +297,8 @@ final class PathSkyTests: XCTestCase {
         XCTAssertEqual(sky.notes, [.others(1)])
         XCTAssertEqual(notes(sky, en), ["1 other relay is in the list below."])
         XCTAssertEqual(notes(sky, fr), ["1 autre relais est dans la liste ci-dessous."])
-        check(sky, "Your iPhone left the message for Alice at relays DDDD4444, AAAA1111, CCCC3333, and 1 other. It can wait there until it is picked up or expires.",
-              "Ton iPhone a laissé le message pour Alice aux relais DDDD4444, AAAA1111, CCCC3333 et 1 autre. Il peut y attendre jusqu’à ce qu’il soit récupéré ou expire.")
+        check(sky, "Your iPhone left the message for Alice at relays DDDD4444, AAAA1111, CCCC3333, and 1 other. It can wait at relays DDDD4444, AAAA1111, and CCCC3333 until it is picked up or expires.",
+              "Ton iPhone a laissé le message pour Alice aux relais DDDD4444, AAAA1111, CCCC3333 et 1 autre. Il peut attendre aux relais DDDD4444, AAAA1111 et CCCC3333 jusqu’à ce qu’il soit récupéré ou expire.")
         let two = PathSky.Note.others(2)
         XCTAssertEqual(two.text(contact: "Alice", locale: en), "2 other relays are in the list below.")
         XCTAssertEqual(two.text(contact: "Alice", locale: fr), "2 autres relais sont dans la liste ci-dessous.")

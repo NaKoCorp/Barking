@@ -1002,6 +1002,7 @@ final class LocalizationTests: XCTestCase {
             "Rescue sent on %@. Not received yet.": "Secours envoyé le %@. Pas encore reçu.",
             "Awaiting acceptance": "En attente d’acceptation",
             "Rescue copy dropped off": "Copie de secours déposée",
+            "Rescue copy prepared": "Copie de secours préparée",
             "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.":
                 "A pu voir\u{00A0}: un paquet scellé, pareil à une invitation, pour une boîte aux lettres qui change chaque jour. Ni l’expéditeur, ni le texte. L’adresse IP de qui l’a déposé.",
             "No device of %1$@ confirmed receipt. A rescue copy left on %2$@: %1$@ can read it even on a new phone.":
@@ -1394,6 +1395,7 @@ final class LocalizationTests: XCTestCase {
         "Reply",
         "Replying to %@",
         "Rescue copy dropped off",
+        "Rescue copy prepared",
         "Rescue key and identity",
         "Protected by Face ID",
         "Not protected: no passcode on the iPhone",

@@ -303,6 +303,32 @@ final class PathSkyViewTests: XCTestCase {
         XCTAssertNotNil(AccessibilityProbe.find("2 other relays are in the list below.", in: host))
     }
 
+    /// Every time a relay is named it is spelled out, and never the contact,
+    /// though their name be that of a relay.
+    func testEveryIdentifierIsSpelledOut() {
+        let again = [PathSky.Relay(node: nodes[0], keeps: true), PathSky.Relay(node: nodes[1], keeps: false)]
+        let skies = [PathSky(direction: .sent, relays: again, others: 0, arrived: false, notes: []),
+                     sky(2), sky(1, arrived: true), sky(3, arrived: true, .received)]
+        for sky in skies {
+            for contact in ["Sam", nodes[0], " "] {
+                for locale in [en, fr] {
+                    let text = PathSkyView.spoken(sky, contact: contact, locale: locale)
+                    let whole = sky.description(contact: contact, locale: locale)
+                    XCTAssertEqual(String(text.characters), whole)
+                    let spelled = text.runs.filter { $0.accessibilitySpeechSpellsOutCharacters == true }
+                        .map { String(text[$0.range].characters) }
+                    let named = sky.description(contact: "Sam", locale: locale)
+                    let count = sky.relays.map { named.components(separatedBy: $0.node).count - 1 }.reduce(0, +)
+                    XCTAssertEqual(spelled.count, count, whole)
+                    XCTAssertTrue(spelled.allSatisfy { word in sky.relays.contains { $0.node == word } }, whole)
+                    guard contact == nodes[0] else { continue }
+                    let name = text.range(of: contact)
+                    XCTAssertNil(name.flatMap { text[$0].accessibilitySpeechSpellsOutCharacters }, whole)
+                }
+            }
+        }
+    }
+
     /// No sky at the accessibility sizes: the notes stay, but for the relays
     /// "other" than those of a drawing that is not there.
     func testTheNotesStayWithoutTheSky() throws {

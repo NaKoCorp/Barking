@@ -24,7 +24,8 @@ struct PathSky: Equatable, Sendable {
     static let maxRelays = 3
 
     let direction: Direction
-    /// At most `maxRelays`, distinct, in the order of the steps.
+    /// At most `maxRelays`, distinct: those that keep the message, then the
+    /// others, each in the order of the steps.
     let relays: [Relay]
     /// Relays recorded but not drawn.
     let others: Int
@@ -70,7 +71,9 @@ struct PathSky: Equatable, Sendable {
     /// The relays past the third are counted, in the first note.
     private init(direction: Direction, nodes: [String], keeping: Set<String>, arrived: Bool, notes: [Note]) {
         let others = max(0, nodes.count - Self.maxRelays)
-        let relays = nodes.prefix(Self.maxRelays).map { Relay(node: $0, keeps: keeping.contains($0)) }
+        let kept = nodes.filter(keeping.contains).map { Relay(node: $0, keeps: true) }
+        let left = nodes.filter { !keeping.contains($0) }.map { Relay(node: $0, keeps: false) }
+        let relays = Array((kept + left).prefix(Self.maxRelays))
         let counted: [Note] = others > 0 ? [.others(others)] : []
         self.init(direction: direction, relays: relays, others: others, arrived: arrived, notes: counted + notes)
     }
@@ -99,20 +102,26 @@ struct PathSky: Equatable, Sendable {
     private static let clockStep: TimeInterval = 60
 
     /// The relays that may still hold the message at `now`. The first sealing
-    /// of what is on the network decides for all of it. A failed delivery has
-    /// no say: that of a device no longer in the contact's card stays when
-    /// the message is sent again, and so do its relays, which hold nothing.
+    /// of what is on the network and has not expired decides for all of it. A
+    /// device no longer in the contact's card keeps its old delivery when the
+    /// message is sent again, failed, or on the network for good when it was
+    /// lost: it has no say, and its relays hold nothing.
     /// None if the clock went back behind a recorded date: the message's age
     /// is then unknown.
     private static func keepers(_ delivery: MessageDelivery, now: Date, lifetime: TimeInterval) -> Set<String> {
         let time = now.timeIntervalSince1970
-        let waiting = delivery.devices.filter { $0.state == .onNetwork }
-        let sealed = waiting.map(\.sealedAt).min() ?? delivery.delivery.sealedAt
-        let end = TimeInterval(sealed) + lifetime
-        let expiry = (end / expiryStep).rounded(.down) * expiryStep
+        func isAlive(_ sealed: UInt64) -> Bool {
+            let end = TimeInterval(sealed) + lifetime
+            return time < (end / expiryStep).rounded(.down) * expiryStep
+        }
+        let onNetwork = delivery.devices.filter { $0.state == .onNetwork }
+        let waiting = onNetwork.filter { isAlive($0.sealedAt) }
+        // Without a list of devices, the summary's sealing.
+        let summary = onNetwork.isEmpty && isAlive(delivery.delivery.sealedAt) ? delivery.delivery.sealedAt : nil
+        guard let sealed = waiting.map(\.sealedAt).min() ?? summary else { return [] }
         let lastDeposit = delivery.relays.map(\.at).max() ?? sealed
         let latest = TimeInterval(max(sealed, lastDeposit))
-        guard time < expiry, time + clockStep >= latest else { return [] }
+        guard time + clockStep >= latest else { return [] }
         // Only a relay's first deposit is dated: one that took both sendings
         // is known by the delivery that names it.
         let since = delivery.relays.filter { $0.at >= sealed }.map(\.node)
@@ -152,7 +161,8 @@ struct PathSky: Equatable, Sendable {
         let end: String
         if arrived {
             end = String(localized: "It reached a device of \(name).", bundle: bundle, locale: locale)
-        } else if !keepers.isEmpty, keepers.count < relays.count {
+        } else if !keepers.isEmpty, keepers.count < relays.count || others > 0 {
+            // Those only counted may not keep it: "there" would include them.
             let some = keepers.formatted(.list(type: .and).locale(locale))
             end = keepers.count == 1
                 ? String(localized: "It can wait at relay \(some) until it is picked up or expires.", bundle: bundle, locale: locale)

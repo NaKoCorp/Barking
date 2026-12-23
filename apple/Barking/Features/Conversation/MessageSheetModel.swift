@@ -575,16 +575,25 @@ final class MessageSheetModel {
     /// The rescue copy's step (spec invitations/rescue §10), nil when no
     /// rescue copy ever carried the message. It is not one of the contact's
     /// devices. While it waits on this iPhone, it is ahead: no node saw it.
+    /// Its time is that of its sealing, not of its deposit. One that failed
+    /// may have expired before it left: it was prepared, no more is known.
     private static func rescueLine(_ md: MessageDelivery, bundle: Bundle, locale: Locale) -> Line? {
         guard let sent = md.rescueSentAt else { return nil }
         let title = String(localized: "Rescue copy dropped off", bundle: bundle, locale: locale)
         guard md.rescueState != .pending else {
             return Line(id: "rescue", glyph: .rescued, title: title, at: nil, detail: nil, phase: .ahead)
         }
+        // No state (its packet's row is gone): a message is Rescued only once
+        // a copy left.
+        let left = md.rescueState.map { $0 != .notDelivered } ?? (md.delivery.state == .rescued)
+        guard left else {
+            let prepared = String(localized: "Rescue copy prepared", bundle: bundle, locale: locale)
+            return Line(id: "rescue", glyph: .rescued, title: prepared, at: Date(timeIntervalSince1970: TimeInterval(sent)),
+                        detail: nil, phase: .done)
+        }
         let saw = String(localized: "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.",
                          bundle: bundle, locale: locale)
-        return Line(id: "rescue", glyph: .rescued, title: title, at: Date(timeIntervalSince1970: TimeInterval(sent)),
-                    detail: saw, phase: .done, privacy: true)
+        return Line(id: "rescue", glyph: .rescued, title: title, at: nil, detail: saw, phase: .done, privacy: true)
     }
 
     /// The automatic resend's step (spec renvoi automatique), nil when the

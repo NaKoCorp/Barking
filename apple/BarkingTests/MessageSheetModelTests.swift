@@ -745,7 +745,7 @@ final class MessageSheetModelTests: XCTestCase {
         XCTAssertEqual(rescue.title, "Rescue copy dropped off")
         XCTAssertEqual(rescue.glyph, .rescued)
         XCTAssertEqual(rescue.phase, .done)
-        XCTAssertEqual(rescue.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
+        XCTAssertNil(rescue.at, "its time is that of its sealing")
         XCTAssertTrue(rescue.privacy)
         XCTAssertEqual(rescue.detail, "Could see: a sealed packet, like an invitation, for a mailbox that changes every day. Not the sender, not the text. The IP address of whoever dropped it off.")
         XCTAssertEqual(lines.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "received"])
@@ -763,18 +763,37 @@ final class MessageSheetModelTests: XCTestCase {
     }
 
     /// A rescue time without a rescue packet row (pruned, or known only
-    /// from another device): the copy left, so it reads as dropped off.
+    /// from another device): the message is Rescued only once its copy left,
+    /// so it reads as dropped off.
     func testRescueTimeWithoutStateReadsAsLeft() throws {
         let md = rescued(rescueState: nil)
         let rescue = try XCTUnwrap(try lines(md).first { $0.id == "rescue" })
+        XCTAssertEqual(rescue.title, "Rescue copy dropped off")
         XCTAssertEqual(rescue.phase, .done)
-        XCTAssertEqual(rescue.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
         XCTAssertTrue(rescue.privacy)
         XCTAssertNotNil(rescue.detail)
         let fr = try lang("fr")
         XCTAssertEqual(MessageSheetModel.rescueVerdict(md, contactName: "Alice", bundle: fr.bundle, locale: fr.locale,
                                                        timeZone: utc),
                        "Aucun appareil de Alice n’a confirmé la réception. Une copie de secours est partie le 27 nov. à 14:02\u{00A0}: Alice pourra la lire même sur un nouveau téléphone.")
+    }
+
+    /// A copy that failed may have expired before any relay took it: it was
+    /// prepared, and no more is said. So too when nothing tells its state.
+    func testAFailedRescueCopyIsOnlyPrepared() throws {
+        for state in [DeliveryState.notDelivered, nil] {
+            let md = sheet(delivery(.notDelivered, deposited: t0 + 34, left: 1), rescueSentAt: rescueAt, rescueState: state)
+            for (code, title) in [("en", "Rescue copy prepared"), ("fr", "Copie de secours préparée")] {
+                let l = try lang(code)
+                let lines = MessageSheetModel.lines(for: md, sealedSize: nil, contactName: "Alice", bundle: l.bundle, locale: l.locale)
+                let rescue = try XCTUnwrap(lines.first { $0.id == "rescue" })
+                XCTAssertEqual(rescue.title, title)
+                XCTAssertEqual(rescue.phase, .done)
+                XCTAssertEqual(rescue.at, Date(timeIntervalSince1970: TimeInterval(rescueAt)))
+                XCTAssertNil(rescue.detail)
+                XCTAssertFalse(rescue.privacy)
+            }
+        }
     }
 
     /// Answered after the rescue: the step stays as history, no verdict.
@@ -786,6 +805,7 @@ final class MessageSheetModelTests: XCTestCase {
         let lines = try lines(md)
         XCTAssertEqual(lines.map(\.id), ["sealed", "relay-K7QX2M4A", "rescue", "received"])
         XCTAssertEqual(lines.map(\.phase), [.done, .done, .done, .done])
+        XCTAssertEqual(lines[2].title, "Rescue copy dropped off")
     }
 
     /// The rescue copy is not one of the contact's devices: a one-device

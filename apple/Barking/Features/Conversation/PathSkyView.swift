@@ -48,7 +48,7 @@ struct PathSkyView: View {
                       },
                       key: Self.key(sky, locale: locale),
                       footnote: counted,
-                      title: Self.word("Path of the message", locale), description: Text(description),
+                      title: Self.word("Path of the message", locale), description: Text(Self.spoken(sky, contact: contact, locale: locale)),
                       gap: notes.isEmpty ? 0 : counted == nil ? Space.s3 : Space.s1)
                 .accessibilityIdentifier("sheet.path")
             ForEach(notes.indices, id: \.self) { i in
@@ -73,14 +73,22 @@ struct PathSkyView: View {
         String(localized: key, bundle: .strings(for: locale), locale: locale)
     }
 
-    /// What VoiceOver says of the sky, the relays spelled out.
-    private var description: AttributedString {
-        var text = AttributedString(sky.description(contact: contact, locale: locale))
+    /// What VoiceOver says of the sky, the relays spelled out each time they
+    /// are named. The contact's name takes its place after: one that reads
+    /// like an identifier stays a name.
+    static func spoken(_ sky: PathSky, contact: String, locale: Locale) -> AttributedString {
+        let place = "\u{FFFC}"
+        let named = !contact.allSatisfy(\.isWhitespace)
+        var text = AttributedString(sky.description(contact: named ? place : contact, locale: locale))
         for relay in sky.relays {
-            // From the end: the contact's name comes first.
-            guard let range = text.range(of: relay.node, options: .backwards) else { continue }
-            text[range].accessibilitySpeechSpellsOutCharacters = true
+            var rest = text.startIndex
+            while let range = text[rest...].range(of: relay.node) {
+                text[range].accessibilitySpeechSpellsOutCharacters = true
+                rest = range.upperBound
+            }
         }
+        guard named, !contact.contains(place) else { return text }
+        while let range = text.range(of: place) { text.replaceSubrange(range, with: AttributedString(contact)) }
         return text
     }
 
