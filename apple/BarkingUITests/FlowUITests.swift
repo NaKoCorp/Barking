@@ -901,7 +901,12 @@ final class SecurityUITests: XCTestCase {
 
 @MainActor
 final class SafetyCodeUITests: XCTestCase {
-    override func setUp() { continueAfterFailure = false }
+    /// The exclusion screens launch the app three times, up to a minute each
+    /// on a slow CI runner: more than the UI plan's two minutes.
+    override func setUp() {
+        continueAfterFailure = false
+        executionTimeAllowance = 240
+    }
 
     /// Opens Sam's safety code (Sam is seeded).
     private func openSafetyCode(extra: [String] = []) throws -> XCUIApplication {
