@@ -65,6 +65,8 @@ fi
 scripts/tests/stack-init.sh
 scripts/tests/relay-replica.sh
 scripts/tests/fleet.sh
+# Installer of a hosted machine (its VM test, machine-vm.sh, runs in the CI).
+scripts/tests/machine-installer.sh
 if docker compose version >/dev/null 2>&1; then
   scripts/tests/compose-config.sh
 fi

@@ -1,0 +1,19 @@
+// Updates of a hosted Barking machine: Debian and Debian security, daily.
+APT::Periodic::Enable "1";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+#clear Unattended-Upgrade::Package-Blacklist;
+Unattended-Upgrade::Origins-Pattern {
+	"origin=Debian,codename=${distro_codename},label=Debian";
+	"origin=Debian,codename=${distro_codename}-updates,label=Debian";
+	"origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "03:00";
+// Nobody can answer a question. nftables.conf is ours: without this, an
+// update that changes Debian's one would never be installed.
+#clear DPkg::Options;
+DPkg::Options { "--force-confdef"; "--force-confold"; };

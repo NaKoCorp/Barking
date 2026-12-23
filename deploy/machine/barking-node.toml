@@ -1,0 +1,6 @@
+# Node of a hosted Barking machine. No public_addr: it is a plain relay.
+listen = ["[::]:4433"]
+data_dir = "/var/lib/barking-node"
+
+[info]
+origin_lookup = false

@@ -361,6 +361,49 @@ jobs:
       - run: scripts/tests/stack-init.sh
       - run: scripts/tests/relay-replica.sh
       - run: scripts/tests/compose-config.sh
+      - run: scripts/tests/machine-installer.sh
+
+  # Installer of a hosted machine, in a Debian VM (KVM). Skipped steps (green
+  # job) when the pull request changes neither it nor a program it installs.
+  machine-vm:
+    name: hosted machine (VM)
+    needs: gate
+    # Also runs when the gate job failed (no output): only run=false skips.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Does the change touch the installer or its programs?
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ] || ! git diff --quiet "$BASE" HEAD -- \
+            deploy/machine/ crates/ Cargo.lock Cargo.toml rust-toolchain.toml docker/repro.Dockerfile docker/apk/ \
+            scripts/release-lib.sh scripts/build-installer.sh scripts/tests/machine-vm.sh \
+            scripts/tests/machine-vm.py .github/workflows/ci.yml
+          then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "installer and programs untouched: VM test skipped"
+          fi
+      - name: Install QEMU and the network tools
+        if: steps.paths.outputs.changed == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qemu-system-x86 qemu-utils ipxe-qemu seabios xorriso dnsmasq-base nmap iptables fdisk
+      - name: The machine installs and locks itself
+        if: steps.paths.outputs.changed == 'true'
+        run: sudo scripts/tests/machine-vm.sh
 
   # Cargo cache warm-up when main skipped its checks: same paths and key as
   # the rust job, saved only when that key is missing.
