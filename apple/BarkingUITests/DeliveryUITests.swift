@@ -189,6 +189,44 @@ final class DeliveryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Close"].waitUntil({ !$0.exists }))
     }
 
+    /// The sky of the path, one image in words, sits above "Delivery", and the
+    /// written steps are all under it.
+    private func checkPath(_ app: XCUIApplication, says description: String, note: String, step: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let sky = app.images["sheet.path"]
+        XCTAssertTrue(sky.waitForExistence(timeout: 5), "no sky", file: file, line: line)
+        XCTAssertEqual(sky.label, "Path of the message", file: file, line: line)
+        XCTAssertEqual(value(sky), description, file: file, line: line)
+        let title = app.staticTexts["Delivery"]
+        let missing = app.staticTexts[note]
+        XCTAssertTrue(title.exists && missing.exists, file: file, line: line)
+        XCTAssertLessThan(sky.frame.maxY, missing.frame.minY, file: file, line: line)
+        XCTAssertLessThan(missing.frame.maxY, title.frame.minY, file: file, line: line)
+        let first = any(app, containing: step)
+        XCTAssertTrue(first.exists, "no written step", file: file, line: line)
+        XCTAssertLessThan(title.frame.maxY, first.frame.minY, file: file, line: line)
+    }
+
+    func testTheSheetOfASentMessageShowsItsPath() throws {
+        let app = openDeliveries()
+        bubble(app, Seeded.received).tap()
+        checkPath(app, says: "Your iPhone left the message for Sam at relay K7QX2M4A. It reached a device of Sam.",
+                  note: "Your iPhone does not know which relay it was picked up from.",
+                  step: "Sealed and saved on this iPhone")
+        XCTAssertTrue(any(app, containing: "Deposited on relay K7QX2M4A").exists, "the relay's step")
+    }
+
+    func testTheSheetOfAReceivedMessageShowsItsPath() throws {
+        let app = XCUIApplication.seeded("deliveries", extra: ["-BarkingUITestFakeReceived", "-BarkingUITestFakeRoute"])
+        app.launch()
+        openSamChat(app)
+        let received = bubble(app, "hi from Sam")
+        XCTAssertTrue(received.waitForExistence(timeout: 10), "the message from Sam")
+        received.tap()
+        checkPath(app, says: "Your iPhone picked up the message from Sam at relay K7QX2M4A.",
+                  note: "Your iPhone does not know which relays Sam used.", step: "Could see:")
+    }
+
     /// Not delivered: the reason, then Retry, which turns it pending.
     func testSheetOfANotDeliveredMessageRetries() throws {
         let app = openDeliveries()

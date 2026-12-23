@@ -1295,3 +1295,10 @@
 "Your iPhone received the message from %@." = "Ton iPhone a reçu le message de %@.";
 "Your iPhone picked up the message from %@ at relay %@." = "Ton iPhone a récupéré le message de %1$@ auprès du relais %2$@.";
 "Your iPhone picked up the message from %@ at relays %@." = "Ton iPhone a récupéré le message de %1$@ auprès des relais %2$@.";
+"Path of the message" = "Trajet du message";
+"you" = "toi";
+"phone" = "téléphone";
+"message received" = "message reçu";
+"relay" = "relais";
+"relay where the message was left" = "relais où le message a été laissé";
+"path taken" = "chemin parcouru";

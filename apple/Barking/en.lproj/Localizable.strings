@@ -112,3 +112,10 @@
 "Your iPhone received the message from %@." = "Your iPhone received the message from %@.";
 "Your iPhone picked up the message from %@ at relay %@." = "Your iPhone picked up the message from %1$@ at relay %2$@.";
 "Your iPhone picked up the message from %@ at relays %@." = "Your iPhone picked up the message from %1$@ at relays %2$@.";
+"Path of the message" = "Path of the message";
+"you" = "you";
+"phone" = "phone";
+"message received" = "message received";
+"relay" = "relay";
+"relay where the message was left" = "relay where the message was left";
+"path taken" = "path taken";

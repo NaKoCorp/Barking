@@ -827,6 +827,25 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The words on and under the sky of a message's path, in both tables.
+    func testPathSkyStrings() throws {
+        let en = try XCTUnwrap(table("en"))
+        let fr = try XCTUnwrap(table("fr"))
+        let expected: [String: String] = [
+            "Path of the message": "Trajet du message",
+            "you": "toi",
+            "phone": "téléphone",
+            "message received": "message reçu",
+            "relay": "relais",
+            "relay where the message was left": "relais où le message a été laissé",
+            "path taken": "chemin parcouru",
+        ]
+        for (key, french) in expected {
+            XCTAssertEqual(en[key] as? String, key)
+            XCTAssertEqual(fr[key] as? String, french)
+        }
+    }
+
     /// Spec reply and reactions §5.6: the menu, the quote, the banner, the
     /// chips and the update row in French, with the plurals in both languages.
     func testReplyReactionStringsInFrench() throws {
