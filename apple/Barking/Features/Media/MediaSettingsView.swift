@@ -46,13 +46,7 @@ struct MediaSettingsView: View {
                 Banner(kind: .danger, title: "Not saved. Try again.")
             }
             VStack(alignment: .leading, spacing: Space.s2) {
-                NavigationLink { TransparencyView(core: core) } label: {
-                    Text("See what was sent in Transparency ›").font(.bBody.weight(.semibold))
-                        .foregroundStyle(Color.accent)
-                        .frame(minHeight: 44, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("media.transparency")
+                WhoSeesWhatLink(core: core, point: .media, identifier: "media.transparency")
                 note("These settings apply to all your linked devices")
             }
         }

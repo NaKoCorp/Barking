@@ -730,12 +730,18 @@ final class DevicesUITests: XCTestCase {
         let row = app.buttons["settings.transparency"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
-        XCTAssertTrue(app.staticTexts["Nothing in clear on the nodes"].waitForExistence(timeout: 5))
+        // Under the map and its card.
+        XCTAssertTrue(app.buttons["transparency.map.relays"].waitForExistence(timeout: 5))
+        let nodes = app.staticTexts["Nothing in clear on the nodes"]
+        for _ in 0..<4 where !nodes.exists { app.swipeUp() }
+        XCTAssertTrue(nodes.exists)
         XCTAssertTrue(app.staticTexts["Journal and paths"].exists)
         // BarkingSegmented: a container of selectable buttons (UI review B2).
         let filter = app.descendants(matching: .any)["transparency.filter"]
+        for _ in 0..<6 where !filter.exists { app.swipeUp() }
         XCTAssertTrue(filter.exists)
         XCTAssertTrue(filter.buttons["Everything"].isSelected)
+        app.bring(filter.buttons["Keys and devices"], above: app.tabBars.firstMatch.frame.minY)
         filter.buttons["Keys and devices"].tap()
         XCTAssertTrue(filter.buttons["Keys and devices"].isSelected)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Keys and devices: key changes")).firstMatch.exists)

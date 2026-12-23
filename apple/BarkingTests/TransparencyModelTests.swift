@@ -522,24 +522,43 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertTrue(m.days.allSatisfy { $0.media.isEmpty })
     }
 
-    /// "Who sees what" names Klipy only while it is on, with every kind it
-    /// sees (spec §6.3).
-    func testWhoSeesWhatNamesKlipyOnlyWhenOn() async {
+    // MARK: Who sees what
+
+    /// The map follows the settings; what is not read is "unavailable".
+    func testTheMapFollowsTheSettings() async {
         let d = FakeDevice()
         let m = model(d)
+        XCTAssertNil(m.map, "nothing is said before the settings are read")
         await m.load()
-        XCTAssertTrue(m.mediaRows.isEmpty)
+        XCTAssertEqual(m.map, .make(wake: .on, media: false, provider: "Klipy", backup: false))
         d.gifSettingsInfo.enabled = true
+        d.prefs.instant = false
+        d.backup.enabled = true
         await m.load()
-        XCTAssertEqual(m.mediaRows.map(\.title), ["Klipy"])
-        XCTAssertEqual(m.mediaRows.first?.detail,
-                       "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with.")
+        XCTAssertEqual(m.map, .make(wake: .off, media: true, provider: "Klipy", backup: true))
     }
 
-    func testMediaTransparencyStringsInFrench() throws {
-        let fr = try XCTUnwrap(Bundle.main.path(forResource: "Localizable", ofType: "strings", inDirectory: nil,
-                                                forLocalization: "fr").flatMap { NSDictionary(contentsOfFile: $0) })
-        XCTAssertNotNil(fr["Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."])
-        XCTAssertNil(fr["Your IP address, your GIF searches, and which GIFs you show. It can work out who you exchange GIFs with."])
+    func testASettingNotReadIsUnavailable() async {
+        let d = FakeDevice()
+        let error = BarkingError.Storage(detail: "locked")
+        d.prefsError = error
+        d.gifSettingsError = error
+        d.backupStatusError = error
+        let m = model(d)
+        await m.load()
+        XCTAssertEqual(m.map, .make(wake: nil, media: nil, provider: "Klipy", backup: nil))
+    }
+
+    /// Turned off, the copy stays on the nodes that the erase did not reach;
+    /// while a backup is looked for, nobody knows.
+    func testABackupNotErasedStillCounts() {
+        var status = FakeDevice().backup
+        XCTAssertEqual(TransparencyModel.mayHoldBackup(status), false)
+        status.erase = EraseSummary(reached: 1, expected: 3, done: false)
+        XCTAssertEqual(TransparencyModel.mayHoldBackup(status), true)
+        status.erase = nil
+        status.restorePending = true
+        XCTAssertNil(TransparencyModel.mayHoldBackup(status))
+        XCTAssertNil(TransparencyModel.mayHoldBackup(nil))
     }
 }

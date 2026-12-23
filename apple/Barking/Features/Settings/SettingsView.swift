@@ -62,7 +62,7 @@ struct SettingsView: View {
                                 icon: "smile") { RowGlyph() }
                     }
                     .accessibilityIdentifier("settings.media")
-                    NavigationLink { BackupView(model: backup) } label: {
+                    NavigationLink { BackupView(core: core, model: backup) } label: {
                         FormRow(title: Text("Contacts backup"),
                                 subtitle: BackupModel.subtitle(backup.status, now: .now).map {
                                     Text(verbatim: $0)

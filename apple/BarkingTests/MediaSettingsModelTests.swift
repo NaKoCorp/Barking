@@ -215,7 +215,7 @@ final class MediaSettingsModelTests: XCTestCase {
                     "Load automatically", "Load automatically ›",
                     "Each item shown is requested from %@ from your address. Off, you choose one by one",
                     "Play clips with sound", "Clips start with sound. Your ring/silent switch still mutes them",
-                    "See what was sent in Transparency ›", "These settings apply to all your linked devices",
+                    "Who sees what ›", "These settings apply to all your linked devices",
                     "Updated",
                     "To search and show GIFs, stickers, clips and memes, this phone connects directly to %@, a US company. %@ will receive:",
                     "your IP address, which reveals your approximate location", "your searches",

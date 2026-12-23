@@ -6,8 +6,10 @@ import SwiftUI
 struct NotificationsView: View {
     @Environment(\.openURL) private var openURL
     @State private var model: NotificationsModel
+    private let core: CoreService
 
     init(core: CoreService, push: PushToken = .shared) {
+        self.core = core
         _model = State(initialValue: NotificationsModel(core: core, push: push))
     }
 
@@ -72,6 +74,7 @@ struct NotificationsView: View {
             }
             stateNote
             action
+            WhoSeesWhatLink(core: core, point: .apple, identifier: "notifications.who")
         }
     }
 

@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings › Contacts backup (spec §11.5): what it holds and who sees what
 /// before it is on, then how the last write went and a single way out.
 struct BackupView: View {
+    let core: CoreService
     let model: BackupModel
     @Environment(RootController.self) private var root
 
@@ -99,6 +100,7 @@ struct BackupView: View {
             note("Kept 90 days after the last write.")
             // Writes need the root, open only while the app is in front.
             note("Backups are written while the app is open on the iPhone that holds your phrase.")
+            who
         }
     }
 
@@ -148,6 +150,7 @@ struct BackupView: View {
                 }
             }
         }
+        who
         DangerZone {
             DangerButton("Turn off and erase from the network", identifier: "backup.erase",
                          enabled: !model.busy) {
@@ -182,6 +185,8 @@ struct BackupView: View {
         }
     }
 
+    private var who: some View { WhoSeesWhatLink(core: core, point: .relays, identifier: "backup.who") }
+
     private var linked: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             paragraph("Backup is managed from the device that holds your phrase")
@@ -191,6 +196,7 @@ struct BackupView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            who
         }
     }
 

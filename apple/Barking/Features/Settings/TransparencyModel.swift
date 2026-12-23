@@ -166,10 +166,6 @@ struct LogDay: Identifiable, Equatable {
 
 /// A line of "Where my data is".
 struct DataRow: Identifiable, Equatable {
-    /// The icon of the row about Apple: its logo, the one mark that is not
-    /// a pictogram.
-    static let appleLogo = "apple.logo"
-
     let id: String
     let icon: String
     let title: String
@@ -216,8 +212,8 @@ final class TransparencyModel {
     private var rows: [LogRow] = []
     /// Id of the oldest row loaded: the next page starts before it.
     private var cursor: Int64?
-    /// "Who sees what" for each media provider, while it is on.
-    private(set) var mediaRows: [DataRow] = []
+    /// "Who sees what", nil until the settings are read.
+    private(set) var map: DataMap?
     /// This phone's calls to the media providers, by local date (`GifDay`)
     /// and provider.
     private var mediaUsage: [MediaUsageDayInfo] = []
@@ -242,23 +238,29 @@ final class TransparencyModel {
     func load() async {
         dataRows = Self.dataRows(protection: protection())
         await loadWakeUps()
-        await loadMedia()
+        let media = await loadMedia()
+        map = .make(wake: prefsFailed ? nil : wakeState, media: media.on, provider: media.provider,
+                    backup: Self.mayHoldBackup(try? await core.backupStatus()))
         await reload()
     }
 
-    /// The providers' lines in "Who sees what" (only while on) and their
-    /// calls of the last 30 days with any (whether on now or not). The
-    /// consent the core reports is the one of the provider of GIFs.
-    private func loadMedia() async {
+    /// The provider of GIFs and whether it is on, nil when not read: the
+    /// consent the core reports is that provider's. And the calls of the last
+    /// 30 days with any provider, whether on now or not.
+    private func loadMedia() async -> (provider: String?, on: Bool?) {
         providers = (try? await core.mediaProviders()) ?? []
         let gifProvider = try? await core.mediaProvider(for: .gif)
-        var on = false
-        if gifProvider != nil { on = (try? await core.mediaSettings())?.enabled ?? false }
-        mediaRows = providers.filter { on && $0.id == gifProvider?.id }.map { p in
-            DataRow(id: "media.\(p.id)", icon: "smile", title: p.name,
-                    detail: String(localized: "Your IP address, your searches, and which GIFs, stickers, clips and memes you show. It can work out who you exchange them with."))
-        }
+        let settings = try? await core.mediaSettings()
         mediaUsage = (try? await core.mediaUsage(days: 30)) ?? []
+        return (gifProvider?.name, gifProvider == nil ? nil : settings?.enabled)
+    }
+
+    /// Whether nodes may hold a copy of the contacts: also after it was
+    /// turned off, until the erase reached them all. Nil when the status was
+    /// not read, or while a backup is still looked for.
+    static func mayHoldBackup(_ status: BackupStatus?) -> Bool? {
+        guard let status, !status.restorePending else { return nil }
+        return status.enabled || status.erase != nil
     }
 
     /// "Klipy contacted 14 times · 9 searches, 0 previews, 5 items shown":
