@@ -51,7 +51,9 @@ final class TourUITests: XCTestCase {
         let L = lang == "fr" ? Labels.fr : Labels.en
         let size = env["BARKING_TOUR_SIZE"].flatMap { $0.isEmpty ? nil : ["-UIPreferredContentSizeCategoryName", $0] } ?? []
         let app = XCUIApplication.fresh(language: lang, extra: [
-            "-BarkingUITestOpenCard", samCard, "-BarkingUITestFakeRoute", "-BarkingUITestNoAutoUnlock"]
+            "-BarkingUITestOpenCard", samCard, "-BarkingUITestFakeRoute", "-BarkingUITestNoAutoUnlock",
+            // Relays that answer: without them, Network has nothing to show.
+            "-BarkingUITestNetwork", "relays=4,messages=1,sync=3,up"]
             + size + Self.appearance(env))
         app.launch()
         let back = { app.navigationBars.buttons.firstMatch.tap() }
@@ -117,7 +119,10 @@ final class TourUITests: XCTestCase {
                     app.scrollViews.containing(.secureTextField, identifier: "pdf.confirm").firstMatch.swipeUp()
                     c.waitUntilStill()
                 }
-                c.focusAndType("password1234", in: app)
+                // Return here too: "Suggest" takes the field away, and with it
+                // focused the pages after kept the keyboard's room (iOS 27.2).
+                c.focusAndType("password1234\n", in: app)
+                app.keyboards.firstMatch.waitUntil({ !$0.exists })
                 snap(app, "pdf-password-sheet-weak")
                 app.buttons["pdf.suggest"].tap()
                 app.buttons["pdf.create"].waitUntil({ $0.isEnabled })
@@ -187,10 +192,9 @@ final class TourUITests: XCTestCase {
                 field.tap(); field.typeText(text); app.buttons[L.send].tap()
                 _ = app.staticTexts[text].waitForExistence(timeout: 10)
             }
-            if app.keyboards.count > 0 {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-                app.keyboards.firstMatch.waitUntil({ !$0.exists })
-            }
+            // The keyboard stays up: the app lowers it on leaving, and a tap to
+            // lower it opened, at the large sizes, the message it landed on.
+            XCTAssertFalse(app.descendants(matching: .any)["sheet.timeline"].exists, "a message opened")
         }
         snap(app, "conversation")
         // Safety code: header of the conversation (one button, UI review B4).
@@ -283,7 +287,10 @@ final class TourUITests: XCTestCase {
         snap(app, "my-identity-code")
         back()
         app.buttons["settings.transparency"].tap()
-        _ = app.descendants(matching: .any)["transparency.data"].waitForExistence(timeout: 10)
+        // The map heads the page; at the large sizes, its cards replace it.
+        let accessible = size.contains { $0.contains("Accessibility") }
+        let who = app.descendants(matching: .any)[accessible ? "transparency.card.you" : "transparency.map.you"].firstMatch
+        XCTAssertTrue(who.waitForExistence(timeout: 10), "who sees what")
         snap(app, "transparency")
         back()
         row(L.security).tap()
@@ -390,6 +397,9 @@ final class TourUITests: XCTestCase {
         pending.press(forDuration: 1.0)
         let menuDelete = app.buttons[fr ? "Supprimer" : "Delete"].firstMatch
         if menuDelete.waitForExistence(timeout: 5) {
+            // The menu of the large sizes fills the screen: a tap while it
+            // opens is lost, and leaves it open.
+            menuDelete.waitUntilStill()
             menuDelete.tap()
             let confirm = app.buttons[fr ? "Supprimer et annuler" : "Delete and cancel"].firstMatch
             if confirm.waitForExistence(timeout: 5) {
