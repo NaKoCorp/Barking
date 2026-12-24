@@ -77,14 +77,14 @@ The other value of a check is `alert`, which is also the answer when the check c
 
 ## What the inventory holds
 
-Once a day, and within the hour when it changes, the agent sends the list of installed Debian packages to the API. Its operator can then compare it with the public lists of known flaws.
+Once a day, and within the hour when it changes, the agent sends the list of installed Debian packages to the API. Its operator can then compare it with the public lists of known flaws. A package whose installation, update or removal did not finish is listed too, with the version `dpkg` gives. A removed package that left only its configuration files is not.
 
 | Field | What it holds |
 |---|---|
 | `version` | Version of the inventory's format. |
 | `sent_at` | When the inventory was made (Unix seconds). |
 | `running_kernel` | The version of the kernel that runs. |
-| `packages[].name`, `packages[].version` | An installed package and its version. |
+| `packages[].name`, `packages[].version` | A package and its version. |
 | `packages[].source`, `packages[].source_version` | The Debian source package it was built from, and its version. |
 
 ## What the machine sends once

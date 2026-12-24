@@ -1134,6 +1134,43 @@ fn the_inventory_is_sent_once_until_it_changes() {
 }
 
 #[test]
+fn a_package_left_half_installed_stays_in_the_inventory() {
+    let m = Machine::new();
+    let host = m.host();
+    let on_disk = [
+        "installed",
+        "half-configured",
+        "unpacked",
+        "half-installed",
+        "triggers-awaited",
+        "triggers-pending",
+        // One that dpkg would add.
+        "half-something",
+    ];
+    for state in on_disk {
+        m.set(|c| c.packages = PACKAGES.replacen("installed", state, 1));
+        let inventory = measure::inventory(&host, NOW).unwrap();
+        let first = &inventory.packages[0];
+        assert_eq!(first.name, "libssl3t64", "{state}");
+        assert_eq!(first.version, "3.5.1-1", "{state}");
+        assert_eq!(inventory.packages.len(), 2, "{state}");
+    }
+    // Nothing on the disk, or nothing known of it: the others are listed.
+    let gone = [
+        "not-installed|libssl3t64|3.5.1-1|openssl|3.5.1-1",
+        "config-files|libssl3t64|3.5.1-1|openssl|3.5.1-1",
+        "half-installed|libssl3t64||libssl3t64|",
+    ];
+    for line in gone {
+        let rest = PACKAGES.split_once('\n').unwrap().1;
+        m.set(|c| c.packages = format!("{line}\n{rest}"));
+        let inventory = measure::inventory(&host, NOW).unwrap();
+        let names: Vec<_> = inventory.packages.iter().map(|p| &*p.name).collect();
+        assert_eq!(names, ["bash"], "{line}");
+    }
+}
+
+#[test]
 fn the_inventory_is_sent_again_every_day() {
     let m = Machine::new();
     let api = accept_all();

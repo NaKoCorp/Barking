@@ -464,7 +464,14 @@ impl Updates {
     }
 }
 
-/// The installed packages and the running kernel.
+/// The packages whose files are on the disk, and the running kernel.
+///
+/// A failed update leaves a package in a state such as `half-configured`, with
+/// its files in place and their version in `Version` (`Config-Version` is the
+/// one last configured). So only the states without files are left out: a
+/// package missing here is one whose flaws are believed fixed. A
+/// `half-installed` one may have the old files or the new: dpkg gives the old
+/// version until it is sure.
 pub fn inventory(host: &Host, now: i64) -> io::Result<Inventory> {
     let output = host.output(&[
         "dpkg-query",
@@ -478,7 +485,8 @@ pub fn inventory(host: &Host, now: i64) -> io::Result<Inventory> {
         let &[status, name, version, source, source_version] = fields.as_slice() else {
             return Err(unexpected("dpkg-query -W"));
         };
-        if status == "installed" {
+        // The API refuses the whole inventory for one empty version.
+        if !matches!(status, "not-installed" | "config-files") && !version.is_empty() {
             packages.push(Package {
                 name: name.into(),
                 version: version.into(),
