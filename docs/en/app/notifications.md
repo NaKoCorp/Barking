@@ -21,7 +21,7 @@ The details, for people who run a push relay, are in [Push relay](../server/push
 
 ## Settings › Notifications
 
-![Settings › Notifications in a build without a push relay: Instant notifications greyed out, Notify invitations and the three preview choices](../../assets/screens/en/notifications-light.png)
+![Settings › Notifications in a build without a push relay: Instant notifications greyed out, the Who sees what link, Notify invitations and the three preview choices](../../assets/screens/en/notifications-light.png)
 
 - **Instant notifications**: on, a node asks the relay to wake this iPhone when a message arrives. Off, messages arrive when you open the app or during an iOS refresh.
 - **Notify invitations**: off, an invitation still arrives in your list, without a notification.

@@ -69,7 +69,7 @@ La clé de secours permet à vos contacts de vous joindre après un changement d
 
 **Transparence** montre ce que ce téléphone a fait, et qui a pu le voir. Rien de tout cela ne quitte cet iPhone.
 
-![Transparence : où sont vos données, et l'état des réveils](../../assets/screens/fr/transparency-light.png)
+![Transparence : la carte Qui voit quoi, ses sept points dont le service de médias, Apple et le relais de réveil éteints, et la fiche des relais, avec ce qu'ils voient, ne voient pas et peuvent deviner](../../assets/screens/fr/transparency-light.png)
 
 - **Qui voit quoi** : une carte de sept points : vous, les relais, votre contact, le relais de réveil, Apple, le service de médias et le [guichet d'admission](../server/admission.md#ce-que-voit-le-guichet) de NakoCorp. Touchez-en un pour lire ce qu'il voit, ne voit pas, peut deviner et garde. Un point que vous avez désactivé est pâle et marqué **éteint** ; si son réglage n'a pas pu être lu, il est marqué **indisponible**. Aux plus grandes tailles de texte, les sept fiches remplacent la carte.
 - **Où sont mes données** : une base chiffrée sur cet iPhone (SQLCipher), sa clé protégée par le Secure Enclave ou par le trousseau, rien en clair sur les nœuds, et le journal gardé 30 jours.

@@ -8,7 +8,7 @@ The Network tab shows how your messages travel: whether the network answers, wha
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited. Relays can see the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the address that fetches it. A client keeps asking for each daily mailbox for 10 days. See [Limits](../start/limits.md#what-a-relay-sees).
 
-![The Network tab: Internet unreachable, 4 packets pending, Sync now, and no relay yet with + Add a relay](../../assets/screens/en/network-light.png)
+![The Network tab: a drawing of the iPhone with what waits beside it and lit paths to four relays, The network answers with Sync now, one message waiting for Sam that expires in 5 hours, and the relays in use](../../assets/screens/en/network-light.png)
 
 ## Status and Sync now
 
@@ -30,6 +30,8 @@ The card under **Sync now** says how many messages wait, and shows the three tha
 
 - **Your messages**: each message with its recipient, how long it has waited and when it expires. Swipe one, or tap **Select**, to delete it, or tap **Cancel all** for all of them. Deleting a message here cancels it: your contact will not receive it.
 - **Sync**: receipts for your contacts, copies and updates for your other devices, your card for your contacts. Barking sends them on its own, and they cannot be deleted here.
+
+![Pending: a drawing of the iPhone with what waits beside it, one message for Sam with the time it has left, the sync packets, and Cancel all](../../assets/screens/en/pending-light.png)
 
 ## Relays in use
 

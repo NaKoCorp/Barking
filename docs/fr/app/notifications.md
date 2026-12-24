@@ -21,7 +21,7 @@ Le détail, pour qui fait tourner un relais de push, se trouve dans [Relais de p
 
 ## Réglages › Notifications
 
-![Réglages › Notifications dans une version sans relais de push : Notifications instantanées grisé, Notifier les invitations et les trois choix d'aperçu](../../assets/screens/fr/notifications-light.png)
+![Réglages › Notifications dans une version sans relais de push : Notifications instantanées grisé, le lien Qui voit quoi, Notifier les invitations et les trois choix d'aperçu](../../assets/screens/fr/notifications-light.png)
 
 - **Notifications instantanées** : activé, un nœud demande au relais de réveiller cet iPhone quand un message arrive. Désactivé, les messages arrivent à l'ouverture de l'app ou lors d'une actualisation d'iOS.
 - **Notifier les invitations** : désactivé, une invitation arrive quand même dans votre liste, sans notification.

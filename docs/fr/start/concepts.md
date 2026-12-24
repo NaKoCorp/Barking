@@ -78,7 +78,7 @@ Les paquets peuvent aussi circuler à la main : `barking send --out <dossier>` �
 
 Quand un appareil reçoit un message, il renvoie un paquet d'accusé de réception. L'identifiant de paquet d'un message est dérivé d'un secret qui n'existe qu'à l'intérieur du contenu chiffré. Publier ce secret prouve la réception sans révéler qui en accuse réception. Le message s'affiche alors comme distribué.
 
-Tant que son accusé n'est pas revenu, un message reste dans la file d'envoi. `barking outbox` réécrit en fichiers les paquets qui attendent encore un accusé, pour les renvoyer à la main.
+Un message reste dans la file d'envoi jusqu'au retour de son accusé ou jusqu'à son expiration, environ 7 jours après qu'il a été scellé. `barking outbox` réécrit en fichiers les paquets qui attendent encore un accusé, pour les renvoyer à la main.
 
 ## Appareils liés
 
