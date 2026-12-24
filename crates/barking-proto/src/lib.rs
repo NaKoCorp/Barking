@@ -17,6 +17,7 @@ pub mod node_id;
 pub mod pow;
 pub mod push;
 pub mod record;
+pub mod relay_list;
 pub mod slot;
 pub mod tls;
 

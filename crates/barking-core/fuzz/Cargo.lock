@@ -123,6 +123,7 @@ dependencies = [
  "barking-core",
  "barking-dht",
  "barking-proto",
+ "ed25519-dalek",
  "libfuzzer-sys",
  "postcard",
  "rand",
