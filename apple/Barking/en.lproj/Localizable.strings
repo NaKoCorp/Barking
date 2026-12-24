@@ -226,6 +226,11 @@
 "Your messages wait here. Barking tries again on its own while the app is open." = "Your messages wait here. Barking tries again on its own while the app is open.";
 "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone.";
 "See all ›" = "See all ›";
+"Could not sync just now" = "Could not sync just now";
+"Could not sync just now." = "Could not sync just now.";
+"Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open.";
+"Something on this iPhone stopped the sync. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.";
+"The last sync was stopped on this iPhone." = "The last sync was stopped on this iPhone.";
 "Opens what waits." = "Opens what waits.";
 "Nothing waits on this iPhone" = "Nothing waits on this iPhone";
 "What waits could not be read" = "What waits could not be read";

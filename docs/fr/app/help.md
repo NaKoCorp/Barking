@@ -23,6 +23,10 @@ Pas encore. En attendant, l'app se compile depuis les sources sur un Mac avec Xc
 
 Aucun relais n'a répondu lors de la dernière synchronisation. Vos messages attendent sur votre iPhone et partent quand un relais répond. Celui qu'aucun relais n'accepte sous 7 jours environ expire : voir [Non distribué](#mon-message-indique-non-distribué). Vérifiez votre connexion, puis ouvrez l'onglet Réseau et touchez **Synchroniser**. Voir [Réseau](network.md).
 
+### Discussions affiche « Synchro impossible pour l'instant. »
+
+Quelque chose sur cet iPhone a arrêté la dernière synchronisation : les relais n'y sont pour rien. Vos messages attendent sur votre iPhone, et Barking réessaie seul tant que l'app est ouverte. Si le bandeau reste, fermez l'app puis rouvrez-la. Voir [Réseau](network.md).
+
 ### L'onglet Réseau affiche « Aucun relais »
 
 L'app ne connaît aucun relais. Une version compilée peut arriver avec des relais déjà listés ; celle-ci n'en a pas. Ajoutez-en un à la main avec **Ajouter un relais**, ou ouvrez un lien de relais qu'on vous a partagé. Voir [Ajouter un relais](network.md#ajouter-un-relais).

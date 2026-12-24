@@ -86,6 +86,27 @@ final class NetworkUITests: XCTestCase {
         relay.tap()
     }
 
+    /// A sync stopped on this iPhone: neither the page nor Chats says that
+    /// the relays do not answer.
+    func testASyncStoppedOnThisIPhone() throws {
+        for (language, state, tried, button, chats) in [
+            ("en", "Could not sync just now", "last try", "Sync now", "Chats"),
+            ("fr", "Synchro impossible pour l’instant", "dernier essai", "Synchroniser", "Discussions"),
+        ] {
+            let app = open("relays=4,messages=1,broken", language: language)
+            XCTAssertTrue(app.staticTexts["network.state"].waitUntil({ $0.exists && $0.label == state }), language)
+            app.buttons[button].tap()
+            XCTAssertTrue(app.staticTexts["network.result"].waitUntil({ $0.exists && $0.label.hasPrefix(tried) }), language)
+            for blame in ["No relay", "nreachable", "Aucun relais", "njoignable"] {
+                XCTAssertFalse(texts(app, containing: blame).exists, "\(language): \(blame)")
+            }
+            app.tabBars.buttons[chats].tap()
+            XCTAssertTrue(texts(app, containing: "\(state).").waitForExistence(timeout: 10), language)
+            XCTAssertFalse(texts(app, containing: language == "fr" ? "Aucun relais" : "No relay").exists, language)
+            app.terminate()
+        }
+    }
+
     /// Nothing read: neither "No relay" nor "nothing waits".
     func testUnreadable() throws {
         let app = open("unreadable,up")
@@ -133,6 +154,7 @@ final class NetworkUITests: XCTestCase {
             ("12-relays-stale", "relays=12,messages=3,up,stale", []), ("empty", "relays=4,up", []),
             ("none-in-use", "relays=0,known=2,up", []), ("known", "relays=2,known=1,up", []),
             ("read-failed", "relays=4,messages=2,sync=1,up,fails=8", []),
+            ("stopped", "relays=4,messages=2,sync=1,broken", []),
         ]
         let asked = env["BARKING_NETWORK_SHOTS_STATES"]?.split(separator: ",").map(String.init)
         for (state, network, extra) in states where asked?.contains(state) ?? true {

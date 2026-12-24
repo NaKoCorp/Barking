@@ -318,6 +318,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         }
         return answer
     }
+    /// Thrown by `sync` when set.
+    var syncError: Error?
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.
         let queued = lock.withLock {
@@ -330,6 +332,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         defer { lock.withLock { _syncEvents.append("sync-done") } }
         Thread.sleep(forTimeInterval: syncDelay)
         if networkDelay > 0 { coreGate.lock(); Thread.sleep(forTimeInterval: networkDelay); coreGate.unlock() }
+        if let syncError { throw syncError }
         if queued, summary.networkUp, !depositFails { lock.withLock { _leaveDeposited = true } }
         return summary
     }

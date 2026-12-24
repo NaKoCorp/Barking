@@ -298,7 +298,12 @@ public enum SyncReason: Sendable {
 
 /// A sync's outcome, as the Network screen shows it.
 public struct SyncOutcome: Sendable, Equatable {
+    /// Some relay answered. False says so only when `failedLocally` is false.
     public let networkUp: Bool
+    /// Something on this iPhone stopped the sync (the core closed, its
+    /// database held or unreadable): no relay is at fault, and without
+    /// `networkUp` nothing is known of the network.
+    public var failedLocally = false
     public let received: Int
     public let sent: Int
     /// CLI-style lines (`$ barking sync`, …), in English like the CLI.
@@ -331,14 +336,21 @@ public struct SyncOutcome: Sendable, Equatable {
     /// Something came in or went out: what a background wake reports.
     public var changed: Bool { items > 0 || received > 0 || sent > 0 }
 
+    /// A sync that did not run, or was stopped, on this iPhone.
+    static var localFailure: SyncOutcome {
+        SyncOutcome(networkUp: false, failedLocally: true, received: 0, sent: 0, lines: ["$ barking sync", localLine])
+    }
+    private static let localLine = "sync: stopped by an error on this iPhone"
+
     static func from(_ s: SyncSummary) -> SyncOutcome {
         let received = s.newMessages.count
         let sent = Int(s.sent)
-        let result = s.networkUp
-            ? "internet: \(received) messages received, \(sent) sent"
-            : "internet: network unreachable"
-        return SyncOutcome(networkUp: s.networkUp, received: received, sent: sent,
-                           lines: ["$ barking sync", result], items: Int(s.itemsReceived),
+        // The core's `error` is local: it could not read its own state.
+        let failed = s.error != nil
+        let result = s.networkUp ? "internet: \(received) messages received, \(sent) sent"
+            : failed ? nil : "internet: network unreachable"
+        return SyncOutcome(networkUp: s.networkUp, failedLocally: failed, received: received, sent: sent,
+                           lines: ["$ barking sync", result, failed ? localLine : nil].compactMap(\.self), items: Int(s.itemsReceived),
                            deliveryChanges: s.deliveryChanges,
                            newMessageContacts: s.newMessages.map(\.contact), failed: s.failed,
                            syncedContacts: s.syncedContacts, newMessages: s.newMessages,

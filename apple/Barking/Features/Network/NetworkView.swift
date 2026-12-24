@@ -33,9 +33,9 @@ struct NetworkView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    // A message whose lifetime ends goes from both, on the minute.
+                    // A message whose lifetime ends goes from here and from the card, on the minute.
                     TimelineView(.everyMinute) { context in
-                        NetworkSkyView(sky: model.sky(waiting: model.queue?.alive(at: context.date)), gap: Space.s3)
+                        NetworkSkyView(sky: model.sky(waiting: model.queue, at: context.date), gap: Space.s3)
                     }
                     stateBlock
                     queueCard.padding(.top, Space.s4)

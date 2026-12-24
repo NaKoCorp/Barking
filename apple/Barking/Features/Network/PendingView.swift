@@ -163,8 +163,10 @@ struct PendingContent: View {
 
     @ViewBuilder private var sections: some View {
         // The list may have changed here first: its packets, not the page's.
-        NetworkSkyView(sky: network.sky(waiting: model.packets))
-            .plain(listed)
+        TimelineView(.everyMinute) { context in
+            NetworkSkyView(sky: network.sky(waiting: model.packets, at: context.date))
+        }
+        .plain(listed)
         if let notice = model.notice {
             noticeBanner(notice).plain(listed).padding(.bottom, Space.s3)
         }

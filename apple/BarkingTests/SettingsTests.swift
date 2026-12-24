@@ -16,12 +16,16 @@ final class NetworkModelTests: XCTestCase {
     private let relay = NodeInfo(id: "R1", addr: "", reliability: .good, score: 0, manual: false, fromCard: false,
                                  lastSeen: 0, latencyMs: nil, inUse: true, origin: nil, mySubscriptions: 0, kind: .discovered)
 
+    private func waiting(_ packets: UInt32) -> PendingPackets {
+        PendingPackets(messages: [], sync: [PendingSync(kind: .ownCopy, packets: packets, names: [])], packets: packets)
+    }
+
     /// What the last sync said of the network; the sync result uses the
     /// counts the model has.
     func testStateAndSyncResult() async {
         let d = FakeDevice()
         d.nodeList = [relay]
-        d.pendingCountValue = 3
+        d.pendingInfo = waiting(3)
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await m.load()
@@ -31,7 +35,7 @@ final class NetworkModelTests: XCTestCase {
         XCTAssertEqual(m.state, .silent)
         XCTAssertEqual(m.result, .unreachable(waiting: 3))
         d.summary = SyncSummary(itemsReceived: 0, sent: 3, newMessages: [], networkUp: true, error: nil)
-        d.pendingCountValue = 0
+        d.pendingInfo = waiting(0)
         await m.syncNow()
         XCTAssertEqual(m.state, .answered)
         XCTAssertEqual(m.result, .done(sent: 3, received: 0))
