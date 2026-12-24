@@ -1429,6 +1429,28 @@ final class NetworkTroubleUITests: XCTestCase {
         keep(app, "relay-added")
     }
 
+    /// "Backup relay list" is on until turned off, and is read as off from
+    /// then on. The screenshots are for the review.
+    func testTheBackupListSwitch() throws {
+        for (language, network, chats) in [("en", "Network", "Chats"), ("fr", "Réseau", "Discussions")] {
+            let app = openNetwork("siteUnreachable", language: language)
+            let toggle = app.switches["network.listWeb"]
+            XCTAssertTrue(toggle.waitUntil({ $0.exists && $0.isEnabled }, timeout: 10), language)
+            app.bring(toggle, above: app.tabBars.firstMatch.frame.minY)
+            XCTAssertEqual(toggle.value as? String, "1", language)
+            app.swipeUp()
+            keep(app, "backup-list-\(language)-on")
+            app.bring(toggle, above: app.tabBars.firstMatch.frame.minY)
+            toggle.switches.firstMatch.tap()
+            XCTAssertTrue(toggle.waitUntil({ $0.value as? String == "0" }, timeout: 5), language)
+            keep(app, "backup-list-\(language)-off")
+            app.tabBars.buttons[chats].tap()
+            app.tabBars.buttons[network].tap()
+            XCTAssertTrue(toggle.waitUntil({ $0.value as? String == "0" }, timeout: 5), language)
+            app.terminate()
+        }
+    }
+
     /// Light, dark, and French at the largest text size: the whole text, and
     /// both actions within reach. The screenshots are for the review.
     func testTroubleAtEveryLook() throws {

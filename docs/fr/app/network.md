@@ -1,6 +1,6 @@
 ---
 title: Réseau
-description: L'onglet Réseau de l'app iPhone, de l'état des relais et de Synchroniser aux paquets en attente, et comment ajouter, partager, retirer ou bloquer un relais.
+description: L'onglet Réseau de l'app iPhone, de l'état des relais et de Synchroniser aux paquets en attente, les relais qui ne répondent pas, la liste de secours, et comment ajouter, partager, retirer ou bloquer un relais.
 ---
 
 L'onglet Réseau montre comment circulent vos messages : si un relais répond, ce qui attend de quitter cet iPhone, et quels relais l'app utilise. Les relais gardent vos messages scellés le temps que vos contacts viennent les chercher.
@@ -12,9 +12,33 @@ L'onglet Réseau montre comment circulent vos messages : si un relais répond, c
 
 ## État et synchronisation
 
-La carte **Internet** indique si un relais a répondu lors de la dernière synchronisation : **Joignable**, **Injoignable · rien n'est perdu**, **Pas encore synchronisé** ou **Vérification…**, avec l'heure de la dernière synchronisation.
+La carte **Internet** indique si un relais a répondu lors de la dernière synchronisation : **Joignable**, **Injoignable · rien n'est perdu**, **Pas encore synchronisé**, **Vérification…** ou **Recherche d'autres relais…**, avec l'heure de la dernière synchronisation.
 
 **Synchroniser** lance une synchronisation tout de suite : l'app dépose ce qui attend de partir, relève ce qui vous attend et envoie les accusés de réception. Elle se synchronise aussi d'elle-même tant qu'elle est ouverte. Les lignes sous le bouton résument ce que la synchronisation a fait.
+
+## Quand aucun relais ne répond
+
+Un message sous la carte **Internet** dit d'où semble venir le problème. Entre-temps, vos messages attendent sur cet iPhone.
+
+| Message | Ce qu'il veut dire | Que faire |
+|---|---|---|
+| **Pas de connexion internet** | L'iPhone n'a pas de réseau. | Rien : l'app se synchronise dès que le réseau revient. |
+| **Vérifie ta connexion** | Ni un relais, ni le site de la [liste de secours](#liste-de-secours) n'a répondu. Un Wi-Fi dont la page de connexion attend encore donne le même message. | Vérifiez la connexion, puis touchez **Réessayer**. |
+| **Internet fonctionne, mais aucun relais ne répond…** | Le site a répondu, aucun relais ne l'a fait. Ce réseau bloque peut-être les relais, ou ils sont en panne. | Touchez d'abord **Réessayer** sur un autre réseau. Si cela ne suffit pas, touchez **Scanner le code QR d'un relais**. |
+
+Les deux derniers viennent du téléchargement de la liste de secours, et valent 15 minutes. Cette version ne les affiche jamais : elle ne télécharge pas encore de liste. Sans téléchargement récent (la liste est désactivée, ou son site a été contacté il y a trop peu de temps), la carte affiche seulement **Injoignable · rien n'est perdu**. Le site peut aussi être bloqué alors que votre connexion fonctionne : **Vérifie ta connexion** est une piste, pas une preuve.
+
+### Scanner le code QR d'un relais
+
+Le code vient de quelqu'un dont Barking joint encore un relais :
+
+1. **Sur son iPhone**, cette personne ouvre l'onglet Réseau, maintient le doigt sur un relais de la liste, puis touche **Afficher son code QR**.
+2. **Sur le vôtre**, touchez **Scanner le code QR d'un relais** et visez le code. Si elle vous a plutôt envoyé le lien (**Partager ce relais**), copiez-le et touchez **Coller un lien de relais**.
+3. **Confirmez.** L'app demande **Ajouter ce relais ?** et affiche son adresse. Touchez **Ajouter**.
+
+L'app interroge alors ce relais, se synchronise, et dit ce qu'il en est : **Ce relais répond**, **Ce relais ne répond pas** (un autre répond), ou **Relais ajouté. Aucun relais ne répond pour l'instant, vérifie ta connexion.** Le relais reste dans la liste dans tous les cas. Dès qu'il répond, l'app trouve d'autres relais par lui.
+
+**Scanner le code QR d'un relais** n'apparaît ici que si les relais semblent en cause. **+ Ajouter un relais** propose le même scan à tout moment.
 
 ## En attente
 
@@ -52,6 +76,20 @@ En bas de la page d'un relais :
 - **Bloquer ce nœud** coupe aussitôt tout contact avec lui. Ce qu'il garde pour vous est récupéré via les autres copies, et les réveils posés chez lui s'arrêtent. Les relais bloqués sont listés sous **Nœuds bloqués**.
 
 Les deux actions demandent confirmation, et vous préviennent s'il resterait peu de relais utilisables. **Autres nœuds connus** liste les relais découverts sur le réseau que l'app n'utilise pas pour l'instant.
+
+## Liste de secours
+
+Quand aucun relais ne répond, l'app essaie les relais d'une liste signée. En général elle en a déjà une : les relais la transmettent après une synchronisation. Si aucun des relais de cette liste ne répond, l'app télécharge la liste sur www.nakocorp.com, essaie les relais qu'elle nomme, puis se synchronise à nouveau si l'un d'eux a répondu.
+
+> [!NOTE]
+> Cette version ne fait encore confiance à aucun signataire : elle ne demande pas de liste et ne contacte jamais le site. Tout ceci commence avec la version qui contient la clé d'un signataire.
+
+- **Seulement quand aucun relais ne répond.** Tant qu'un relais répond, l'app ne contacte pas le site. Elle ne le fait que lorsqu'elle est ouverte, au plus toutes les 6 heures après une liste valide et toutes les 15 minutes après un échec. **Synchroniser** et **Réessayer** suivent les mêmes délais.
+- **Qui le voit.** GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking.
+- **L'interrupteur.** **Liste de secours**, en bas de l'onglet, est activé par défaut. Désactivé, l'app ne contacte jamais le site, et la liste ne vient que des relais. Il vaut pour cet iPhone, pas pour vos autres appareils.
+- **Le compte.** [Transparence](settings.md#transparence) indique, pour chaque jour, combien de fois le site a été contacté.
+
+Un relais que vous avez bloqué, ou un relais fourni avec l'app que vous avez retiré, n'est jamais contacté par ce chemin. La liste n'aide que si un relais qu'elle nomme est joignable : elle ne sert à rien sur un réseau qui bloque tout l'UDP. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
 
 ## Pour la suite
 

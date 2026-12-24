@@ -45,6 +45,7 @@ struct NetworkView: View {
                             .font(.bBodySmall).foregroundStyle(Color.fgMuted)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, Space.s1)
+                        listWebSwitch.padding(.top, Space.s3)
                     }
                     .padding(.horizontal, Space.gutter)
                     .padding(.vertical, Space.s4)
@@ -285,6 +286,32 @@ struct NetworkView: View {
     }
 
     private static let addId = "network.add"
+
+    /// "Backup relay list", then what it does and who sees it.
+    private var listWebSwitch: some View {
+        // Verbatim: a localized key would turn the address into a link.
+        let text = Text(verbatim: NetworkModel.listWebText(bundle: .strings(for: locale), locale: locale))
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            FormCard {
+                Toggle(isOn: Binding(get: { model.listWeb ?? true }, set: { on in Task { await model.setListWeb(on) } })) {
+                    Text("Backup relay list").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                }
+                .tint(Color.toggleOn)
+                .disabled(model.listWeb == nil)
+                .padding(.horizontal, FormRowMetrics.inset)
+                .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
+                .accessibilityIdentifier("network.listWeb")
+                .accessibilityHint(text)
+            }
+            if model.listWebNotSaved {
+                Banner(kind: .danger, title: "Not saved. Try again.")
+            }
+            text.font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Space.s1)
+                .accessibilityHidden(true)
+        }
+    }
 
     /// The relay just added: being asked, then whether it answers.
     @ViewBuilder private var addedRelayLine: some View {

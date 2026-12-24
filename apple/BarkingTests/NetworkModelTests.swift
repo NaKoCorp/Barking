@@ -792,6 +792,48 @@ extension NetworkModelTests {
         XCTAssertNil(m.addCheck)
     }
 
+    // MARK: Backup relay list
+
+    func testSwitchIsOnByDefaultAndPersists() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: service(d))
+        XCTAssertNil(m.listWeb, "not read yet")
+        await m.load()
+        XCTAssertEqual(m.listWeb, true)
+        await m.setListWeb(false)
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+        XCTAssertFalse(d.listWeb, "the core holds it")
+        let again = NetworkModel(core: service(d))
+        await again.load()
+        XCTAssertEqual(again.listWeb, false)
+    }
+
+    /// What shows is what the core holds: never "off" while the site may
+    /// still be contacted.
+    func testARejectedChangePutsTheSwitchBack() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: service(d))
+        await m.load()
+        d.listWebError = BarkingError.Storage(detail: "busy")
+        await m.setListWeb(false)
+        XCTAssertEqual(m.listWeb, true)
+        XCTAssertTrue(m.listWebNotSaved)
+        d.listWebError = nil
+        await m.setListWeb(false)
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+    }
+
+    func testBackupListTexts() {
+        let en = Locale(identifier: "en"), fr = Locale(identifier: "fr")
+        XCTAssertEqual(NetworkModel.listWebText(bundle: .strings(for: en), locale: en),
+                       "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.")
+        XCTAssertEqual(NetworkModel.listWebText(bundle: .strings(for: fr), locale: fr),
+                       "Quand aucun relais ne répond, Barking télécharge une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors ton adresse IP et peut en déduire que tu utilises Barking. Désactivée, la liste ne vient que des relais.")
+        XCTAssertEqual(Bundle.strings(for: fr).localizedString(forKey: "Backup relay list", value: nil, table: nil), "Liste de secours")
+    }
+
     // MARK: Texts
 
     func testTroubleAndCheckTexts() {

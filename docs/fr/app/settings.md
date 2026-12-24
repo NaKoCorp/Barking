@@ -74,7 +74,7 @@ La clé de secours permet à vos contacts de vous joindre après un changement d
 - **Qui voit quoi** : une carte de sept points : vous, les relais, votre contact, le relais de réveil, Apple, le service de médias et le [guichet d'admission](../server/admission.md#ce-que-voit-le-guichet) de NakoCorp. Touchez-en un pour lire ce qu'il voit, ne voit pas, peut deviner et garde. Un point que vous avez désactivé est pâle et marqué **éteint** ; si son réglage n'a pas pu être lu, il est marqué **indisponible**. Aux plus grandes tailles de texte, les sept fiches remplacent la carte.
 - **Où sont mes données** : une base chiffrée sur cet iPhone (SQLCipher), sa clé protégée par le Secure Enclave ou par le trousseau, rien en clair sur les nœuds, et le journal gardé 30 jours.
 - **Réveils** : voir [Notifications](notifications.md#qui-voit-quoi).
-- **Journal** : chaque événement, comme un paquet scellé, déposé ou relevé, avec ce qu'un relais a pu en voir. **Clés et appareils** ne garde que les changements de clé, les appareils ajoutés ou retirés et les messages illisibles : les événements à surveiller en priorité.
+- **Journal** : chaque événement, comme un paquet scellé, déposé ou relevé, avec ce qu'un relais a pu en voir. **Clés et appareils** ne garde que les changements de clé, les appareils ajoutés ou retirés et les messages illisibles : les événements à surveiller en priorité. Un jour où l'app a contacté le site de la [liste de secours](network.md#liste-de-secours) indique aussi combien de fois.
 
 ## Licences
 

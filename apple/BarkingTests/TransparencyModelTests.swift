@@ -23,11 +23,13 @@ final class TransparencyModelTests: XCTestCase {
                  args: args, security: security)
     }
 
-    private func model(_ d: FakeDevice, protection: String = "secure-enclave", push: PushToken? = nil) -> TransparencyModel {
+    private func model(_ d: FakeDevice, protection: String = "secure-enclave", push: PushToken? = nil,
+                       now: UInt64? = nil) -> TransparencyModel {
         let token = push ?? Self.push(.authorized)
         return TransparencyModel(core: CoreService(device: d, runner: DirectRunner()), push: token,
                                  protection: { protection }, calendar: utc,
-                                 locale: Locale(identifier: "en_US_POSIX"))
+                                 locale: Locale(identifier: "en_US_POSIX"),
+                                 now: { now.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? Date() })
     }
 
     private static func push(_ status: UNAuthorizationStatus, relay: Bool = true) -> PushToken {
@@ -520,6 +522,63 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertFalse(m.days[0].media.isEmpty)
         await m.setFilter(.keysAndDevices)
         XCTAssertTrue(m.days.allSatisfy { $0.media.isEmpty })
+    }
+
+    // MARK: Relay list site
+
+    /// One line per day with a contact, in its place among the journal's
+    /// days, and not among the events of "Keys and devices".
+    func testTransparencyCountsSiteContactsPerDay() async {
+        let d = FakeDevice()
+        d.logEntries = [entry(noon), entry(noon - 3 * 86_400)]
+        d.listUsage = [RelayListUsage(day: noonDay, contacts: 3), RelayListUsage(day: noonDay - 1, contacts: 1)]
+        let m = model(d, now: noon)
+        await m.load()
+        XCTAssertEqual(m.days.map(\.relayList), ["Relay list: site contacted 3 times",
+                                                 "Relay list: site contacted 1 time", nil])
+        XCTAssertEqual(m.days.map(\.rows.count), [1, 0, 1])
+        XCTAssertEqual(m.days[1].date, utc.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(noon - 86_400))))
+        await m.setFilter(.keysAndDevices)
+        XCTAssertTrue(m.days.allSatisfy { $0.relayList == nil })
+    }
+
+    func testNoLineWithoutContact() async {
+        let d = FakeDevice()
+        d.logEntries = [entry(noon)]
+        let m = model(d, now: noon)
+        await m.load()
+        XCTAssertEqual(m.days.map(\.relayList), [nil])
+        d.listUsage = [RelayListUsage(day: noonDay, contacts: 0), RelayListUsage(day: noonDay - 1, contacts: 0)]
+        await m.load()
+        XCTAssertEqual(m.days.map(\.relayList), [nil], "neither a line nor a day")
+    }
+
+    /// The core counts by UTC day: in the evening west of Greenwich, that
+    /// day is tomorrow's, which the journal never shows.
+    func testSiteContactsAreNeverUnderTomorrow() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        // 2026-11-27 19:00 PST = 2026-11-28 03:00 UTC.
+        let evening: UInt64 = 1_795_834_800
+        let day = UInt32(evening / 86_400)
+        let d = FakeDevice()
+        d.logEntries = [entry(evening)]
+        d.listUsage = [RelayListUsage(day: day, contacts: 2), RelayListUsage(day: day - 1, contacts: 1)]
+        let m = TransparencyModel(core: CoreService(device: d, runner: DirectRunner()), push: Self.push(.authorized),
+                                  protection: { "secure-enclave" }, calendar: calendar,
+                                  locale: Locale(identifier: "en_US_POSIX"),
+                                  now: { Date(timeIntervalSince1970: TimeInterval(evening)) })
+        await m.load()
+        XCTAssertEqual(m.days.map(\.relayList), ["Relay list: site contacted 3 times"])
+        XCTAssertEqual(m.days[0].rows.count, 1)
+    }
+
+    func testRelayListLineInFrench() {
+        let fr = Locale(identifier: "fr")
+        XCTAssertEqual(TransparencyModel.relayListLine(1, bundle: .strings(for: fr), locale: fr),
+                       "Liste de relais\u{00A0}: site contacté 1 fois")
+        XCTAssertEqual(TransparencyModel.relayListLine(4, bundle: .strings(for: fr), locale: fr),
+                       "Liste de relais\u{00A0}: site contacté 4 fois")
     }
 
     // MARK: Who sees what

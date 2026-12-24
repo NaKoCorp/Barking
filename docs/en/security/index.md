@@ -58,6 +58,26 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 - The push relay sees your device's push token and when it is woken. It stores nothing and logs no address, mailbox or token.
 - Apple sees that your phone is woken, and when, under at most two labels per device and day (messages and receipts), which name no mailbox. The notification carries no message content: the phone fetches and decrypts the packet itself.
 
+## The signed relay list
+
+When none of the relays a client knows answers, it needs others to try. It takes them from a signed list: 1 to 32 relays, each with its identifier and its address, signed with Ed25519 by a signer whose key is built into Barking. A list is valid for 90 days at most.
+
+> [!NOTE]
+> The table of signers is still empty in this version (`SIGNERS` in `crates/barking-proto/src/relay_list.rs`): clients and relays ask for no list and contact no site for one. What follows starts with the version that carries a signer.
+
+- **Relays carry the list.** They download it, check it and serve it. After a sync, a client asks three relays at most, at random, for a newer one, about once a day. It checks the signature, the dates and the number itself: a relay cannot alter or make up a list. It can only withhold it, or serve an old one that is still valid.
+- **The site is contacted only when no relay answers.** The client first tries the relays of the list it holds. If they are silent too, it downloads the list from `www.nakocorp.com`: at most every 6 hours after a valid list, and every 15 minutes after a failure. The iPhone app does so only while it is open, the command-line client only during `barking sync`.
+- **Who sees your IP address.** GitHub, which hosts the site, sees it and can tell that you use Barking. The request says only `Barking`, without identifier, version or cookie, and follows no redirect. Your network and your DNS resolver can see that the device looks for `www.nakocorp.com`. The relays of the list that the client tries see your IP address, as any relay does.
+- **The switch.** **Backup relay list**, in the app's Network tab, is on by default. Off, the site is never contacted, and the list comes from relays only. It applies to this iPhone alone. `barking sync --no-web-list` does the same for one run.
+- **Transparency** counts these contacts, day by day, and keeps the count for 90 days. A download counts once the phone has opened a connection, whoever answered; one that never left the phone or found no server does not.
+
+What the list does not do:
+
+- **One signer for now: the maintainer.** Nothing balances that signer's choice: it can favour its own relays, or name only those. A listed relay still has to prove its identifier when the client connects, and can read no more than any other relay.
+- **The signers change only with a new version.** Adding, replacing or removing a key takes an update of the app, the command-line client and the relays.
+- **A network that blocks all UDP blocks the list's relays too.** Clients reach relays over UDP only: the list may arrive, its relays stay out of reach.
+- **The site can be down or blocked** like the relays. A client that holds no valid list and reaches neither has only the relays it is given by hand or by a contact's card.
+
 ## GIFs, stickers, clips and memes (iPhone, off by default)
 
 The app can show GIFs, stickers, clips and memes from Klipy, a US company. They stay off until you accept a warning in **Settings › Media**, and work only in builds that carry a Klipy key. Once on, the phone connects to Klipy directly: Klipy receives your IP address, which reveals your approximate location, your searches, and which items you send and show, and when. By matching these requests, Klipy can work out who you exchange them with. Your messages and contacts stay encrypted and are never sent to Klipy: a message with a GIF carries only the item's Klipy identifier and size, sealed like any other message. Barking does not control what Klipy does with this data.

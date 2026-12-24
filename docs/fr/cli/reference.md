@@ -237,6 +237,8 @@ Renouvelle les clés de cet appareil quand c'est dû (tous les 7 jours) et détr
 |---|---|
 | `--no-web-list` | Pour cette fois, ne télécharge pas la liste signée depuis son site web quand aucun relais ne répond. Une liste déjà reçue sert toujours. |
 
+L'hébergeur du site, GitHub, voit votre adresse IP quand la liste est téléchargée : seulement quand aucun relais ne répond, au plus toutes les 6 heures après une liste valide et toutes les 15 minutes après un échec. Cette version ne fait encore confiance à aucun signataire : elle saute cette étape et ne contacte aucun site. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
+
 ### barking log
 
 ```text

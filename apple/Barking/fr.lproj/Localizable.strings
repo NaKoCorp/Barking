@@ -1395,3 +1395,7 @@
 "This relay does not answer" = "Ce relais ne répond pas";
 "Relay added. No relay answers for now, check your connection." = "Relais ajouté. Aucun relais ne répond pour l’instant, vérifie ta connexion.";
 "No relay yet." = "Aucun relais pour l’instant.";
+
+/* Network: the signed relay list, downloaded from its site when no relay answers. */
+"Backup relay list" = "Liste de secours";
+"When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "Quand aucun relais ne répond, Barking télécharge une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors ton adresse IP et peut en déduire que tu utilises Barking. Désactivée, la liste ne vient que des relais.";

@@ -38,6 +38,10 @@ Pour réveiller un iPhone à l'arrivée d'un message, l'app dépose un jeton de 
 
 L'app fonctionne sans notifications : elle récupère alors les messages quand elle est ouverte, et quand iOS lui accorde une actualisation en arrière-plan.
 
+## Ce que voit GitHub, quand aucun relais ne répond
+
+Quand aucun relais ne répond, un client peut télécharger une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking. Vous pouvez désactiver ce téléchargement. Cette version ne le fait pas encore : elle ne fait confiance à aucun signataire. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
+
 ## Ce que voit Klipy, si vous activez les médias
 
 - **Les GIF, stickers, clips et mèmes** (iPhone) viennent de Klipy et sont désactivés par défaut. Une fois activés, Klipy voit votre adresse IP, vos recherches, et les éléments que vous envoyez et affichez. Voir [Sécurité](../security/index.md#gif-stickers-clips-et-mèmes-iphone-désactivés-par-défaut).

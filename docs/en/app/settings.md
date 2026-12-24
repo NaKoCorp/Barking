@@ -74,7 +74,7 @@ The rescue key lets your contacts reach you after you change phones without a ba
 - **Who sees what**: a map of seven points: you, the relays, your contact, the wake-up relay, Apple, the media service and NakoCorp's [admission desk](../server/admission.md#what-the-gate-sees). Touch one to read what it sees, does not see, can work out and keeps. A point you turned off is dim and marked **off**; if its setting could not be read, it is marked **unavailable**. At the largest text sizes, the seven cards replace the map.
 - **Where my data is**: an encrypted database on this iPhone (SQLCipher), its key protected by the Secure Enclave or the keychain, nothing in clear on the nodes, and the journal kept 30 days.
 - **Wake-ups**: see [Notifications](notifications.md#who-sees-what).
-- **Journal**: each event, such as a packet sealed, deposited or fetched, with what a relay could see. **Keys and devices** filters key changes, devices added or removed, and unreadable messages: the events to watch first.
+- **Journal**: each event, such as a packet sealed, deposited or fetched, with what a relay could see. **Keys and devices** filters key changes, devices added or removed, and unreadable messages: the events to watch first. A day on which the app contacted the site of the [backup relay list](network.md#backup-relay-list) also shows how many times.
 
 ## Licenses
 

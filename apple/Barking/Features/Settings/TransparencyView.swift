@@ -69,9 +69,15 @@ struct TransparencyView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(day.media.enumerated()), id: \.offset) { i, line in
                             if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
-                            mediaUsageRow(line)
+                            usageRow(line, icon: "smile", identifier: "transparency.media.day")
                         }
-                        if !day.media.isEmpty, !day.rows.isEmpty { Rectangle().fill(Color.border).frame(height: 1) }
+                        if let line = day.relayList {
+                            if !day.media.isEmpty { Rectangle().fill(Color.border).frame(height: 1) }
+                            usageRow(line, icon: "network", identifier: "transparency.relayList.day")
+                        }
+                        if !day.media.isEmpty || day.relayList != nil, !day.rows.isEmpty {
+                            Rectangle().fill(Color.border).frame(height: 1)
+                        }
                         ForEach(Array(day.rows.enumerated()), id: \.element.id) { i, row in
                             if i > 0 { Rectangle().fill(Color.border).frame(height: 1) }
                             logRow(row).onAppear {
@@ -168,13 +174,14 @@ struct TransparencyView: View {
     }
 
     /// The day's calls to a media provider, counted, never what was
-    /// searched or shown (spec §6.3, spec GIF §6.7).
-    private func mediaUsageRow(_ line: String) -> some View {
+    /// searched or shown (spec §6.3, spec GIF §6.7), or its contacts with
+    /// the site of the signed relay list.
+    private func usageRow(_ line: String, icon name: String, identifier: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            icon("smile", accent: false)
+            icon(name, accent: false)
             Text(verbatim: line).font(BarkingFont.sans(.subheadline, size: 15)).foregroundStyle(Color.fg)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("transparency.media.day")
+                .accessibilityIdentifier(identifier)
             Spacer(minLength: 0)
         }
         .padding(16)

@@ -21,6 +21,8 @@ Dès qu'un relais répond, des recherches dans la table de hachage apportent les
 
 Même une identité toute neuve, sans contacts, trouve donc des relais. Si aucun ne répond, `barking sync` s'arrête avec `no known node: add a contact or a node`. Ajouter un contact dont la carte porte des relais, ou ajouter un nœud à la main, règle le problème.
 
+Avant de s'arrêter là, `barking sync` essaie aussi les relais de la [liste de relais signée](../security/index.md#la-liste-de-relais-signée), une fois que la version fait confiance à un signataire (ce n'est pas encore le cas de celle-ci).
+
 Votre propre carte porte elle aussi jusqu'à trois relais, tirés au hasard parmi ceux qui fonctionnent bien pour vous, et jamais parmi les relais responsables de vos propres boîtes aux lettres.
 
 ## Ajouter un nœud

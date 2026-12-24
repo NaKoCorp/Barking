@@ -58,6 +58,26 @@ Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journa
 - Le relais de push voit le jeton de notification de votre appareil et quand il est réveillé. Il ne stocke rien et n'écrit dans ses journaux ni adresse, ni boîte aux lettres, ni jeton.
 - Apple voit que votre téléphone est réveillé, et quand, sous au plus deux étiquettes par appareil et par jour (messages et accusés de réception), qui ne désignent aucune boîte aux lettres. La notification ne contient rien du message : le téléphone va chercher le paquet et le déchiffre lui-même.
 
+## La liste de relais signée
+
+Quand aucun des relais qu'un client connaît ne répond, il lui en faut d'autres à essayer. Il les prend dans une liste signée : 1 à 32 relais, chacun avec son identifiant et son adresse, signée en Ed25519 par un signataire dont la clé est intégrée à Barking. Une liste est valide 90 jours au plus.
+
+> [!NOTE]
+> La table des signataires est encore vide dans cette version (`SIGNERS` dans `crates/barking-proto/src/relay_list.rs`) : clients et relais ne demandent aucune liste et ne contactent aucun site pour en obtenir une. Ce qui suit commence avec la version qui contient un signataire.
+
+- **Les relais transmettent la liste.** Ils la téléchargent, la vérifient et la servent. Après une synchronisation, un client en demande une plus récente à trois relais au plus, tirés au hasard, environ une fois par jour. Il vérifie lui-même la signature, les dates et le numéro : un relais ne peut ni modifier ni inventer une liste. Il peut seulement la taire, ou en servir une ancienne encore valide.
+- **Le site n'est contacté que si aucun relais ne répond.** Le client essaie d'abord les relais de la liste qu'il détient. S'ils se taisent aussi, il télécharge la liste sur `www.nakocorp.com` : au plus toutes les 6 heures après une liste valide, et toutes les 15 minutes après un échec. L'app iPhone ne le fait que lorsqu'elle est ouverte, le client en ligne de commande que pendant `barking sync`.
+- **Qui voit votre adresse IP.** GitHub, qui héberge le site, la voit et peut en déduire que vous utilisez Barking. La requête dit seulement `Barking`, sans identifiant, ni version, ni cookie, et ne suit aucune redirection. Votre réseau et votre résolveur DNS peuvent voir que l'appareil cherche `www.nakocorp.com`. Les relais de la liste que le client essaie voient votre adresse IP, comme tout relais.
+- **L'interrupteur.** **Liste de secours**, dans l'onglet Réseau de l'app, est activé par défaut. Désactivé, le site n'est jamais contacté, et la liste ne vient que des relais. Il ne vaut que pour cet iPhone. `barking sync --no-web-list` fait de même pour une seule synchronisation.
+- **Transparence** compte ces contacts, jour par jour, et garde ce compte 90 jours. Un téléchargement compte dès que le téléphone a ouvert une connexion, quel que soit celui qui a répondu ; un téléchargement qui n'a pas quitté le téléphone ou n'a trouvé aucun serveur ne compte pas.
+
+Ce que la liste ne fait pas :
+
+- **Un seul signataire pour l'instant : le mainteneur.** Rien ne contrebalance son choix : il peut favoriser ses propres relais, ou ne nommer que les siens. Un relais de la liste doit quand même prouver son identifiant quand le client s'y connecte, et ne peut rien lire de plus qu'un autre relais.
+- **Les signataires ne changent qu'avec une nouvelle version.** Ajouter, remplacer ou retirer une clé demande une mise à jour de l'app, du client en ligne de commande et des relais.
+- **Un réseau qui bloque tout l'UDP bloque aussi les relais de la liste.** Les clients ne joignent les relais qu'en UDP : la liste peut arriver, ses relais restent hors d'atteinte.
+- **Le site peut être en panne ou bloqué**, comme les relais. Un client qui n'a pas de liste valide et ne joint ni l'un ni les autres n'a que les relais ajoutés à la main ou portés par la carte d'un contact.
+
 ## GIF, stickers, clips et mèmes (iPhone, désactivés par défaut)
 
 L'app peut afficher des GIF, stickers, clips et mèmes de Klipy, une entreprise américaine. Ils restent désactivés tant que vous n'avez pas accepté un avertissement dans **Réglages › Médias**, et ne fonctionnent que dans les builds qui contiennent une clé Klipy. Une fois activés, le téléphone se connecte directement à Klipy : Klipy reçoit votre adresse IP, qui révèle votre position approximative, vos recherches, et les éléments que vous envoyez et affichez, et quand. En recoupant ces demandes, Klipy peut deviner avec qui vous les échangez. Vos messages et vos contacts restent chiffrés et ne sont jamais envoyés à Klipy : un message qui contient un GIF ne porte que l'identifiant Klipy de l'élément et sa taille, scellés comme tout autre message. Barking ne contrôle pas ce que Klipy fait de ces données.

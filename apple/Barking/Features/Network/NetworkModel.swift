@@ -98,6 +98,11 @@ final class NetworkModel {
 
     private let core: CoreService
     private(set) var internetReachable: Bool?
+    /// "Backup relay list": the signed list may be downloaded from its site
+    /// when no relay answers. Nil until read.
+    private(set) var listWeb: Bool?
+    /// The last change of it was not stored.
+    private(set) var listWebNotSaved = false
     private(set) var lastSync: Date?
     /// Nil unless the last sync reached nobody, and without a recent test of
     /// the connection: then the tab only says "Unreachable".
@@ -230,6 +235,7 @@ final class NetworkModel {
         if let n = await read({ try await core.blockedNodes().count }) { blockedCount = n }
         if let n = await read({ try await core.dismissedDefaultsCount() }) { dismissedDefaults = n }
         if let m = await read({ try await core.moderationStatus() }) { moderation = m }
+        if let on = await read({ try await core.relayListWeb() }) { listWeb = on }
         loadFailed = failed
     }
 
@@ -320,6 +326,25 @@ final class NetworkModel {
             resetError = String(localized: "The default nodes could not be restored.")
             await load()
             return 0
+        }
+    }
+
+    /// What "Backup relay list" does, on and off, and who sees it.
+    static func listWebText(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.",
+               bundle: bundle, locale: locale)
+    }
+
+    /// Shown at once; a change the core refused shows what it holds.
+    func setListWeb(_ on: Bool) async {
+        listWeb = on
+        do {
+            try await core.setRelayListWeb(on)
+            listWeb = on
+            listWebNotSaved = false
+        } catch {
+            listWeb = (try? await core.relayListWeb()) ?? !on
+            listWebNotSaved = true
         }
     }
 

@@ -225,3 +225,7 @@
 "This relay does not answer" = "This relay does not answer";
 "Relay added. No relay answers for now, check your connection." = "Relay added. No relay answers for now, check your connection.";
 "No relay yet." = "No relay yet.";
+
+/* Network: the signed relay list, downloaded from its site when no relay answers. */
+"Backup relay list" = "Backup relay list";
+"When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.";

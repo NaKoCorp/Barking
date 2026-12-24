@@ -3,7 +3,9 @@ import UIKit
 
 /// NakoCorp's public pages and its support address. Every one of them
 /// leaves the app (Safari, the mail app): nothing is fetched from here, so
-/// nakocorp.com only sees whoever taps.
+/// through them nakocorp.com only sees whoever taps. The app itself contacts
+/// www.nakocorp.com for one thing: the signed relay list, when no relay
+/// answers and "Backup relay list" is on (`CoreService.relayListWeb`).
 enum LegalLinks {
     static let supportAddress = "support@nakocorp.com"
 
