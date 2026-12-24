@@ -654,16 +654,21 @@ final class RecordingRunner: CallRunner, @unchecked Sendable {
 final class FakeNetwork: NetworkWatching, @unchecked Sendable {
     private let lock = NSLock()
     private let kind: NetworkKind
-    private var changed: (@Sendable () -> Void)?
+    private var changed: (@Sendable (Bool) -> Void)?
     private var _isOffline = false
     var isOffline: Bool { get { lock.withLock { _isOffline } } set { lock.withLock { _isOffline = newValue } } }
     init(_ kind: NetworkKind) { self.kind = kind }
-    func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async {
+    func start(device: any DeviceHandle, changed: @escaping @Sendable (Bool) -> Void) async {
         device.setNetwork(kind: kind)
         lock.withLock { self.changed = changed }
     }
     func cancel() {}
-    func change() { lock.withLock { changed }?() }
+    func change() { lock.withLock { changed }?(false) }
+    /// The phone has a network again.
+    func comeBack() {
+        isOffline = false
+        lock.withLock { changed }?(true)
+    }
 }
 
 /// Lets `take` answer true `n` times, then false.

@@ -595,6 +595,30 @@ extension NetworkModelTests {
         XCTAssertEqual(m.status, .unreachable)
     }
 
+    /// The network is back: "No internet connection" goes, and the tab says
+    /// what the sync started at once found.
+    func testBackOnlineTakesTheOfflineMessageAway() async {
+        let d = silentDevice(.offline)
+        let network = FakeNetwork(.wifi)
+        network.isOffline = true
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertEqual(m.trouble, .offline)
+        // As the core when the last rescue is too recent.
+        d.rescueResult = .notTested
+        network.comeBack()
+        let over = await eventually {
+            let syncing = await core.isSyncing
+            return d.rescues.count == 2 && !syncing
+        }
+        XCTAssertTrue(over)
+        await m.load()
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.status, .unreachable)
+    }
+
     // MARK: Looking for other relays
 
     /// An automatic rescue is often over within milliseconds: nothing is

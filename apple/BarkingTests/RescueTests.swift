@@ -26,8 +26,8 @@ final class RescueTests: XCTestCase {
         return d
     }
 
-    private func service(_ d: FakeDevice, _ front: Front = Front()) -> CoreService {
-        CoreService(device: d, runner: DirectRunner(), isForeground: { front.on })
+    private func service(_ d: FakeDevice, _ front: Front = Front(), network: FakeNetwork? = nil) -> CoreService {
+        CoreService(device: d, runner: DirectRunner(), network: network, isForeground: { front.on })
     }
 
     private func eventually(_ condition: () async -> Bool) async -> Bool {
@@ -348,6 +348,127 @@ final class RescueTests: XCTestCase {
         XCTAssertEqual(d.rescues.count, 1)
         XCTAssertEqual(d.syncCalls, 1)
         XCTAssertEqual(d.restoreDeadlines.count, 1)
+    }
+
+    // MARK: Back online
+
+    private func offlineNetwork() -> FakeNetwork {
+        let network = FakeNetwork(.wifi)
+        network.isOffline = true
+        return network
+    }
+
+    /// The phone was offline: a sync at once, whose rescue does not wait for
+    /// the delay since the last one.
+    func testBackOnlineSyncsAtOnceAfterAnOfflineRescue() async {
+        let d = silentDevice(rescue: .offline)
+        let network = offlineNetwork()
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        d.rescueResult = .relaysSilent
+        network.comeBack()
+        let tested = await eventually { await core.lastRescue?.result == .relaysSilent }
+        XCTAssertTrue(tested)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.map(\.manual), [false, true])
+    }
+
+    /// Something else was observed: a sync too, but the delay stands.
+    func testBackOnlineAfterAnotherResultIsNotManual() async {
+        for result in [RescueResult.siteUnreachable, .relaysSilent, .notTested] {
+            let d = silentDevice(rescue: result)
+            let network = offlineNetwork()
+            let core = service(d, network: network)
+            _ = await core.sync(reason: .timer)
+            network.comeBack()
+            let ran = await eventually { d.rescues.count == 2 }
+            XCTAssertTrue(ran, "\(result)")
+            XCTAssertEqual(d.syncCalls, 2, "\(result)")
+            XCTAssertEqual(d.rescues.map(\.manual), [false, false], "\(result)")
+            let kept = await core.lastRescue?.result
+            XCTAssertEqual(kept, result)
+        }
+    }
+
+    /// A path that comes and goes: one round, and what it saw of a cut is
+    /// not said once the phone is online.
+    func testAFlappingPathStartsOneRound() async {
+        let d = silentDevice(rescue: .offline)
+        let network = offlineNetwork()
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        d.rescueDelay = 0.3
+        for _ in 0..<5 {
+            network.isOffline = true
+            network.comeBack()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let over = await eventually {
+            let (syncing, last) = await (core.isSyncing, core.lastRescue)
+            return d.rescues.count == 2 && !syncing && last == nil
+        }
+        XCTAssertTrue(over)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.count, 2)
+    }
+
+    /// The network returns during a round begun without it: another follows.
+    func testBackOnlineDuringARoundSyncsAfterIt() async {
+        let d = silentDevice(rescue: .offline)
+        d.rescueDelay = 0.2
+        let network = offlineNetwork()
+        let core = service(d, network: network)
+        let round = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        network.comeBack()
+        _ = await round.value
+        let again = await eventually { d.rescues.count == 2 }
+        XCTAssertTrue(again)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.map(\.manual), [false, true])
+    }
+
+    /// In the background nothing starts; the outdated result still goes.
+    func testBackOnlineInTheBackgroundStartsNothing() async {
+        let d = silentDevice(rescue: .offline)
+        let front = Front()
+        let network = offlineNetwork()
+        let core = service(d, front, network: network)
+        _ = await core.sync(reason: .timer)
+        front.on = false
+        let seen = Seen(await core.changes)
+        network.comeBack()
+        let dropped = await eventually { await core.lastRescue == nil }
+        XCTAssertTrue(dropped)
+        let told = await seen.eventually { $0.contains(.network) }
+        XCTAssertTrue(told)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.syncCalls, 1)
+        XCTAssertEqual(d.rescues.count, 1)
+    }
+
+    /// The last sync reached a relay, or failed on this iPhone: the return
+    /// changes nothing. Nor does a new kind of network without a cut.
+    func testBackOnlineStartsNothingWithoutATrouble() async {
+        for error in [nil, BarkingError.Locked] {
+            let d = silentDevice(rescue: .relaysSilent)
+            d.summary = Self.summary(up: true)
+            d.syncError = error
+            let network = offlineNetwork()
+            let core = service(d, network: network)
+            _ = await core.sync(reason: .timer)
+            network.comeBack()
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(d.syncCalls, 1)
+        }
+        let d = silentDevice(rescue: .siteUnreachable)
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        network.change()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(d.syncCalls, 1)
     }
 
     /// The app's own service rescues while the app is active.

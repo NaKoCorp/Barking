@@ -41,6 +41,10 @@ public actor CoreService {
     private var round: Task<SyncOutcome, Never>?
     /// The user asked for a sync (`.pull`) since the round began.
     private var pulled = false
+    /// The phone came back online and `resume` runs; it came back once more
+    /// since that sync started.
+    private var resuming = false
+    private var cameBackAgain = false
     /// The round's sync reached nobody: `lastSync` waits for the round's end.
     private var unsettled = false
     /// The app's network monitor: with it this core gives the device its
@@ -920,15 +924,52 @@ public actor CoreService {
         guard let network, !closed else { return }
         if networkStart == nil {
             let device = self.device
-            let changed: @Sendable () -> Void = { [weak self] in Task { await self?.networkChanged() } }
+            let changed: @Sendable (Bool) -> Void = { [weak self] backOnline in
+                Task { await self?.networkChanged(backOnline: backOnline) }
+            }
             networkStart = Task { await network.start(device: device, changed: changed) }
         }
         await networkStart?.value
     }
 
-    /// A path change: a run on the new network.
-    private func networkChanged() {
+    /// A path change: a run on the new network and, when the phone is back
+    /// online, a sync if the last one reached nobody.
+    private func networkChanged(backOnline: Bool = false) async {
         startTransfers(deadlineMs: Budget.appWorkMs - Budget.shutdownMs)
+        guard backOnline else { return }
+        guard !resuming else { cameBackAgain = true; return }
+        resuming = true
+        await resume()
+        resuming = false
+    }
+
+    /// The phone is back online: "offline" is outdated and, in the
+    /// foreground, a sync that reached nobody is tried again at once. Its
+    /// rescue is manual (no delay since the last one) only if that one saw
+    /// the phone offline. One at a time, however often the path comes back.
+    private func resume() async {
+        guard !closed, !isOffline else { return }
+        var wasOffline = dropOfflineRescue()
+        // What began before the return may have missed the network.
+        if let task = round ?? inFlight {
+            _ = await task.value
+            finish(task)
+            if dropOfflineRescue() { wasOffline = true }
+        }
+        guard !closed, lastSync?.reachedNobody == true, await isForeground(), !isOffline else { return }
+        cameBackAgain = false
+        _ = await sync(reason: wasOffline ? .pull : .foreground)
+        // A cut during that sync is over too; the timer does the next one.
+        if cameBackAgain, !isOffline { dropOfflineRescue() }
+    }
+
+    /// Forgets a rescue that saw the phone offline. True if there was one.
+    @discardableResult
+    private func dropOfflineRescue() -> Bool {
+        guard lastRescue?.result == .offline else { return false }
+        lastRescue = nil
+        publish(.network)
+        return true
     }
 
     /// One run at a time; a request during a run gives one more after it.
@@ -969,7 +1010,7 @@ public actor CoreService {
         if (summary?.sealed ?? 0) > 0 { Task { _ = await self.sync(reason: .afterSend) } }
         if transfersAgain {
             transfersAgain = false
-            networkChanged()
+            await networkChanged()
         }
     }
 
