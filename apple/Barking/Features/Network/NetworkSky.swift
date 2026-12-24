@@ -7,7 +7,8 @@ import Foundation
 /// is drawn nor said.
 struct NetworkSky: Equatable {
     /// What the last sync, or the one that runs, says of the network.
-    enum Reach: Equatable { case answered, silent, unknown, syncing }
+    /// `failed`: it was stopped on this iPhone, whatever the network.
+    enum Reach: Equatable { case answered, silent, failed, unknown, syncing }
 
     struct Star: Equatable {
         let name: String
@@ -50,20 +51,22 @@ struct NetworkSky: Equatable {
 
     /// `nodes`: those to draw, in the list's order; nil when not read, as for
     /// `pending`. `up`: whether the last sync reached the network, nil before
-    /// the first. `lights`: false keeps the paths dim all the same.
-    static func make(nodes: [NodeInfo]?, pending: PendingPackets?, up: Bool?, syncing: Bool, lights: Bool = true) -> NetworkSky {
+    /// the first. `failed`: that sync was stopped on this iPhone. `lights`: false keeps the paths dim all the same.
+    static func make(nodes: [NodeInfo]?, pending: PendingPackets?, up: Bool?, failed: Bool = false, syncing: Bool,
+                     lights: Bool = true) -> NetworkSky {
         let nodes = nodes.map { $0.map { Star(name: NodeLabels.name($0), reliability: $0.reliability, inUse: $0.inUse) } }
         let stars = Array((nodes ?? []).prefix(maxStars))
         let packets = pending.map { pending in
             Packets(own: pending.messages.reduce(0) { $0 + Int($1.packets) },
                     sync: pending.sync.reduce(0) { $0 + Int($1.packets) })
         }
-        return NetworkSky(reach: syncing ? .syncing : reach(up), lit: up == true && lights, stars: stars,
+        return NetworkSky(reach: syncing ? .syncing : reach(up, failed: failed), lit: up == true && lights, stars: stars,
                           otherRelays: (nodes?.count ?? 0) - stars.count, relaysRead: nodes != nil, packets: packets)
     }
 
-    static func reach(_ up: Bool?) -> Reach {
-        switch up {
+    static func reach(_ up: Bool?, failed: Bool) -> Reach {
+        if failed { return .failed }
+        return switch up {
         case true?: .answered
         case false?: .silent
         case nil: .unknown
@@ -93,6 +96,7 @@ struct NetworkSky: Equatable {
         case .answered where !lit: sentences.append(text("This relay did not answer just now."))
         case .answered: sentences.append(text("The network answered at the last sync."))
         case .silent: sentences.append(text("The network did not answer at the last sync."))
+        case .failed: sentences.append(text("The last sync was stopped on this iPhone."))
         case .unknown: sentences.append(text("Not synced yet."))
         case .syncing: sentences.append(text("A sync is running."))
         }

@@ -353,6 +353,7 @@ final class LocalizationTests: XCTestCase {
                     "Waiting for Apple's token", "Unavailable", "until %@", "messages", "receipts",
                     "Off: instant notifications are turned off",
                     "Off: notifications are not allowed on this iPhone", "Off: no wake-up relay in this build",
+                    "Off: Barking has not asked to send notifications yet",
                     "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
@@ -610,7 +611,9 @@ final class LocalizationTests: XCTestCase {
         for key in ["Pick one word per row.", "See the 24 words again", "Word %lld", "Recover (%lld/24)",
                     "Word %lld is not in the word list.", "Check now",
                     "Opens the 3-word check.", "Check three words while you still have your copy.",
-                    "Opens the safety code.", "verified", "not verified", "Up to date", "Still unreachable · nothing waits", "%lld KB", "expires %@"] where fr[key] == nil {
+                    "Opens the safety code.", "verified", "not verified", "Up to date", "Still unreachable · nothing waits",
+                    "Could not sync just now", "Could not sync just now.", "The last sync was stopped on this iPhone.",
+                    "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.", "%lld KB", "expires %@"] where fr[key] == nil {
             XCTFail("missing French for \(key)")
         }
         for key in ["Still unreachable · %lld packets wait", "Sent %lld packets", "%lld messages received"] {

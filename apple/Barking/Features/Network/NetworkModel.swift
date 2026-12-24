@@ -6,6 +6,8 @@ import SwiftUI
 /// What the Network page says under its drawing, in a sentence.
 enum NetworkState: Equatable {
     case answered, silent, notSynced, syncing
+    /// Something on this iPhone stopped the last sync: no relay is at fault.
+    case failedHere
     /// The relays were read and there is none: nothing can leave.
     case noRelay
     /// Some are known, none is in use.
@@ -18,6 +20,7 @@ enum NetworkState: Equatable {
         case .answered: "The network answers"
         case .silent: "No relay answers"
         case .notSynced: "Not synced yet"
+        case .failedHere: "Could not sync just now"
         case .syncing: "Syncing…"
         case .noRelay: "No relay"
         case .noneInUse: "No relay in use"
@@ -30,6 +33,7 @@ enum NetworkState: Equatable {
     var note: String.LocalizationValue? {
         switch self {
         case .silent: "Your messages wait here. Barking tries again on its own while the app is open."
+        case .failedHere: "Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open."
         case .noRelay: "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone."
         default: nil
         }
@@ -44,12 +48,16 @@ enum NetworkState: Equatable {
 final class NetworkModel {
     /// What "Sync now" did, from the counts the core gave.
     enum SyncResult: Equatable {
-        case unreachable(waiting: Int)
+        /// `waiting`: nil when what waits could not be read.
+        case unreachable(waiting: Int?)
+        case failedHere
         case done(sent: Int, received: Int)
 
         func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
             switch self {
-            case .unreachable(let n):
+            case .failedHere: String(localized: "Could not sync just now", bundle: bundle, locale: locale)
+            case .unreachable(nil): String(localized: "No relay answers", bundle: bundle, locale: locale)
+            case .unreachable(let n?):
                 n > 0 ? String(localized: "Still unreachable · \(n) packets wait", bundle: bundle, locale: locale)
                     : String(localized: "Still unreachable · nothing waits", bundle: bundle, locale: locale)
             case .done(let sent, let received):
@@ -64,12 +72,15 @@ final class NetworkModel {
     }
 
     /// What a load reads, each kept from its latest one.
-    private enum Read { case sync, count, queue, nodes, blocked, dismissed, moderation, outcome }
+    private enum Read { case sync, queue, nodes, blocked, dismissed, moderation, outcome }
 
     private let core: CoreService
+    /// Whether a relay answered the last sync; nil when it is not known,
+    /// also after a sync stopped on this iPhone.
     private(set) var internetReachable: Bool?
+    /// Something on this iPhone stopped the last sync.
+    private(set) var syncFailedHere = false
     private(set) var lastSync: Date?
-    private(set) var pending = 0
     /// What waits on this iPhone, nil until read.
     private(set) var queue: PendingPackets?
     /// The last read of what waits failed: what was shown stays.
@@ -123,16 +134,19 @@ final class NetworkModel {
         if isSyncing { return .syncing }
         guard loaded else { return loadFailed ? .unreadable : .loading }
         if inUse.isEmpty { return .noneInUse }
-        return switch NetworkSky.reach(internetReachable) {
+        return switch NetworkSky.reach(internetReachable, failed: syncFailedHere) {
         case .answered: .answered
         case .silent: .silent
+        case .failed: .failedHere
         case .unknown, .syncing: .notSynced
         }
     }
 
-    /// The network as it is known here, with `queue` waiting.
-    func sky(waiting queue: PendingPackets?) -> NetworkSky {
-        .make(nodes: loaded ? inUse : nil, pending: queue, up: internetReachable, syncing: isSyncing)
+    /// The network as it is known here, with what still waits of `queue` at
+    /// `now`: a packet whose lifetime is over is drawn nowhere.
+    func sky(waiting queue: PendingPackets?, at now: Date) -> NetworkSky {
+        .make(nodes: loaded ? inUse : nil, pending: queue?.alive(at: now), up: internetReachable, failed: syncFailedHere,
+              syncing: isSyncing)
     }
 
     /// One relay alone, without what waits. Its path is dim when it did not
@@ -140,15 +154,16 @@ final class NetworkModel {
     /// there is none to a relay not in use: this iPhone may never have asked
     /// it anything.
     func sky(of node: NodeInfo, unreachable: Bool) -> NetworkSky {
-        .make(nodes: [node], pending: nil, up: internetReachable, syncing: isSyncing, lights: !unreachable)
+        .make(nodes: [node], pending: nil, up: internetReachable, failed: syncFailedHere, syncing: isSyncing,
+              lights: !unreachable)
     }
 
     /// "last sync 14:02 · Sent 3 packets", or "last try 14:02" when no relay
-    /// answered; nil before the first.
+    /// answered or it was stopped here; nil before the first.
     func lastSyncLine(bundle: Bundle = .main, locale: Locale = .current) -> String? {
         guard let lastSync else { return nil }
         let time = lastSync.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
-        guard internetReachable == true else { return String(localized: "last try \(time)", bundle: bundle, locale: locale) }
+        guard internetReachable == true, !syncFailedHere else { return String(localized: "last try \(time)", bundle: bundle, locale: locale) }
         let line = String(localized: "last sync \(time)", bundle: bundle, locale: locale)
         return ([line] + (isSyncing ? [] : [result?.text(bundle: bundle, locale: locale)].compactMap(\.self))).joined(separator: " · ")
     }
@@ -179,9 +194,10 @@ final class NetworkModel {
     func load() async {
         loads += 1
         let turn = loads
-        let up = await core.lastSync?.networkUp, at = await core.lastSyncAt, running = await core.isSyncing
+        let last = await core.lastSync, at = await core.lastSyncAt, running = await core.isSyncing
         if isNewest(.sync, turn) {
-            internetReachable = up
+            syncFailedHere = last?.failedLocally ?? false
+            internetReachable = last.flatMap { $0.failedLocally && !$0.networkUp ? nil : $0.networkUp }
             lastSync = at
             coreSyncing = running
         }
@@ -193,7 +209,6 @@ final class NetworkModel {
             } catch { failed = true }
         }
         await readQueue(turn)
-        await read(.count) { try await core.pendingCount() } _: { pending = $0 }
         await read(.nodes) { try await core.nodes() } _: { nodes in
             inUse = Self.sorted(nodes.filter(\.inUse))
             others = Self.sorted(nodes.filter { !$0.inUse })
@@ -302,8 +317,9 @@ final class NetworkModel {
         let outcome = await core.sync(reason: .pull)
         terminal = outcome.lines
         await load()
-        lastResult = outcome.networkUp ? .done(sent: outcome.sent, received: outcome.received)
-            : .unreachable(waiting: pending)
+        lastResult = outcome.failedLocally ? .failedHere
+            : outcome.networkUp ? .done(sent: outcome.sent, received: outcome.received)
+            : .unreachable(waiting: queue.map { Int($0.alive(at: Date()).packets) })
         resultSync = lastSync
     }
 

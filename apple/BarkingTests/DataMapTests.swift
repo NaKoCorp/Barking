@@ -208,7 +208,7 @@ final class DataMapTests: XCTestCase {
         let wakes: [(NotificationsState, [String])] = [
             (.off, ["Instant notifications are turned off.", "Les notifications instantanées sont désactivées."]),
             (.denied, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
-            (.notAsked, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
+            (.notAsked, ["Barking has not asked to send notifications yet.", "Barking n’a pas encore demandé à envoyer des notifications."]),
             (.noRelay, ["This build of the app has no wake-up relay.", "Cette version de l’app n’a pas de relais de réveil."]),
         ]
         var cases: [(DataPoint, DataMap, [[String]])] = []

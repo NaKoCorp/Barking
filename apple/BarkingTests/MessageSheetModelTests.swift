@@ -293,6 +293,25 @@ final class MessageSheetModelTests: XCTestCase {
                      "only a message still on the network waits for a verdict")
     }
 
+    /// The relays erase at the ten minutes before the end of the lifetime, as
+    /// the core rounds it: the sheet gives that time, not one up to ten
+    /// minutes later.
+    func testTheTimeItWaitsUntilIsTheRelays() throws {
+        let l = try lang("en")
+        var d = delivery(.onNetwork, deposited: t0 + 700, left: 1, awaiting: true)
+        d.sealedAt = t0 + 599
+        let erased = t0 + messageLifetimeSecs(), relays = [RelayHop(node: "K7QX2M4A", at: t0 + 700, size: 1024)]
+        XCTAssertEqual(erased % 600, 0)
+        let on = MessageSheetModel.dayAndTime(Date(timeIntervalSince1970: TimeInterval(erased)), bundle: l.bundle,
+                                              locale: l.locale, timeZone: utc)
+        let last = MessageSheetModel.lines(for: sheet(d, relays: relays), sealedSize: 1024, contactName: "Alice", bundle: l.bundle,
+                                           locale: l.locale, timeZone: utc, now: Date(timeIntervalSince1970: TimeInterval(t0 + 800))).last
+        XCTAssertEqual(last?.detail, "It waits on the relays until \(on).")
+        XCTAssertEqual(MessageSheetModel.verdictPending(d, now: Date(timeIntervalSince1970: TimeInterval(erased + 60)),
+                                                        bundle: l.bundle, locale: l.locale, timeZone: utc),
+                       "Expired at \(clock(erased, l.locale)). Checking with the relays at the next sync.")
+    }
+
     /// Important 1: past its expiry, a delivery no sync checks any more
     /// (let go past the nodes' ack grace, or migrated without a queue row)
     /// never promises a check at the next sync. It stays on the network.

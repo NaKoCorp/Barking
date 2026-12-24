@@ -405,6 +405,69 @@ final class NetworkSkyTests: XCTestCase {
         XCTAssertFalse(line.contains("·"), line)
     }
 
+    /// A sync stopped on this iPhone: the page, its line, the button and the
+    /// sky say so, and none of them speaks for the relays.
+    func testASyncStoppedHereIsNotTheRelays() async throws {
+        let d = FakeDevice()
+        d.nodeList = nodes(2)
+        d.syncError = BarkingError.Storage(detail: "locked")
+        let m = model(d)
+        var said: [String] = []
+        m.announce = { said.append($0) }
+        for (l, state, sky) in [(en, "Could not sync just now", "The last sync was stopped on this iPhone."),
+                                (fr, "Synchro impossible pour l’instant", "La dernière synchro a été arrêtée sur cet iPhone.")] {
+            await m.syncAndSay(locale: l)
+            XCTAssertEqual(m.state, .failedHere)
+            XCTAssertEqual(said.last, state)
+            XCTAssertEqual(m.result?.text(bundle: .strings(for: l), locale: l), state)
+            XCTAssertTrue(m.sky(waiting: nil, at: now).description(locale: l).contains(sky))
+            let line = try XCTUnwrap(m.lastSyncLine(bundle: .strings(for: l), locale: l))
+            XCTAssertTrue(line.hasPrefix(l == en ? "last try " : "dernier essai "), line)
+        }
+        XCTAssertNil(m.internetReachable, "nothing is known of the network")
+        XCTAssertFalse(m.sky(waiting: nil, at: now).lit)
+        XCTAssertTrue(m.state.canSync)
+        XCTAssertNotNil(m.state.note)
+        // A relay answered, then the core could not read its own state.
+        d.syncError = nil
+        d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: true, error: "storage: locked")
+        await m.syncNow()
+        XCTAssertEqual(m.state, .failedHere)
+        XCTAssertEqual(m.internetReachable, true)
+        d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
+        await m.syncNow()
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// How many packets wait comes from what the page read, without those
+    /// whose time is over; not read, no number is given.
+    func testStillUnreachableCountsWhatWasRead() async {
+        let d = FakeDevice()
+        d.nodeList = nodes(1)
+        d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
+        d.deliveryError = BarkingError.Storage(detail: "locked")
+        let m = model(d)
+        await m.syncNow()
+        XCTAssertEqual(m.result, .unreachable(waiting: nil))
+        XCTAssertEqual(m.result?.text(bundle: .strings(for: en), locale: en), "No relay answers")
+        d.deliveryError = nil
+        let soon = UInt64(Date().timeIntervalSince1970) + 3_600
+        func message(_ id: Int64, _ expiry: UInt64) -> PendingMessage {
+            PendingMessage(messageId: id, contact: "a", name: "Sam", body: "x", sealedAt: soon - 7_200, expiresAt: expiry,
+                           packets: 2, devices: 1, devicesLeft: 0)
+        }
+        d.pendingInfo = pending([message(1, soon), message(2, soon - 7_000)])
+        await m.syncNow()
+        XCTAssertEqual(m.result, .unreachable(waiting: 2))
+    }
+
+    /// A packet whose time is over is drawn neither here nor on Pending.
+    func testTheSkyDropsWhatIsOver() {
+        let m = model(FakeDevice()), list = pending([msg(1, left: 60), msg(2, left: 9_000)])
+        XCTAssertEqual(m.sky(waiting: list, at: now).packets?.own, 2)
+        XCTAssertEqual(m.sky(waiting: list, at: now.addingTimeInterval(60)).packets?.own, 1)
+    }
+
     func testTheButtonSaysWhatTheSyncDid() async {
         let d = FakeDevice()
         d.nodeList = nodes(1)
@@ -425,7 +488,7 @@ final class NetworkSkyTests: XCTestCase {
         await m.load()
         XCTAssertNil(m.queue)
         XCTAssertTrue(m.queueFailed)
-        XCTAssertNil(m.sky(waiting: m.queue).packets)
+        XCTAssertNil(m.sky(waiting: m.queue, at: now).packets)
         d.deliveryError = nil
         d.pendingInfo = pending([msg(1)])
         await m.load()

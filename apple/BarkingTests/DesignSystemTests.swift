@@ -347,7 +347,7 @@ final class DesignSystemTests: XCTestCase {
         for dir in ["Barking", "ShareExtension"] {
             let root = apple.appendingPathComponent(dir)
             guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
-                throw XCTSkip("sources not readable at \(root.path)")
+                throw SourcesNotRead(message: "sources not readable at \(root.path)")
             }
             files += try walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
                 .map { ($0.lastPathComponent, try String(contentsOf: $0, encoding: .utf8)) }

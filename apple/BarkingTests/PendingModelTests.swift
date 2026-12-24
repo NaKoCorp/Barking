@@ -130,7 +130,6 @@ final class PendingModelTests: XCTestCase {
         let d = FakeDevice()
         d.pendingInfo = info([msg(1, packets: 2), msg(2, packets: 1)],
                              sync: [PendingSync(kind: .ownCopy, packets: 3, names: []), PendingSync(kind: .ack, packets: 1, names: ["Sam"])])
-        d.pendingCountValue = 7
         let m = make(d)
         await m.load()
         XCTAssertEqual(m.messagePackets, 3)
@@ -138,7 +137,7 @@ final class PendingModelTests: XCTestCase {
         XCTAssertEqual(m.total, 7)
         let network = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await network.load()
-        XCTAssertEqual(network.pending, m.total, "the Network count is the sum of the two sections (§14.4)")
+        XCTAssertEqual(network.queue?.packets, UInt32(m.total), "the Network count is the sum of the two sections (§14.4)")
     }
 
     func testSyncSectionIsReadOnlyOneRowPerKind() async throws {
@@ -584,7 +583,7 @@ final class PendingModelTests: XCTestCase {
         let m = PendingModel(core: core), network = NetworkModel(core: core)
         await m.load()
         await network.load()
-        var sky: NetworkSky { network.sky(waiting: m.packets?.alive(at: now)) }
+        var sky: NetworkSky { network.sky(waiting: m.packets, at: now) }
         XCTAssertEqual(sky.reach, .unknown, "no sync yet: nothing to say")
         XCTAssertEqual(sky.packets, .init(own: 1, sync: 0))
 

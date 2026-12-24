@@ -196,7 +196,8 @@ final class TransparencyModel {
     private let calendar: Calendar
     private(set) var days: [LogDay] = []
     private(set) var dataRows: [DataRow] = []
-    private(set) var wakeState: NotificationsState = .off
+    /// Nil until read.
+    private(set) var wakeState: NotificationsState?
     private(set) var wakeRows: [WakeRow] = []
     /// When the last wake was handled; nil: never.
     private(set) var lastWake: Date?
@@ -206,6 +207,19 @@ final class TransparencyModel {
     private(set) var nodesFailed = false
     /// Instant notifications are on but Apple has not given a token yet.
     var waitingForToken: Bool { !prefsFailed && wakeState == .on && push.token == nil }
+    /// The state of the wake-ups and why, in words; not read, it is neither
+    /// on nor off.
+    var wakeText: String {
+        guard let wakeState, !prefsFailed else { return String(localized: "Unavailable") }
+        if waitingForToken { return String(localized: "Waiting for Apple's token") }
+        return switch wakeState {
+        case .on: String(localized: "On")
+        case .off: String(localized: "Off: instant notifications are turned off")
+        case .notAsked: String(localized: "Off: Barking has not asked to send notifications yet")
+        case .denied: String(localized: "Off: notifications are not allowed on this iPhone")
+        case .noRelay: String(localized: "Off: no wake-up relay in this build")
+        }
+    }
     private(set) var canLoadMore = false
     private(set) var loading = false
     private(set) var filter: JournalFilter = .everything

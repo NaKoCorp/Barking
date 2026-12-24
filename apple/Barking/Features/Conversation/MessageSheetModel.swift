@@ -546,7 +546,7 @@ final class MessageSheetModel {
         }
         // On the network: the receipt can come until the packet is erased
         // (past that, the verdict line speaks instead).
-        let expiry = Date(timeIntervalSince1970: TimeInterval(d.sealedAt) + lifetime)
+        let expiry = PathSky.expiry(sealedAt: d.sealedAt, lifetime: lifetime)
         if d.state == .onNetwork, now <= expiry, let last = out.indices.last, out[last].phase == .ahead {
             let until = dayAndTime(expiry,
                                    bundle: bundle, locale: locale, timeZone: timeZone)
@@ -564,7 +564,7 @@ final class MessageSheetModel {
     static func verdictPending(_ d: Delivery, now: Date, bundle: Bundle = .main, locale: Locale = .current,
                                timeZone: TimeZone = .current) -> String? {
         guard d.state == .onNetwork else { return nil }
-        let expiry = Date(timeIntervalSince1970: TimeInterval(d.sealedAt) + lifetime)
+        let expiry = PathSky.expiry(sealedAt: d.sealedAt, lifetime: lifetime)
         guard now >= expiry else { return nil }
         let at = clock(expiry, locale: locale, timeZone: timeZone)
         if d.awaitingVerdict {

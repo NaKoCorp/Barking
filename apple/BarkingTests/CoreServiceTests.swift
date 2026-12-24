@@ -310,6 +310,36 @@ final class CoreServiceTests: XCTestCase {
         XCTAssertEqual(up.lines, ["$ barking sync", "internet: 3 messages received, 1 sent"])
     }
 
+    /// An error of this iPhone is never the network's: the core that throws or
+    /// is closed, and the error it reports in its summary.
+    func testASyncStoppedHereDoesNotBlameTheNetwork() async {
+        let stopped = "sync: stopped by an error on this iPhone"
+        let device = FakeDevice()
+        let core = CoreService(device: device, runner: DirectRunner())
+        device.syncError = BarkingError.Storage(detail: "locked")
+        device.quickSyncError = BarkingError.Storage(detail: "locked")
+        for outcome in [await core.sync(reason: .pull), await core.quickSync()] {
+            XCTAssertTrue(outcome.failedLocally)
+            XCTAssertFalse(outcome.networkUp)
+            XCTAssertEqual(outcome.lines, ["$ barking sync", stopped])
+        }
+        device.syncError = nil
+        for up in [false, true] {
+            device.summary = SyncSummary(itemsReceived: 0, sent: 1, newMessages: [], networkUp: up, error: "storage: locked")
+            let outcome = await core.sync(reason: .pull)
+            XCTAssertTrue(outcome.failedLocally)
+            XCTAssertEqual(outcome.networkUp, up)
+            XCTAssertEqual(outcome.lines, ["$ barking sync"] + (up ? ["internet: 0 messages received, 1 sent"] : []) + [stopped])
+        }
+        device.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
+        let silent = await core.sync(reason: .pull)
+        XCTAssertFalse(silent.failedLocally, "no relay answered: that is the network")
+        await core.close()
+        let closed = await core.sync(reason: .pull)
+        XCTAssertEqual(closed.lines, ["$ barking sync", stopped])
+        XCTAssertTrue(closed.failedLocally)
+    }
+
     // MARK: Final review 1: seen and deletions leave at once
 
     /// Polls `device.syncEvents` until a sync started, or gives up after `timeout`.

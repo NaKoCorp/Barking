@@ -418,6 +418,7 @@ final class OnboardingModel {
             NotificationQuestion.owe(in: defaults)
             DevicesModel.forgetHandover(in: defaults)
             markPhraseConfirmed()
+            clearRecoveryWords()
             return CoreService.app(device)
         } catch BarkingError.InvalidInput {
             errorText = "These 24 words do not match an identity."

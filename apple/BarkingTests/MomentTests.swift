@@ -16,10 +16,10 @@ final class MomentTests: XCTestCase {
         return host.sizeThatFits(in: CGSize(width: 335, height: 4000)).height
     }
 
-    private func until(_ failure: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+    private func until(_ failure: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(30)
         while !condition() {
-            if Date() > deadline { return XCTFail(failure, line: line) }
+            if Date() > deadline { return XCTFail(failure, file: file, line: line) }
             try await Task.sleep(for: .seconds(0.05))
         }
     }
@@ -154,7 +154,8 @@ final class MomentTests: XCTestCase {
         let removal = RemovalWatch(core: core)
         let list = ChatsView(core: core, patience: patience).task { await removal.watch() }
         return try window(list.environment(removal).environment(DevicesModel(core: core)).environment(AppRouter(start: .onboarding))
-            .environment(\.locale, en))
+            // Without the app's scene, SwiftUI says it is in the background.
+            .environment(\.scenePhase, .active).environment(\.locale, en))
     }
 
     /// While a card may still come, the words are there and the picture is

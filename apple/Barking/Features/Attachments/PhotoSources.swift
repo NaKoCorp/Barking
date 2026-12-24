@@ -3,6 +3,7 @@ import BarkingKit
 import CoreTransferable
 import PhotosUI
 import SwiftUI
+import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
@@ -52,6 +53,19 @@ struct PickedMovie: Transferable {
     }
 }
 
+/// The copies one pick makes, which takes time: an erase meanwhile gives them
+/// up, or the one under way would stay after it.
+struct PickedCopies: Sendable {
+    private static let erases = Mutex(0)
+    private let begun = Self.erases.withLock { $0 }
+
+    /// The data was erased: what is being copied is no longer wanted.
+    static func giveUp() { erases.withLock { $0 += 1 } }
+
+    /// Whether the data was erased since.
+    var givenUp: Bool { Self.erases.withLock { $0 } != begun }
+}
+
 /// A picked file of ours, with what it holds.
 enum PickedFile: Equatable {
     case image(URL), movie(URL)
@@ -67,24 +81,30 @@ enum PickedFile: Equatable {
 enum PickedMedia {
     /// Hands over the picked items as files of ours, in the order given:
     /// as a movie when one of its types is one, otherwise as an image.
-    /// `failed` counts those the system could not hand over.
-    static func load(_ items: [PhotosPickerItem]) async -> (files: [PickedFile], failed: Int) {
+    /// `failed` counts those the system could not hand over. Nothing comes of
+    /// a pick given up by an erase.
+    static func load(_ items: [PhotosPickerItem],
+                     copy: @MainActor (PhotosPickerItem) async -> PickedFile? = PickedMedia.copy) async
+        -> (files: [PickedFile], failed: Int) {
+        let copies = PickedCopies()
         var files: [PickedFile] = []
         var failed = 0
         for item in items {
-            if isMovie(item.supportedContentTypes) {
-                if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
-                    files.append(.movie(movie.url))
-                } else {
-                    failed += 1
-                }
-            } else if let image = try? await item.loadTransferable(type: PickedImage.self) {
-                files.append(.image(image.url))
-            } else {
-                failed += 1
+            if let file = await copy(item) { files.append(file) } else { failed += 1 }
+            guard !copies.givenUp else {
+                for file in files { AttachmentSender.removePickedCopy(.file(file.url)) }
+                return ([], 0)
             }
         }
         return (files, failed)
+    }
+
+    /// `item` as a file of ours, nil when the system could not hand it over.
+    static func copy(_ item: PhotosPickerItem) async -> PickedFile? {
+        if isMovie(item.supportedContentTypes) {
+            return (try? await item.loadTransferable(type: PickedMovie.self)).map { .movie($0.url) }
+        }
+        return (try? await item.loadTransferable(type: PickedImage.self)).map { .image($0.url) }
     }
 
     /// Whether an item with these types is a video. A Live Photo is a
@@ -105,12 +125,17 @@ enum CameraResult {
     /// to another volume takes time): `.movieNotKept` when it fails. The
     /// camera's own file goes either way: it carries where it was filmed
     /// (QuickTime location) and sits unprotected in tmp until the system
-    /// gets round to it.
+    /// gets round to it. An erase meanwhile gives the copy up.
     static func keep(_ movie: URL, into dir: @escaping @Sendable () throws -> URL) async -> CameraResult {
+        let copies = PickedCopies()
         let copy = await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: movie) }
             return try? PickedImage.copy(movie, into: dir())
         }.value
+        if copies.givenUp, let copy {
+            try? FileManager.default.removeItem(at: copy)
+            return .movieNotKept
+        }
         return copy.map(CameraResult.movie) ?? .movieNotKept
     }
 }

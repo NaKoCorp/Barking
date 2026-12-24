@@ -60,6 +60,12 @@ final class AppRouter {
     /// The voice player of the core shown now: stopped before a wipe
     /// erases its files (pre-flight F16).
     @ObservationIgnored weak var player: VoicePlayer?
+    /// The recorder of the conversation shown: an erase ends its recording
+    /// and keeps nothing of it. One that comes during an erase, or after one
+    /// that failed, records nothing.
+    @ObservationIgnored weak var recorder: VoiceRecorderModel? {
+        didSet { if eraseState != nil { recorder?.abandon() } }
+    }
     /// Prepares the albums of the core shown now: stopped by a wipe, or it
     /// could write a file after it.
     @ObservationIgnored weak var sender: AttachmentSender?
@@ -218,6 +224,10 @@ final class AppRouter {
         afterAddSheet = nil
         // So were the words kept for a later check.
         PhraseMemory.shared.phrase = nil
+        // A copy that ended during the wipe may have been made after it: a
+        // picked photo, a file being opened. One still going removes itself.
+        PickedCopies.giveUp()
+        try? SharedPaths.clearPreparing()
         eraseState = nil
         state = .onboarding
     }
@@ -236,6 +246,9 @@ final class AppRouter {
     func eraseAndRestart(wipe: ((CoreService?) async throws -> Void)? = nil) async throws {
         if let erasing { return try await erasing.value }
         player?.stop()
+        // Before the core closes, which may wait for a sync: the microphone
+        // is let go at once.
+        recorder?.abandon()
         let closing = core
         let task = Task {
             await UITestFlags.holdErase()

@@ -54,7 +54,8 @@ import Foundation
 ///   `-BarkingUITestSlowSync`. `unreadable`: neither the relays nor what
 ///   waits can be read. `stale`: the moderation bulletin is out of date.
 ///   `known=1`: so many relays only heard of, not in use. `fails=8`: what
-///   waits can no longer be read eight seconds after the launch.
+///   waits can no longer be read eight seconds after the launch. `broken`:
+///   every sync is stopped by an error of this iPhone.
 ///
 /// - `-BarkingUITestRequests`: three contact requests, kept in memory:
 ///   “Alice” in the list (invited 2 h ago, 2 messages waiting), “Bob”,
@@ -367,7 +368,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         var relays = 4, known = 0, messages = 0, sync = 0
         /// Seconds after the launch from which what waits cannot be read.
         var fails: UInt64?
-        var up = false, unreadable = false, stale = false
+        var up = false, unreadable = false, stale = false, broken = false
         let start = UInt64(Date().timeIntervalSince1970)
         static let body = "Bring the blue bag, please."
 
@@ -383,9 +384,15 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                 case "up": up = true
                 case "unreadable": unreadable = true
                 case "stale": stale = true
+                case "broken": broken = true
                 default: break
                 }
             }
+        }
+
+        func synced() throws -> SyncSummary {
+            if broken { throw BarkingError.Storage(detail: "locked") }
+            return summary
         }
 
         var nodes: [NodeInfo] {
@@ -856,7 +863,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             Thread.sleep(forTimeInterval: slowSync)
             return network?.summary ?? Self.offline
         }
-        if let network { return network.summary }
+        if let network { return try network.synced() }
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
@@ -882,7 +889,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return StampProgress(ready: false, found: false, evaluated: 30, expected: 100)
     }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
-        if let network { return network.summary }
+        if let network { return try network.synced() }
         return seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
     func nodes() throws -> [NodeInfo] {

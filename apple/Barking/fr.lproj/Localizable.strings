@@ -486,6 +486,7 @@
 "Waiting for Apple's token" = "En attente du jeton d’Apple";
 "Off: instant notifications are turned off" = "Désactivé : les notifications instantanées sont désactivées";
 "Off: notifications are not allowed on this iPhone" = "Désactivé : les notifications ne sont pas autorisées sur cet iPhone";
+"Off: Barking has not asked to send notifications yet" = "Désactivé : Barking n’a pas encore demandé à envoyer des notifications";
 "Off: no wake-up relay in this build" = "Désactivé : aucun relais de réveil dans cette version";
 "messages" = "messages";
 "receipts" = "accusés";
@@ -1334,6 +1335,7 @@
 "Instant notifications are turned off." = "Les notifications instantanées sont désactivées.";
 "As long as a node keeps your subscription, it can still ask for a wake-up." = "Tant qu’un nœud garde ton abonnement, il peut encore demander un réveil.";
 "Notifications are not allowed on this iPhone." = "Les notifications ne sont pas autorisées sur cet iPhone.";
+"Barking has not asked to send notifications yet." = "Barking n’a pas encore demandé à envoyer des notifications.";
 "This build of the app has no wake-up relay." = "Cette version de l’app n’a pas de relais de réveil.";
 "This setting could not be read. If it is on, here is what applies." = "Ce réglage n’a pas pu être lu. S’il est activé, voici ce qui s’applique.";
 "Reading your settings…" = "Lecture de tes réglages…";
@@ -1388,6 +1390,11 @@
 "Relays unavailable" = "Relais indisponibles";
 "last try %@" = "dernier essai %@";
 "Your messages wait here. Barking tries again on its own while the app is open." = "Tes messages attendent ici. Barking réessaie seul tant que l’app est ouverte.";
+"Could not sync just now" = "Synchro impossible pour l’instant";
+"Could not sync just now." = "Synchro impossible pour l’instant.";
+"Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open." = "Quelque chose sur cet iPhone a arrêté la synchro. Tes messages attendent ici. Barking réessaie seul tant que l’app est ouverte.";
+"Something on this iPhone stopped the sync. Barking tries again on its own while the app is open." = "Quelque chose sur cet iPhone a arrêté la synchro. Barking réessaie seul tant que l’app est ouverte.";
+"The last sync was stopped on this iPhone." = "La dernière synchro a été arrêtée sur cet iPhone.";
 "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking a besoin d’au moins un relais pour envoyer et recevoir. D’ici là, tes messages restent sur cet iPhone.";
 "See all ›" = "Tout voir ›";
 "Opens what waits." = "Ouvre ce qui attend.";

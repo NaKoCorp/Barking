@@ -167,6 +167,8 @@
 "Instant notifications are turned off." = "Instant notifications are turned off.";
 "As long as a node keeps your subscription, it can still ask for a wake-up." = "As long as a node keeps your subscription, it can still ask for a wake-up.";
 "Notifications are not allowed on this iPhone." = "Notifications are not allowed on this iPhone.";
+"Off: Barking has not asked to send notifications yet" = "Off: Barking has not asked to send notifications yet";
+"Barking has not asked to send notifications yet." = "Barking has not asked to send notifications yet.";
 "This build of the app has no wake-up relay." = "This build of the app has no wake-up relay.";
 "This setting could not be read. If it is on, here is what applies." = "This setting could not be read. If it is on, here is what applies.";
 "Reading your settings…" = "Reading your settings…";
@@ -224,6 +226,11 @@
 "Relays unavailable" = "Relays unavailable";
 "last try %@" = "last try %@";
 "Your messages wait here. Barking tries again on its own while the app is open." = "Your messages wait here. Barking tries again on its own while the app is open.";
+"Could not sync just now" = "Could not sync just now";
+"Could not sync just now." = "Could not sync just now.";
+"Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open.";
+"Something on this iPhone stopped the sync. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.";
+"The last sync was stopped on this iPhone." = "The last sync was stopped on this iPhone.";
 "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone.";
 "See all ›" = "See all ›";
 "Opens what waits." = "Opens what waits.";

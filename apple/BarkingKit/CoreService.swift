@@ -706,7 +706,7 @@ public actor CoreService {
     /// `Budget.appQuickSyncMs`: my mailboxes of yesterday and today, and
     /// those where a sent message awaits its receipt; then receipts only.
     /// During any sync it gets that sync's outcome (a full one fetches all of
-    /// these too). A failure gives `networkUp: false`.
+    /// these too). A failure gives `failedLocally`.
     public func quickSync() async -> SyncOutcome {
         await runSync("quick-sync", quick: true) { try $0.quickSync(deadlineMs: Budget.appQuickSyncMs) }
     }
@@ -738,7 +738,7 @@ public actor CoreService {
         await startNetwork()
         if let inFlight { return await inFlight.value }
         if closed {
-            return SyncOutcome(networkUp: false, received: 0, sent: 0, lines: ["$ barking sync"])
+            return .localFailure
         }
         let started = DispatchTime.now()
         let task = Task { () -> SyncOutcome in
@@ -753,8 +753,9 @@ public actor CoreService {
                 #endif
                 return SyncOutcome.from(summary)
             } catch {
-                return SyncOutcome(networkUp: false, received: 0, sent: 0,
-                                   lines: ["$ barking sync", "internet: network unreachable"])
+                // Whether a relay answers is in the summary: what throws is
+                // here (the core closed, the database locked or unreadable).
+                return .localFailure
             }
         }
         inFlight = task
@@ -1030,8 +1031,6 @@ public actor CoreService {
     public func wakeStatus() async throws -> WakeStatus {
         try await call("wake-status") { try $0.wakeStatus() }
     }
-    /// Packets no node accepted yet (the pending packets screen's count).
-    public func pendingCount() async throws -> Int { Int(try await call("pending") { try $0.pendingCount() }) }
 
     // MARK: Media (spec GIF §6.6, spec media §6)
 

@@ -261,6 +261,8 @@ struct PhraseConfirmView: View {
     @State private var wrongConfirms = 0
     @State private var showingWords = false
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isSceneCaptured) private var captured
 
     /// Chips per row: four while an 8-letter word and its ✓ fit, two from
     /// xxLarge up.
@@ -279,7 +281,10 @@ struct PhraseConfirmView: View {
                 StepScene("words-checked")
                 ScreenTitle("Check three words", size: 26)
             }
-            if let quiz = model.quiz {
+            // The choices hold words of the phrase: hidden as on screen 06.
+            if SecretCover.hides(phase: phase, captured: captured) {
+                HiddenSecretCard()
+            } else if let quiz = model.quiz {
                 ForEach(Array(quiz.questions.enumerated()), id: \.offset) { qi, q in
                     VStack(alignment: .leading, spacing: Space.s2) {
                         SectionLabel("Word \(q.index + 1)")

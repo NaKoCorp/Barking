@@ -608,11 +608,11 @@ final class SkyTests: XCTestCase {
     /// Waits until a window shows a reference. The distances are in the log
     /// either way: they tell how alike two renderings are on that machine.
     private func until(_ window: UIWindow, shows answer: ScreenLook.Answer, _ first: UIWindow, _ last: UIWindow,
-                       _ failure: String, line: UInt = #line) async throws {
+                       _ failure: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(30)
         var now = try look(window, first, last, line: line)
         while now.answer != answer {
-            if Date() > deadline { return XCTFail("\(failure): \(now)", line: line) }
+            if Date() > deadline { return XCTFail("\(failure): \(now)", file: file, line: line) }
             try await Task.sleep(for: .seconds(0.05))
             now = try look(window, first, last, line: line)
         }
@@ -621,10 +621,10 @@ final class SkyTests: XCTestCase {
 
     /// Waits for a slow machine. Asleep, not in a nested run loop: a timeline
     /// does not advance there.
-    private func until(_ failure: String, line: UInt = #line, _ condition: () throws -> Bool) async throws {
+    private func until(_ failure: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () throws -> Bool) async throws {
         let deadline = Date().addingTimeInterval(30)
         while try !condition() {
-            if Date() > deadline { return XCTFail(failure, line: line) }
+            if Date() > deadline { return XCTFail(failure, file: file, line: line) }
             try await Task.sleep(for: .seconds(0.05))
         }
     }

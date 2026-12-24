@@ -96,7 +96,8 @@ struct DataMap: Equatable {
         switch wake {
         case .on: .on
         case .off: .off("Instant notifications are turned off.")
-        case .denied, .notAsked: .off("Notifications are not allowed on this iPhone.")
+        case .denied: .off("Notifications are not allowed on this iPhone.")
+        case .notAsked: .off("Barking has not asked to send notifications yet.")
         case .noRelay: .off("This build of the app has no wake-up relay.")
         case nil: .unavailable
         }

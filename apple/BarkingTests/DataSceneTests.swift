@@ -196,7 +196,7 @@ final class DataSceneTests: XCTestCase {
         let features = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Barking/Features")
         guard let walker = FileManager.default.enumerator(at: features, includingPropertiesForKeys: nil) else {
-            throw XCTSkip("sources not readable at \(features.path)")
+            throw SourcesNotRead(message: "sources not readable at \(features.path)")
         }
         var found: [String: String] = [:]
         for case let file as URL in walker where file.pathExtension == "swift" {
@@ -591,10 +591,10 @@ final class DataSceneTests: XCTestCase {
         return ScreenLook(now, first: try XCTUnwrap(ScreenPixels(first)), last: try XCTUnwrap(ScreenPixels(last)))
     }
 
-    private func until(_ failure: String, line: UInt = #line, _ condition: () throws -> Bool) async throws {
+    private func until(_ failure: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () throws -> Bool) async throws {
         let deadline = Date().addingTimeInterval(30)
         while try !condition() {
-            if Date() > deadline { return XCTFail(failure, line: line) }
+            if Date() > deadline { return XCTFail(failure, file: file, line: line) }
             try await Task.sleep(for: .seconds(0.05))
         }
     }

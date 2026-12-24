@@ -89,6 +89,10 @@ struct ChatsView: View {
                     Banner(kind: .info, title: "No relay reachable.",
                            message: "Messages wait here until one answers. They expire after about 7 days.")
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
+                } else if model.syncFailedHere {
+                    Banner(kind: .info, title: "Could not sync just now.",
+                           message: "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.")
+                        .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if model.hiddenCount > 0 {
                     InvitationsEntry(count: model.hiddenCount, unseen: model.hiddenUnseen,
@@ -256,7 +260,7 @@ extension ChatsView {
 
     private var cards: ChatsCards {
         ChatsCards(removed: showsRemoval || devices.isDeparting, excluded: exclusion.excluded, setup: showsSetup,
-                   phrase: PhraseBanner.current != .hidden, offline: model.offline,
+                   phrase: PhraseBanner.current != .hidden, offline: model.offline || model.syncFailedHere,
                    invitations: model.hiddenCount > 0)
     }
 
