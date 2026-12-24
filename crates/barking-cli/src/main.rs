@@ -701,10 +701,8 @@ fn sync(home: &Path, web: bool) -> CliResult<()> {
     before_sync(&mut core, now());
     let signers = signer_urls();
     let urls = signers.iter().flat_map(|s| s.urls.clone()).collect();
-    let transport =
-        HttpsListTransport::new(urls).map_err(|e| CliError(format!("Cannot set up HTTPS: {e}")))?;
     let lists = rescue::Lists {
-        transport: &transport,
+        transport: &HttpsListTransport::new(urls),
         signers: &signers,
         keys: &signer_keys(),
         web,

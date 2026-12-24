@@ -140,7 +140,7 @@ async fn a_url_outside_the_table_is_refused_before_any_connection() {
 async fn a_portal_certificate_is_not_the_site() {
     let portal = Site::start(reply("200 OK\r\nContent-Length: 4", b"list")).await;
     // The transport of the app, which trusts the public roots only.
-    let t = HttpsListTransport::new(vec![portal.url.clone()]).unwrap();
+    let t = HttpsListTransport::new(vec![portal.url.clone()]);
     let r = t.get(&portal.url).await;
     assert_eq!(r, Err(ListFetchError::Unreachable));
     assert!(!site_reached(&r));
@@ -187,6 +187,42 @@ async fn a_body_above_the_cap_is_refused() {
     }
 }
 
+/// What the guide says is not counted: closed before the end of the TLS
+/// handshake.
+#[tokio::test]
+async fn a_connection_closed_during_the_handshake_is_not_counted() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            // The greeting is read, so that the close is a clean one.
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let _ = tcp.read(&mut [0; 2048]).await;
+        }
+    });
+    let url = Url::parse(&format!("https://127.0.0.1:{port}/list.json")).unwrap();
+    let r = HttpsListTransport::new(vec![url.clone()]).get(&url).await;
+    assert_eq!(r, Err(ListFetchError::NotConnected));
+    assert!(!contacted(&r));
+}
+
+/// A client that cannot be built is no obstacle until a site is asked, and
+/// then nothing leaves the device.
+#[tokio::test]
+async fn the_client_is_built_by_the_first_fetch() {
+    static BUILT: AtomicUsize = AtomicUsize::new(0);
+    let url = Url::parse("https://site.test/list.json").unwrap();
+    let t = HttpsListTransport::building(vec![url.clone()], || {
+        BUILT.fetch_add(1, Ordering::SeqCst);
+        Err(MediaError::Unreachable)
+    });
+    assert_eq!(BUILT.load(Ordering::SeqCst), 0);
+    for _ in 0..2 {
+        assert_eq!(t.get(&url).await, Err(ListFetchError::NotConnected));
+    }
+    assert_eq!(BUILT.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn a_refused_connection_is_not_connected() {
     let port = {
@@ -194,7 +230,7 @@ async fn a_refused_connection_is_not_connected() {
         l.local_addr().unwrap().port()
     };
     let url = Url::parse(&format!("https://127.0.0.1:{port}/list.json")).unwrap();
-    let t = HttpsListTransport::new(vec![url.clone()]).unwrap();
+    let t = HttpsListTransport::new(vec![url.clone()]);
     let r = t.get(&url).await;
     assert_eq!(r, Err(ListFetchError::NotConnected));
     assert!(!site_reached(&r) && !contacted(&r));
@@ -205,7 +241,7 @@ async fn a_silent_site_costs_eight_seconds() {
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = silent.local_addr().unwrap().port();
     let url = Url::parse(&format!("https://127.0.0.1:{port}/list.json")).unwrap();
-    let t = HttpsListTransport::new(vec![url.clone()]).unwrap();
+    let t = HttpsListTransport::new(vec![url.clone()]);
     let start = tokio::time::Instant::now();
     let r = t.get(&url).await;
     assert_eq!(r, Err(ListFetchError::Unreachable));

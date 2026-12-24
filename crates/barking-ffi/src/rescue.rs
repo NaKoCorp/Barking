@@ -168,10 +168,9 @@ impl Device {
         guard(|| {
             let signers = signer_urls();
             let urls = signers.iter().flat_map(|s| s.urls.clone()).collect();
-            let transport = HttpsListTransport::new(urls).map_err(BarkingError::internal)?;
             self.rescue_with(
                 &QuicDialer,
-                &transport,
+                &HttpsListTransport::new(urls),
                 &signers,
                 &signer_keys(),
                 manual,

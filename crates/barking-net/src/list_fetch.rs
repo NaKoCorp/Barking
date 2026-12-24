@@ -2,6 +2,7 @@
 //! HTTPS client as the media. What comes back is only bytes:
 //! `ListStore::accept` checks them.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use barking_proto::bulletin::key_id;
@@ -133,20 +134,30 @@ pub async fn fetch_lists<T: ListTransport>(
 
 /// The HTTPS client of the media (public roots, no cookie, no redirect, no
 /// proxy, nothing kept between requests), limited to the exact URLs of the
-/// signer table.
+/// signer table. The client is built by the first fetch: a sync that needs
+/// no site does not depend on it.
 pub struct HttpsListTransport {
-    client: reqwest::Client,
+    build: Box<dyn Fn() -> Result<reqwest::Client, MediaError> + Send + Sync>,
+    /// `None`: it could not be built.
+    client: OnceLock<Option<reqwest::Client>>,
     allowed: Vec<Url>,
 }
 
 impl HttpsListTransport {
     /// May fetch `allowed`, and nothing else.
-    ///
-    /// # Errors
-    /// `Unreachable` if the HTTP client cannot be built.
-    pub fn new(allowed: Vec<Url>) -> Result<HttpsListTransport, ListFetchError> {
-        let client = https_client(tls_config()?, TIMEOUT)?;
-        Ok(HttpsListTransport { client, allowed })
+    pub fn new(allowed: Vec<Url>) -> HttpsListTransport {
+        HttpsListTransport::building(allowed, || https_client(tls_config()?, TIMEOUT))
+    }
+
+    fn building(
+        allowed: Vec<Url>,
+        build: impl Fn() -> Result<reqwest::Client, MediaError> + Send + Sync + 'static,
+    ) -> HttpsListTransport {
+        HttpsListTransport {
+            build: Box::new(build),
+            client: OnceLock::new(),
+            allowed,
+        }
     }
 
     /// As `new`, trusting `root` alone: the certificate of a test server.
@@ -157,9 +168,10 @@ impl HttpsListTransport {
     ) -> HttpsListTransport {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(root).unwrap();
-        let tls = crate::media::http::tls_config_with(roots).unwrap();
-        let client = https_client(tls, TIMEOUT).unwrap();
-        HttpsListTransport { client, allowed }
+        HttpsListTransport::building(allowed, move || {
+            let tls = crate::media::http::tls_config_with(roots.clone())?;
+            https_client(tls, TIMEOUT)
+        })
     }
 }
 
@@ -170,7 +182,10 @@ impl ListTransport for HttpsListTransport {
         if url.scheme() != "https" || !self.allowed.contains(url) {
             return Err(ListFetchError::NotConnected);
         }
-        let sent = self.client.get(url.clone()).send().await;
+        // Without a client nothing leaves the device.
+        let client = self.client.get_or_init(|| (self.build)().ok());
+        let client = client.as_ref().ok_or(ListFetchError::NotConnected)?;
+        let sent = client.get(url.clone()).send().await;
         let resp = sent.map_err(|e| connect_error(&e))?;
         match resp.status().as_u16() {
             200 => Ok(read_capped(resp, MAX_LIST_BYTES).await?),
