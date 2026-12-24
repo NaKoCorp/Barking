@@ -567,11 +567,14 @@ final class PickedMediaTests: XCTestCase {
 
         let (files, failed) = await PickedMedia.load(items) { _ in
             copied += 1
-            let url = try! SharedPaths.preparing.appending(path: "copy-\(copied)")
+            let url = try! SharedPaths.preparing.appending(path: "picked-\(copied)")
             late = url
             // The erase ends while this one is being made.
             if copied == 1 { try? await router.eraseAndRestart { _ in } }
-            try? Data([1]).write(to: url)
+            // The erase took the folder; the late copy makes it again.
+            try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try! Data([1]).write(to: url)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
             return .image(url)
         }
         XCTAssertEqual(files, [])

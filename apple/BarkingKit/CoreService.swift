@@ -1031,7 +1031,6 @@ public actor CoreService {
     public func wakeStatus() async throws -> WakeStatus {
         try await call("wake-status") { try $0.wakeStatus() }
     }
-    /// Packets no node accepted yet (the pending packets screen's count).
 
     // MARK: Media (spec GIF §6.6, spec media §6)
 
