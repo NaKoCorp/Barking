@@ -329,13 +329,21 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// Each `rescueEntry` call, in order.
     var rescues: [(manual: Bool, deadlineMs: UInt64)] { lock.withLock { _rescues } }
     /// As the core: the database is free for the whole call.
-    /// A rescue waits in the fake until `stopRescue` (5 s at most).
+    /// A rescue waits in the fake until `stopRescue` or `cancelRescue` (5 s
+    /// at most).
     var holdRescue = false
     private let rescueGate = NSCondition()
     private var rescueStopped = false
+    private var rescueCancels = 0
     func stopRescue() {
         rescueGate.lock()
         rescueStopped = true
+        rescueGate.broadcast()
+        rescueGate.unlock()
+    }
+    func cancelRescue() {
+        rescueGate.lock()
+        rescueCancels += 1
         rescueGate.broadcast()
         rescueGate.unlock()
     }
@@ -347,8 +355,10 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
             // As the core: a stop lasts, a rescue after it ends at once.
             rescueGate.lock()
             let limit = Date().addingTimeInterval(5)
-            while !rescueStopped, rescueGate.wait(until: limit) {}
-            let stopped = rescueStopped
+            // A cancel ends the rescue going, not one that begins after it.
+            let cancels = rescueCancels
+            while !rescueStopped, rescueCancels == cancels, rescueGate.wait(until: limit) {}
+            let stopped = rescueStopped || rescueCancels != cancels
             rescueGate.unlock()
             if stopped { return .notTested }
         }
@@ -420,7 +430,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         lock.withLock { _addedNodes.append("\(id)@\(addr)") }
     }
     private var _nodeCalls: [String] = []
-    /// `refresh:`, `block:`, `unblock:` and `remove:` calls with their node id, in order.
+    /// `refresh:`, `check:`, `block:`, `unblock:` and `remove:` calls with their node id, in order.
     var nodeCalls: [String] { lock.withLock { _nodeCalls } }
     /// Returned by `nodeDetail` and `refreshNodeInfo`; they throw while it is `nil`.
     var nodeDetailResult: NodeDetail?
@@ -441,7 +451,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     /// Returned by `refreshNodeInfo` instead of `nodeDetailResult` when set.
     var refreshedDetail: NodeDetail?
-    /// Thrown by `refreshNodeInfo` when set (the node is unreachable).
+    /// Thrown by `refreshNodeInfo` and `checkAddedNode` when set (the node is unreachable).
     var refreshError: Error?
     var refreshDelay: TimeInterval = 0
     /// Thrown by `blockNode` and `removeNode` when set (nothing recorded).
@@ -469,6 +479,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     func refreshNodeInfo(id: String) throws -> NodeDetail {
         lock.withLock { _nodeCalls.append("refresh:\(id)") }
+        Thread.sleep(forTimeInterval: refreshDelay)
+        if let refreshError { throw refreshError }
+        return try refreshedDetail ?? nodeDetailOrThrow()
+    }
+    func checkAddedNode(id: String) throws -> NodeDetail {
+        lock.withLock { _nodeCalls.append("check:\(id)") }
         Thread.sleep(forTimeInterval: refreshDelay)
         if let refreshError { throw refreshError }
         return try refreshedDetail ?? nodeDetailOrThrow()

@@ -67,6 +67,13 @@ public actor CoreService {
     /// reached a relay. `.notTested` never hides an earlier observation:
     /// see `at` for its age.
     public private(set) var lastRescue: (result: RescueResult, at: Date)?
+    /// Counts the changes of network the monitor said.
+    private var networkChanges = 0
+    /// The network `lastRescue` began on.
+    private var lastRescueNetwork = 0
+    /// The phone changed network since `lastRescue` began: the relays that
+    /// were silent then may answer now.
+    public var lastRescueIsElsewhere: Bool { lastRescue != nil && lastRescueNetwork != networkChanges }
     /// The monitor's start, which the first sync waits for.
     private var networkStart: Task<Void, Never>?
     /// A transfer run is going; `transfersAgain`: the network changed
@@ -798,15 +805,34 @@ public actor CoreService {
     }
 
     private func runRescue(manual: Bool) async -> RescueResult? {
-        let started = Date()
+        let started = Date(), network = networkChanges
         let result = try? await rawCall("rescue") { try $0.rescueEntry(manual: manual, deadlineMs: Budget.rescueMs) }
         rescueTask = nil
         rescuingSince = nil
         // A sync beside it reached a relay: what the rescue saw is outdated.
         let outdated = lastSync?.networkUp == true && lastSyncAt.map { $0 >= started } == true
-        if let result, !outdated, result != .notTested || lastRescue == nil { lastRescue = (result, Date()) }
+        if let result, !outdated, result != .notTested || lastRescue == nil {
+            lastRescue = (result, Date())
+            lastRescueNetwork = network
+        }
         publish(.network)
         return result
+    }
+
+    /// The app leaves the foreground: the rescue going ends at once, and the
+    /// site of the list is no longer contacted.
+    public func leftForeground() {
+        guard let task = rescueTask else { return }
+        let device = self.device
+        device.cancelRescue()
+        // One that had not begun in the core yet missed it: again, until
+        // this rescue is over. A later one is another task.
+        Task {
+            while rescueTask == task {
+                device.cancelRescue()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
     }
 
     /// A full sync that starts after the sync in flight, never sharing it: a
@@ -926,11 +952,19 @@ public actor CoreService {
         if networkStart == nil {
             let device = self.device
             let changed: @Sendable (Bool) -> Void = { [weak self] backOnline in
-                Task { await self?.networkChanged(backOnline: backOnline) }
+                Task { await self?.pathChanged(backOnline: backOnline) }
             }
             networkStart = Task { await network.start(device: device, changed: changed) }
         }
         await networkStart?.value
+    }
+
+    /// The monitor says so: also what the last rescue saw of the relays is
+    /// no longer said.
+    private func pathChanged(backOnline: Bool) async {
+        networkChanges += 1
+        if lastRescue != nil { publish(.network) }
+        await networkChanged(backOnline: backOnline)
     }
 
     /// A path change: a run on the new network and, when the phone is back
@@ -1153,6 +1187,13 @@ public actor CoreService {
     }
     public func refreshNodeInfo(id: String) async throws -> NodeDetail {
         let detail = try await call("node-refresh") { try $0.refreshNodeInfo(id: id) }
+        publish(.network)
+        return detail
+    }
+    /// `refreshNodeInfo` for a relay just added: one that answers carries the
+    /// next sync.
+    public func checkAddedNode(id: String) async throws -> NodeDetail {
+        let detail = try await call("node-check") { try $0.checkAddedNode(id: id) }
         publish(.network)
         return detail
     }

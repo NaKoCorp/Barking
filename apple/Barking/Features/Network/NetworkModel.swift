@@ -186,8 +186,12 @@ final class NetworkModel {
     /// The trouble to show: none during a search, whose outcome replaces it.
     var notice: Trouble? { rescuing ? nil : trouble }
     /// Never merely because the app is unreachable: the user's own
-    /// connection may be at fault.
-    var offersScan: Bool { notice == .relaysSilent }
+    /// connection may be at fault. Kept on another network, where `trouble`
+    /// no longer says it.
+    var offersScan: Bool { !rescuing && relaysWereSilent }
+    /// The last test found the internet working and every relay silent, on
+    /// this network or the one before.
+    private var relaysWereSilent = false
 
     /// "Nothing pending" at zero, otherwise the packets (§7.3).
     static func pendingLine(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
@@ -235,7 +239,8 @@ final class NetworkModel {
         if let n = await read({ try await core.blockedNodes().count }) { blockedCount = n }
         if let n = await read({ try await core.dismissedDefaultsCount() }) { dismissedDefaults = n }
         if let m = await read({ try await core.moderationStatus() }) { moderation = m }
-        if let on = await read({ try await core.relayListWeb() }) { listWeb = on }
+        // Not over a change being stored, which it may have been read before.
+        if let on = await read({ try await core.relayListWeb() }), storingListWeb == nil { listWeb = on }
         loadFailed = failed
     }
 
@@ -250,14 +255,18 @@ final class NetworkModel {
         let reachedNobody = await core.lastSync?.reachedNobody == true
         let offline = await core.isOffline
         let last = await core.lastRescue
+        let elsewhere = await core.lastRescueIsElsewhere
+        relaysWereSilent = false
         guard reachedNobody else { trouble = nil; return }
         if offline { trouble = .offline; return }
         // `abs`: the clock may have been set back since.
         guard let last, abs(clock().timeIntervalSince(last.at)) < Self.testStandsFor else { trouble = nil; return }
+        relaysWereSilent = last.result == .relaysSilent
         trouble = switch last.result {
         case .offline: .offline
         case .siteUnreachable: .connection
-        case .relaysSilent: .relaysSilent
+        // On another network they may answer: not said before a new test.
+        case .relaysSilent: elsewhere ? nil : .relaysSilent
         // `reached`: the sync that followed failed all the same.
         case .reached, .notTested: nil
         }
@@ -335,17 +344,40 @@ final class NetworkModel {
                bundle: bundle, locale: locale)
     }
 
-    /// Shown at once; a change the core refused shows what it holds.
-    func setListWeb(_ on: Bool) async {
+    /// The changes of the switch being stored, one at a time, and the last
+    /// one asked for.
+    private var storingListWeb: Task<Void, Never>?
+    private var wantedListWeb: Bool?
+
+    /// Shown at once; a change the core refused shows what it holds. After
+    /// quick taps, the core holds the last one.
+    @discardableResult
+    func setListWeb(_ on: Bool) -> Task<Void, Never> {
         listWeb = on
-        do {
-            try await core.setRelayListWeb(on)
-            listWeb = on
-            listWebNotSaved = false
-        } catch {
-            listWeb = (try? await core.relayListWeb()) ?? !on
-            listWebNotSaved = true
+        wantedListWeb = on
+        if let storingListWeb { return storingListWeb }
+        let task = Task { await storeListWeb() }
+        storingListWeb = task
+        return task
+    }
+
+    private func storeListWeb() async {
+        while let on = wantedListWeb {
+            wantedListWeb = nil
+            var held: Bool?
+            var refused = false
+            do {
+                try await core.setRelayListWeb(on)
+            } catch {
+                refused = true
+                held = try? await core.relayListWeb()
+            }
+            // Changed again meanwhile: only the last one is said.
+            guard wantedListWeb == nil else { continue }
+            listWebNotSaved = refused
+            listWeb = refused ? held ?? !on : on
         }
+        storingListWeb = nil
     }
 
     func syncNow() async {
@@ -426,7 +458,7 @@ final class NetworkModel {
     }
 
     private func check(_ id: String) async -> AddCheck {
-        if (try? await core.refreshNodeInfo(id: id)) != nil {
+        if (try? await core.checkAddedNode(id: id)) != nil {
             _ = await core.syncAfterSettings()
             return .answers
         }
@@ -434,7 +466,7 @@ final class NetworkModel {
         // The relay the sync reached may be this one: asked once more
         // before it is accused.
         do {
-            _ = try await core.refreshNodeInfo(id: id)
+            _ = try await core.checkAddedNode(id: id)
             return .answers
         } catch BarkingError.Network {
             return .silent

@@ -70,8 +70,12 @@ public protocol DeviceHandle: ShareDevice {
     /// Ends the rescue going in this process at once and refuses every later
     /// one on this device: before its account is erased. Memory only.
     func stopRescue()
+    /// Ends the rescue going, if any, at once, but not the later ones: the
+    /// app leaves the foreground. What it contacted is recorded. Memory only.
+    func cancelRescue()
     /// Whether a rescue may fetch the list from its site (on by default).
     func relayListWeb() throws -> Bool
+    /// Off, it ends the rescue going too: the site is no longer contacted.
     func setRelayListWeb(on: Bool) throws
     /// Contacts with that site by UTC day since 1970, newest first.
     func relayListUsage() throws -> [RelayListUsage]
@@ -79,6 +83,10 @@ public protocol DeviceHandle: ShareDevice {
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail
     func refreshNodeInfo(id: String) throws -> NodeDetail
+    /// `refreshNodeInfo` for a relay just added by hand: if it answers, its
+    /// record is kept, the relays it names are learned, and the next sync
+    /// starts with it.
+    func checkAddedNode(id: String) throws -> NodeDetail
     func removeNode(id: String) throws
     func blockNode(id: String) throws
     func unblockNode(id: String) throws

@@ -365,6 +365,61 @@ final class RescueTests: XCTestCase {
         XCTAssertEqual(d.restoreDeadlines.count, 1)
     }
 
+    /// The app leaves mid-rescue: it ends at once, with no sync after it. A
+    /// rescue after the return runs as usual.
+    func testLeavingTheForegroundEndsTheRescueOnly() async {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.holdRescue = true
+        let front = Front()
+        let core = service(d, front)
+        let round = Task { await core.sync(reason: .timer) }
+        let started = await eventually { d.rescues.count == 1 }
+        XCTAssertTrue(started)
+        let before = Date()
+        front.on = false
+        await core.leftForeground()
+        let outcome = await round.value
+        XCTAssertLessThan(Date().timeIntervalSince(before), 1)
+        XCTAssertFalse(outcome.networkUp)
+        XCTAssertEqual(d.syncCalls, 1)
+
+        front.on = true
+        d.holdRescue = false
+        let again = await core.sync(reason: .pull)
+        XCTAssertTrue(again.networkUp)
+        XCTAssertEqual(d.rescues.count, 2)
+    }
+
+    /// Left as the rescue is about to begin in the core, which has nothing
+    /// to end yet.
+    func testARescueAboutToBeginIsEndedToo() async {
+        let d = silentDevice(rescue: .relaysSilent)
+        d.rescueDelay = 0.2
+        d.holdRescue = true
+        let core = service(d)
+        let round = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        let before = Date()
+        await core.leftForeground()
+        _ = await round.value
+        XCTAssertLessThan(Date().timeIntervalSince(before), 1)
+    }
+
+    /// The tabs and the onboarding both say it this way.
+    @MainActor
+    func testTheAppGoingToTheBackgroundEndsTheRescue() async {
+        let d = silentDevice(rescue: .relaysSilent)
+        d.holdRescue = true
+        d.restoreAnswers = [.unreachable(answered: false)]
+        let core = service(d)
+        let restore = Task { try await core.restoreContacts(manual: false) }
+        for _ in 0..<300 where d.rescues.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        let before = Date()
+        await RootController(keys: RootProtectionTests.FakeRootKeys()).backgrounded(core)
+        _ = try? await restore.value
+        XCTAssertLessThan(Date().timeIntervalSince(before), 1)
+    }
+
     // MARK: Back online
 
     private func offlineNetwork() -> FakeNetwork {

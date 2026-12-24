@@ -816,6 +816,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return try device.rescueEntry(manual: manual, deadlineMs: deadlineMs)
     }
     func stopRescue() { device.stopRescue() }
+    func cancelRescue() { device.cancelRescue() }
     func relayListWeb() throws -> Bool { try device.relayListWeb() }
     func setRelayListWeb(on: Bool) throws { try device.setRelayListWeb(on: on) }
     func relayListUsage() throws -> [RelayListUsage] { try device.relayListUsage() }
@@ -839,6 +840,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         guard fakeNodes else { return try device.refreshNodeInfo(id: id) }
         if id == Self.nodeIds[1] { throw BarkingError.Network(detail: "unreachable") }
         return try fakeDetail(id)
+    }
+    func checkAddedNode(id: String) throws -> NodeDetail {
+        guard rescueResult == nil, !fakeNodes else { return try refreshNodeInfo(id: id) }
+        return try device.checkAddedNode(id: id)
     }
     func removeNode(id: String) throws {
         guard fakeNodes else { return try device.removeNode(id: id) }

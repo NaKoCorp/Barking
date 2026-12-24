@@ -595,6 +595,55 @@ extension NetworkModelTests {
         XCTAssertEqual(m.status, .unreachable)
     }
 
+    /// Another network: what the relays did on the last one says nothing of
+    /// this one, until the next test. A relay may still be scanned.
+    func testAnotherNetworkDropsTheClaimAndKeepsTheScan() async {
+        let d = silentDevice(.relaysSilent)
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertEqual(m.notice, .relaysSilent)
+        XCTAssertTrue(m.offersScan)
+        let seen = Seen(await core.changes)
+        network.change()
+        let told = await eventually { seen.all.contains(.network) }
+        XCTAssertTrue(told, "the tab reads again")
+        await m.syncStarted()
+        XCTAssertNil(m.notice)
+        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertTrue(m.offersScan)
+        XCTAssertEqual(d.syncCalls, 1, "no sync without a return online")
+        // A rescue that tests nothing proves nothing either.
+        d.rescueResult = .notTested
+        await m.syncNow()
+        XCTAssertNil(m.notice)
+        XCTAssertTrue(m.offersScan)
+        d.rescueResult = .relaysSilent
+        await m.syncNow()
+        XCTAssertEqual(m.notice, .relaysSilent)
+        d.summary = Self.summary(up: true)
+        await m.syncNow()
+        XCTAssertFalse(m.offersScan)
+    }
+
+    /// The network changed while the rescue ran: it tested the last one.
+    func testARescueAcrossTwoNetworksClaimsNothing() async {
+        let d = silentDevice(.relaysSilent)
+        d.rescueDelay = 0.3
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        let sync = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        network.change()
+        _ = await sync.value
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertNil(m.notice)
+        XCTAssertTrue(m.offersScan)
+    }
+
     /// The network is back: "No internet connection" goes, and the tab says
     /// what the sync started at once found.
     func testBackOnlineTakesTheOfflineMessageAway() async {
@@ -700,7 +749,7 @@ extension NetworkModelTests {
         XCTAssertEqual(check, .answers, "whatever the sync says")
         XCTAssertEqual(m.addCheck, .answers)
         XCTAssertEqual(d.addedNodes, ["\(Self.id)@\(Self.addr)"])
-        XCTAssertEqual(d.nodeCalls, ["refresh:\(Self.id)"])
+        XCTAssertEqual(d.nodeCalls, ["check:\(Self.id)"], "the next sync starts with it")
         XCTAssertEqual(d.syncCalls, 1, "a sync follows")
         XCTAssertEqual(kept, 1, "said kept before the sync")
         XCTAssertEqual(d.rescues.map(\.manual), [true])
@@ -800,7 +849,7 @@ extension NetworkModelTests {
         XCTAssertNil(m.listWeb, "not read yet")
         await m.load()
         XCTAssertEqual(m.listWeb, true)
-        await m.setListWeb(false)
+        await m.setListWeb(false).value
         XCTAssertEqual(m.listWeb, false)
         XCTAssertFalse(m.listWebNotSaved)
         XCTAssertFalse(d.listWeb, "the core holds it")
@@ -816,11 +865,41 @@ extension NetworkModelTests {
         let m = NetworkModel(core: service(d))
         await m.load()
         d.listWebError = BarkingError.Storage(detail: "busy")
-        await m.setListWeb(false)
+        await m.setListWeb(false).value
         XCTAssertEqual(m.listWeb, true)
         XCTAssertTrue(m.listWebNotSaved)
         d.listWebError = nil
-        await m.setListWeb(false)
+        await m.setListWeb(false).value
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+    }
+
+    /// Stores the first change of the switch after the second.
+    private final class LateFirstRunner: CallRunner, @unchecked Sendable {
+        private let lock = NSLock()
+        private var changes = 0
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            let first = lock.withLock { () -> Bool in
+                if name == "list-web-set" { changes += 1; return changes == 1 }
+                return false
+            }
+            if first { try? await Task.sleep(for: .milliseconds(200)) }
+            return try body()
+        }
+    }
+
+    /// Quick taps: the core ends with the last one, whatever each takes, and
+    /// a read meanwhile does not put the switch back.
+    func testQuickTapsKeepTheLastChoice() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: CoreService(device: d, runner: LateFirstRunner()))
+        await m.load()
+        let taps = [true, false].map { m.setListWeb($0) }
+        XCTAssertEqual(m.listWeb, false, "shown at once")
+        await m.load()
+        XCTAssertEqual(m.listWeb, false)
+        for tap in taps { await tap.value }
+        XCTAssertFalse(d.listWeb)
         XCTAssertEqual(m.listWeb, false)
         XCTAssertFalse(m.listWebNotSaved)
     }

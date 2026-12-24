@@ -35,7 +35,11 @@ struct NetworkView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         internetCard
-                        if let trouble = model.notice { troubleBlock(trouble).padding(.top, Space.s1) }
+                        if let trouble = model.notice { troubleBanner(trouble).padding(.top, Space.s1) }
+                        if model.offersScan {
+                            SecondaryButton("Scan a relay QR code") { scanningRelay = true }
+                                .accessibilityIdentifier("network.scan")
+                        }
                         syncCard.padding(.top, Space.s3)
                         // 24 pt above a section label, 8 below (U-14).
                         SectionLabel("Internet relays").padding(.top, Space.section - Space.s2)
@@ -158,21 +162,14 @@ struct NetworkView: View {
         if let text { AccessibilityNotification.Announcement(text).post() }
     }
 
-    /// Why no relay answers, then what can be done about it. The scan only
-    /// when the relays are at fault, and after another try.
-    private func troubleBlock(_ trouble: NetworkModel.Trouble) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Banner(kind: .warning, verbatim: trouble.text(bundle: .strings(for: locale), locale: locale),
-                   action: trouble == .offline ? nil : Banner.Action(label: "Try again", hint: "Syncs again") {
-                       guard !model.syncing else { return }
-                       Task { await model.syncNow() }
-                   })
-                .accessibilityIdentifier("network.trouble")
-            if model.offersScan {
-                SecondaryButton("Scan a relay QR code") { scanningRelay = true }
-                    .accessibilityIdentifier("network.scan")
-            }
-        }
+    /// Why no relay answers, and another try.
+    private func troubleBanner(_ trouble: NetworkModel.Trouble) -> some View {
+        Banner(kind: .warning, verbatim: trouble.text(bundle: .strings(for: locale), locale: locale),
+               action: trouble == .offline ? nil : Banner.Action(label: "Try again", hint: "Syncs again") {
+                   guard !model.syncing else { return }
+                   Task { await model.syncNow() }
+               })
+            .accessibilityIdentifier("network.trouble")
     }
 
     /// Pending packets, "Sync now" (loading while it runs), then what the
@@ -293,7 +290,7 @@ struct NetworkView: View {
         let text = Text(verbatim: NetworkModel.listWebText(bundle: .strings(for: locale), locale: locale))
         return VStack(alignment: .leading, spacing: Space.s2) {
             FormCard {
-                Toggle(isOn: Binding(get: { model.listWeb ?? true }, set: { on in Task { await model.setListWeb(on) } })) {
+                Toggle(isOn: Binding(get: { model.listWeb ?? true }, set: { model.setListWeb($0) })) {
                     Text("Backup relay list").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
                 }
                 .tint(Color.toggleOn)
