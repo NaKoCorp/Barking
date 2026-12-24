@@ -214,3 +214,39 @@
 
 /* Contacts backup: going on without it. */
 "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days." = "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days.";
+
+/* The network: its state, what waits, its relays. */
+"The network answers" = "The network answers";
+"No relay answers" = "No relay answers";
+"Syncing…" = "Syncing…";
+"No relay" = "No relay";
+"No relay in use" = "No relay in use";
+"Relays unavailable" = "Relays unavailable";
+"last try %@" = "last try %@";
+"Your messages wait here. Barking tries again on its own while the app is open." = "Your messages wait here. Barking tries again on its own while the app is open.";
+"Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone.";
+"See all ›" = "See all ›";
+"Opens what waits." = "Opens what waits.";
+"Nothing waits on this iPhone" = "Nothing waits on this iPhone";
+"Everything has gone out." = "Everything has gone out.";
+"What waits could not be read" = "What waits could not be read";
+"Reading what waits…" = "Reading what waits…";
+"waiting for %@" = "waiting for %@";
+"expired" = "expired";
+"Relays in use · %lld" = "Relays in use · %lld";
+"Technical details" = "Technical details";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"waiting" = "waiting";
+"Your iPhone, without a relay." = "Your iPhone, without a relay.";
+"Your iPhone. Its relays could not be read yet." = "Your iPhone. Its relays could not be read yet.";
+"The network answered at the last sync." = "The network answered at the last sync.";
+"The network did not answer at the last sync." = "The network did not answer at the last sync.";
+"Not synced yet." = "Not synced yet.";
+"A sync is running." = "A sync is running.";
+"Nothing waits." = "Nothing waits.";
+"latency not measured yet" = "latency not measured yet";
+"New relay" = "New relay";
+"Good reliability" = "Good reliability";
+"Fair reliability" = "Fair reliability";
+"Weak reliability" = "Weak reliability";

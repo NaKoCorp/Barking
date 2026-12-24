@@ -2,7 +2,7 @@ import XCTest
 @testable import Barking
 @testable import BarkingKit
 
-/// The "Internet relays" list (node transparency spec §7.1, §7.3): the
+/// The relays of the Network page (node transparency spec §7.1, §7.3): the
 /// words and sentences of `NodeLabels`, the split between nodes in use and
 /// the others, and "Restore the default nodes".
 @MainActor
@@ -60,7 +60,7 @@ final class NodeListTests: XCTestCase {
                     for latency in [nil, UInt32(38)] {
                         let row = NodeLabels.Row(node(Self.idA, reliability: r, latency: latency, origin: o, subs: 3),
                                                  now: now, lang: l)
-                        let texts = [row.country, row.name, row.status.text, row.idLine, row.verdict?.text ?? "",
+                        let texts = [row.name, row.reliability, row.place, row.verdict?.text ?? "",
                                      row.extras ?? "", row.accessibilityLabel]
                         for t in texts {
                             XCTAssertFalse(t.contains("%"), "\(code) \(r) \(String(describing: o)): \(t)")
@@ -72,16 +72,14 @@ final class NodeListTests: XCTestCase {
         }
     }
 
-    /// The sketch of §7.1: country in ISO code, host, status and latency,
-    /// short id and address, verdict · wakes · subscriptions.
+    /// Host and reliability, country in ISO code and latency, verdict ·
+    /// wakes · subscriptions.
     func testRowFollowsTheSketch() throws {
         let fr = try lang("fr")
         let row = NodeLabels.Row(node(Self.idA, origin: ovh(), subs: 3), now: now, lang: fr)
-        XCTAssertEqual(row.country, "FR")
         XCTAssertEqual(row.name, "OVH SAS")
-        XCTAssertEqual(row.status.state, .ok)
-        XCTAssertEqual(flat(row.status.text), "bonne · 38 ms")
-        XCTAssertEqual(row.idLine, "AAAAAA…AXQ · 51.38.12.4:7700")
+        XCTAssertEqual(row.reliability, "bonne")
+        XCTAssertEqual(flat(row.place), "FR · 38 ms · rapide")
         XCTAssertEqual(row.verdict?.state, .ok)
         // The network and the country are checked, not the name (free text).
         XCTAssertEqual(row.verdict?.text, "réseau et pays vérifiés")
@@ -98,11 +96,9 @@ final class NodeListTests: XCTestCase {
     func testRowWithoutOrigin() throws {
         let en = try lang("en")
         let row = NodeLabels.Row(node(Self.idA, reliability: .new, latency: nil), now: now, lang: en)
-        XCTAssertEqual(row.country, NodeLabels.noCountry)
         XCTAssertEqual(row.name, "AAAAAA…AXQ")
-        XCTAssertEqual(row.idLine, "51.38.12.4:7700", "the short id once")
-        XCTAssertEqual(row.status.state, .checking)
-        XCTAssertEqual(row.status.text, "new")
+        XCTAssertEqual(row.reliability, "new")
+        XCTAssertEqual(row.place, "\(NodeLabels.noCountry) · latency not measured yet")
         XCTAssertNil(row.verdict)
         XCTAssertNil(row.extras)
     }
@@ -316,27 +312,29 @@ final class NodeListTests: XCTestCase {
     /// A failed sync on opening is said as such.
     func testAppearSaysAFailedSync() async {
         let d = FakeDevice()
+        d.nodeList = [node("G1")]
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = make(d)
         await m.appear()
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
         XCTAssertEqual(m.result, .unreachable(waiting: 0))
     }
 
-    /// A sync started elsewhere shows as "Checking…" until it ends.
+    /// A sync started elsewhere shows as "Syncing…" until it ends.
     func testSyncStartedElsewhereShows() async {
         let d = FakeDevice()
         d.syncDelay = 0.5
+        d.nodeList = [node("G1")]
         let core = CoreService(device: d, runner: DirectRunner())
         let m = NetworkModel(core: core)
         let changes = await core.changes
         let sync = Task.detached { _ = await core.sync(reason: .timer) }
         for await change in changes where change == .syncStarted { break }
         await m.syncStarted()
-        XCTAssertEqual(m.status, .checking)
+        XCTAssertEqual(m.state, .syncing)
         await sync.value
         await m.load()
-        XCTAssertNotEqual(m.status, .checking)
+        XCTAssertEqual(m.state, .answered)
     }
 
     func testResetLinkHiddenWithoutDismissed() async {

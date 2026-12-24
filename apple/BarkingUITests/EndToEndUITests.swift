@@ -31,7 +31,10 @@ final class EndToEndUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.tabBars.buttons["Network"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Network"].tap()
-        app.buttons["+ Add a relay"].tap()
+        // Without a relay the page offers to add one; with one, the card does.
+        let first = app.buttons["network.add"], more = app.buttons["+ Add a relay"]
+        XCTAssertTrue(app.staticTexts["network.state"].waitForExistence(timeout: 10))
+        (first.waitForExistence(timeout: 5) ? first : more).tap()
         let node = env["BARKING_E2E_NODE"]!.split(separator: "@").map(String.init)
         let id = app.textFields["relay.id"]
         XCTAssertTrue(id.waitForExistence(timeout: 5))
@@ -44,7 +47,7 @@ final class EndToEndUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["added by hand"].waitForExistence(timeout: 10))
         // Opening the tab synced already (no sync yet); this one reaches the node.
         app.buttons["Sync now"].tap()
-        XCTAssertTrue(says(app, "Reachable").waitForExistence(timeout: 20))
+        XCTAssertTrue(says(app, "The network answers").waitForExistence(timeout: 20))
         snap(app, "network-reachable")
     }
 
@@ -54,7 +57,7 @@ final class EndToEndUITests: XCTestCase {
         app.launch()
         app.tabBars.buttons["Network"].tap()
         app.buttons["Sync now"].tap()
-        XCTAssertTrue(says(app, "Reachable").waitForExistence(timeout: 20))
+        XCTAssertTrue(says(app, "The network answers").waitForExistence(timeout: 20))
         app.tabBars.buttons["Chats"].tap()
         openChat(app, "Alice")
         XCTAssertTrue(app.staticTexts["hello from the Mac"].waitForExistence(timeout: 30))

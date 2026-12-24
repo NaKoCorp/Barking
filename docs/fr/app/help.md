@@ -23,9 +23,9 @@ Pas encore. En attendant, l'app se compile depuis les sources sur un Mac avec Xc
 
 Aucun relais n'a répondu lors de la dernière synchronisation. Vos messages ne sont pas perdus : ils attendent sur votre iPhone et partent dès qu'un relais répond. Vérifiez votre connexion, puis ouvrez l'onglet Réseau et touchez **Synchroniser**. Voir [Réseau](network.md).
 
-### L'onglet Réseau affiche « Aucun relais. »
+### L'onglet Réseau affiche « Aucun relais »
 
-L'app ne connaît aucun relais. Une version compilée peut arriver avec des relais déjà listés ; celle-ci n'en a pas. Ajoutez-en un à la main avec **+ Ajouter un relais**, ou ouvrez un lien de relais qu'on vous a partagé. Voir [Ajouter un relais](network.md#ajouter-un-relais).
+L'app ne connaît aucun relais. Une version compilée peut arriver avec des relais déjà listés ; celle-ci n'en a pas. Ajoutez-en un à la main avec **Ajouter un relais**, ou ouvrez un lien de relais qu'on vous a partagé. Voir [Ajouter un relais](network.md#ajouter-un-relais).
 
 ### Mon message reste En attente
 

@@ -78,7 +78,7 @@ final class SyncReadsTests: XCTestCase {
         XCTAssertEqual(model.blockedCount, 1)
         XCTAssertTrue(model.loaded)
         XCTAssertFalse(model.loadFailed)
-        XCTAssertEqual(model.status, .checking, "the launch sync shows as running")
+        XCTAssertEqual(model.state, .syncing, "the launch sync shows as running")
 
         let blocked = BlockedNodesModel(core: core)
         let listed = Date()

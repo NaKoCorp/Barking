@@ -49,7 +49,6 @@
 "Identity" = "Identité";
 "Import a card" = "Importer une carte";
 "Import a card from the clipboard" = "Importer une carte depuis le presse-papiers";
-"Internet relays" = "Relais Internet";
 "Language" = "Langue";
 "Later" = "Plus tard";
 "Light" = "Clair";
@@ -71,7 +70,6 @@
 "No chats yet" = "Aucune discussion";
 "No phone number" = "Aucun numéro de téléphone";
 "No relay reachable." = "Aucun relais joignable.";
-"No relay yet. Until public relays exist, add one by hand." = "Aucun relais. Tant qu’il n’existe pas de relais publics, ajoute-en un à la main.";
 "Node" = "Nœud";
 "None" = "Aucun";
 "OK" = "OK";
@@ -81,7 +79,6 @@
 "Paste a relay link" = "Coller un lien de relais";
 "Paste the 24 words" = "Coller les 24 mots";
 "Prepare my card" = "Préparer ma carte";
-"Reachable" = "Joignable";
 "Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you." = "Lis les chiffres à voix haute, en personne ou lors d’un appel de confiance. S’ils sont identiques, personne ne s’est glissé entre toi et ce contact.";
 "Recover with 24 words" = "Restaurer avec 24 mots";
 "Recovery phrase not confirmed" = "Phrase de récupération non confirmée";
@@ -327,8 +324,6 @@
 "Opens the 3-word check." = "Ouvre la vérification des 3 mots.";
 "Check three words while you still have your copy." = "Vérifie trois mots tant que tu as ta copie.";
 "Opens the safety code." = "Ouvre le code de sécurité";
-"Unreachable · nothing is lost" = "Injoignable · rien n’est perdu";
-"Checking…" = "Vérification…";
 "Up to date" = "À jour";
 "Still unreachable · nothing waits" = "Toujours injoignable · rien en attente";
 "%lld KB" = "%lld Ko";
@@ -441,7 +436,6 @@
 /* Lot M §6.6, §7.3, §7.4: Pending (the plurals are in the stringsdict) */
 "Select" = "Sélectionner";
 "Done" = "OK";
-"Nothing pending" = "Rien en attente";
 "None of your messages are waiting." = "Aucun de tes messages n’attend.";
 "%lld h" = "%lld h";
 "%lld min" = "%lld min";
@@ -1385,3 +1379,39 @@
 "Limit: a relay run by someone else may keep more." = "Limite : un relais géré par quelqu’un d’autre peut garder plus.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Ni les nœuds, ni le relais de réveil, ni Apple ne voient l’expéditeur ou le contenu.";
 "Who sees what ›" = "Qui voit quoi ›";
+
+/* The network: its state, what waits, its relays. */
+"The network answers" = "Le réseau répond";
+"No relay answers" = "Aucun relais ne répond";
+"Syncing…" = "Synchronisation…";
+"No relay" = "Aucun relais";
+"No relay in use" = "Aucun relais utilisé";
+"Relays unavailable" = "Relais indisponibles";
+"last try %@" = "dernier essai %@";
+"Your messages wait here. Barking tries again on its own while the app is open." = "Tes messages attendent ici. Barking réessaie seul tant que l’app est ouverte.";
+"Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking a besoin d’au moins un relais pour envoyer et recevoir. D’ici là, tes messages restent sur cet iPhone.";
+"See all ›" = "Tout voir ›";
+"Opens what waits." = "Ouvre ce qui attend.";
+"Nothing waits on this iPhone" = "Rien n’attend sur cet iPhone";
+"Everything has gone out." = "Tout est parti.";
+"What waits could not be read" = "Impossible de lire ce qui attend";
+"Reading what waits…" = "Lecture de ce qui attend…";
+"waiting for %@" = "attend depuis %@";
+"expired" = "expiré";
+"Relays in use · %lld" = "Relais utilisés · %lld";
+"Technical details" = "Détails techniques";
+"Expanded" = "Déplié";
+"Collapsed" = "Replié";
+"waiting" = "en attente";
+"Your iPhone, without a relay." = "Ton iPhone, sans relais.";
+"Your iPhone. Its relays could not be read yet." = "Ton iPhone. Ses relais n’ont pas encore pu être lus.";
+"The network answered at the last sync." = "Le réseau a répondu à la dernière synchro.";
+"The network did not answer at the last sync." = "Le réseau n’a pas répondu à la dernière synchro.";
+"Not synced yet." = "Pas encore synchronisé.";
+"A sync is running." = "Une synchro est en cours.";
+"Nothing waits." = "Rien n’attend.";
+"latency not measured yet" = "latence pas encore mesurée";
+"New relay" = "Nouveau relais";
+"Good reliability" = "Bonne fiabilité";
+"Fair reliability" = "Fiabilité moyenne";
+"Weak reliability" = "Fiabilité fragile";

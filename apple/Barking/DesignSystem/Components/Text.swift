@@ -216,8 +216,8 @@ struct StatusDot: View {
             Tag("verified", style: .ok)
             Tag("Remove", style: .danger)
         }
-        StatusDot(.ok, label: "Reachable")
-        StatusDot(.waiting, label: "Unreachable · nothing is lost")
+        StatusDot(.ok, label: "Verified")
+        StatusDot(.waiting, label: "Unreachable right now · last known details")
         StatusDot(.checking, label: "Not synced yet")
         StatusDot(.down, label: "Do not trust this contact until you meet")
     }

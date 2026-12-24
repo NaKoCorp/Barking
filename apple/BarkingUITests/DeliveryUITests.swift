@@ -271,35 +271,35 @@ final class DeliveryUITests: XCTestCase {
 
     // MARK: Pending (§6.6)
 
-    /// "N packets pending" on the Network screen, once loaded: the row reads
-    /// "Nothing pending" until the screen has read the count.
-    private func networkCount(_ app: XCUIApplication) -> Int {
-        let row = app.buttons["network.pending"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertTrue(row.waitUntil({ (Int($0.label.prefix { $0.isNumber }) ?? 0) > 0 }), "count not loaded: \(row.label)")
-        return Int(row.label.prefix { $0.isNumber }) ?? 0
+    /// What waits as the Network screen says it: the messages, whose number
+    /// opens Pending, and under them the packets of the sync.
+    private func networkCounts(_ app: XCUIApplication) -> [Int] {
+        [app.buttons["network.pending"], app.staticTexts["network.pending.sync"]].map { line in
+            line.exists ? Int(line.label.prefix { $0.isNumber }) ?? 0 : 0
+        }
     }
 
-    /// The packets the Pending screen lists: both section titles.
-    private func screenCount(_ app: XCUIApplication) -> Int {
+    /// The messages and the packets of the sync, in the section titles of
+    /// the Pending screen.
+    private func screenCounts(_ app: XCUIApplication) -> [Int] {
         func n(_ prefix: String) -> Int {
             let t = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
             guard t.exists else { return 0 }
-            return Int(t.label.split(separator: "·").last?.filter(\.isNumber) ?? "") ?? 0
+            return Int(t.label.split(separator: "·")[1].filter(\.isNumber)) ?? 0
         }
-        return n("Your messages ·") + n("Sync ·")
+        return [n("Your messages ·"), n("Sync ·")]
     }
 
-    /// Back to Network, its count against the screen, then Pending again.
+    /// Back to Network, its counts against the screen, then Pending again.
     private func assertCountsAgree(_ app: XCUIApplication, _ step: String,
                                    file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sync ·")).firstMatch
             .waitForExistence(timeout: 5), step, file: file, line: line)
-        let screen = screenCount(app)
+        let screen = screenCounts(app)
         app.navigationBars.buttons.firstMatch.tap()
         let row = app.buttons["network.pending"]
-        XCTAssertTrue(row.waitUntil({ Int($0.label.prefix { $0.isNumber }) == screen }),
-                      "\(step): Network says \"\(row.label)\", the screen \(screen)", file: file, line: line)
+        XCTAssertTrue(row.waitUntil({ _ in self.networkCounts(app) == screen }),
+                      "\(step): Network says \(networkCounts(app)), the screen \(screen)", file: file, line: line)
         row.tap()
         XCTAssertTrue(app.navigationBars["Pending"].waitForExistence(timeout: 5), file: file, line: line)
     }
@@ -314,12 +314,15 @@ final class DeliveryUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.tabBars.buttons["Network"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Network"].tap()
-        let before = networkCount(app)
+        XCTAssertTrue(app.buttons["network.pending"].waitUntil({ _ in self.networkCounts(app)[0] == 2 }), "the messages are not counted")
+        // The page is opened in front of others: who, never what.
+        XCTAssertFalse(any(app, containing: Seeded.pending).exists, "the text of a message on Network")
+        let before = networkCounts(app)
         app.buttons["network.pending"].tap()
         XCTAssertTrue(app.navigationBars["Pending"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Sam, \(Seeded.pending)"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Sam, \(Seeded.notDelivered)"].exists)
-        XCTAssertEqual(screenCount(app), before, "Network and Pending agree")
+        XCTAssertEqual(screenCounts(app), before, "Network and Pending agree")
         assertCountsAgree(app, "opened")
 
         // Selection: "Cancel all" hides, "Delete (n)" follows, "Done" ends it.
@@ -341,7 +344,9 @@ final class DeliveryUITests: XCTestCase {
 
         // Cancel all: only the messages; the sync packets stay.
         let cancelAll = app.buttons["pending.cancelAll"]
-        XCTAssertTrue(cancelAll.waitForExistence(timeout: 5))
+        // Under the sky it is past the first screen of a small iPhone.
+        for _ in 0..<4 where !(cancelAll.waitForExistence(timeout: 2) && cancelAll.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(cancelAll.waitUntilStill())
         XCTAssertTrue(cancelAll.label.hasPrefix("Cancel all · 1"), cancelAll.label)
         cancelAll.tap()
         XCTAssertTrue(app.staticTexts["Cancel 1 message?"].waitForExistence(timeout: 5))
@@ -364,8 +369,9 @@ final class DeliveryUITests: XCTestCase {
         XCTAssertTrue(sync.waitForExistence(timeout: 5), "the sync section")
         // The launch sync found no network (this world has none): said here,
         // without a pull (§6.6).
-        XCTAssertTrue(any(app, containing: "Unreachable · nothing is lost").waitForExistence(timeout: 10),
-                      "the offline line after the launch sync")
+        let sky = app.images["network.sky"]
+        XCTAssertTrue(sky.waitUntil({ $0.exists && self.value($0).contains("The network did not answer at the last sync.") }),
+                      "the network after the launch sync")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Your card")).firstMatch.exists,
                        "a sync row is not a button")
         sync.swipeLeft()
@@ -391,7 +397,8 @@ final class DeliveryUITests: XCTestCase {
         app.tabBars.buttons["Network"].tap()
         let row = app.buttons["network.pending"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertEqual(row.label, "Nothing pending")
+        XCTAssertTrue(row.waitUntil({ $0.label == "Nothing waits on this iPhone" }), row.label)
+        XCTAssertTrue(app.staticTexts["Everything has gone out."].exists)
         row.tap()
         XCTAssertTrue(any(app, containing: "Nothing pending. Everything has gone out.").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["pending.select"].exists)

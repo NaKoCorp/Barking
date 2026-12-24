@@ -43,6 +43,24 @@ final class PendingModel {
         /// Part of it may have left: it left, or a deposit was tried. The
         /// texts never say its contact will not receive it (§14.1).
         var mayHaveLeft: Bool { devicesLeft + devicesTried > 0 }
+
+        /// The next to expire first, the id breaks a tie.
+        static func sorted(_ messages: [PendingMessage]) -> [Row] {
+            messages.map(Row.init).sorted {
+                $0.expiresAt != $1.expiresAt ? $0.expiresAt < $1.expiresAt : $0.id < $1.id
+            }
+        }
+
+        static let lifeDots = 14
+
+        /// The dots left of its life, from its sealing to its expiry: all of
+        /// them when sealed, one until the end, none after.
+        func dotsLeft(now: Date) -> Int {
+            let left = expiresAt.timeIntervalSince(now), life = expiresAt.timeIntervalSince(sealedAt)
+            guard left > 0 else { return 0 }
+            guard left < life else { return Self.lifeDots }
+            return max(1, Int((left / life * Double(Self.lifeDots)).rounded(.up)))
+        }
     }
 
     /// One line of the "Sync" section: a sort of packet, in numbers.
@@ -77,9 +95,11 @@ final class PendingModel {
     struct Meta: Equatable {
         /// "2 h ago".
         let ago: String
-        /// "expires in 22 h".
+        /// The same as "waiting for 2 h".
+        let waited: String
+        /// "expires in 22 h", or "expired" once it has.
         let expires: String
-        /// Under two hours left: the expiry in `warnFg`, with the triangle.
+        /// Under a day left: the expiry in `warnFg`, with the triangle.
         let warn: Bool
         /// "already left for 1 of their 2 devices", when a part left.
         let left: String?
@@ -118,8 +138,8 @@ final class PendingModel {
 
     typealias Notice = ConversationModel.Notice
 
-    /// Under this much time left, the expiry warns (§6.6).
-    static let warnBelow: TimeInterval = 7_200
+    /// Under this much time left, the expiry warns: a day, enough to act.
+    nonisolated static let warnBelow: TimeInterval = 86_400
 
     private let core: CoreService
     private(set) var phase: Phase = .loading
@@ -127,14 +147,14 @@ final class PendingModel {
     private(set) var readFailed = false
     private(set) var messages: [Row] = []
     private(set) var sync: [SyncRow] = []
+    /// What was read, for the drawing; nil until then.
+    private(set) var packets: PendingPackets?
     /// Ids of the selected messages; only rows of "Your messages".
     private(set) var selection: Set<Int64> = []
     /// The selection mode. Leaving it forgets the selection.
     var selecting = false {
         didSet { if !selecting { selection = [] } }
     }
-    /// The last sync found no network (§6.6 banner).
-    private(set) var unreachable = false
     /// Rows whose deletion is running (§9: dimmed, a spinner for the icon).
     private(set) var deleting: Set<Int64> = []
     /// A warning or a correction above the list (§6.6, §6.7).
@@ -189,12 +209,7 @@ final class PendingModel {
     private func read() async {
         do {
             let packets = try await core.pendingPackets()
-            let up = await core.lastSync?.networkUp
-            messages = packets.messages.map(Row.init).sorted {
-                $0.expiresAt != $1.expiresAt ? $0.expiresAt < $1.expiresAt : $0.id < $1.id
-            }
-            sync = Self.merged(packets.sync)
-            unreachable = up == false
+            show(packets)
             // A message that left the queue (deposited during a sync) leaves the selection.
             selection.formIntersection(messages.map(\.id))
             if messages.isEmpty { selecting = false }
@@ -205,6 +220,12 @@ final class PendingModel {
             if phase != .loaded { phase = .failed }
             readFailed = true
         }
+    }
+
+    private func show(_ packets: PendingPackets) {
+        self.packets = packets
+        messages = Row.sorted(packets.messages)
+        sync = Self.merged(packets.sync)
     }
 
     /// One row per kind, in a fixed order, the empty ones absent.
@@ -397,12 +418,15 @@ final class PendingModel {
     /// The line under a message: how long ago, how long left (rounded up to
     /// the minute, so it never promises more than there is), and where a part
     /// of it already went.
-    static func meta(for row: Row, now: Date, bundle: Bundle = .main, locale: Locale = .current) -> Meta {
-        /// "2 h", "5 min": hours from an hour on, otherwise minutes, at least one.
+    nonisolated static func meta(for row: Row, now: Date, bundle: Bundle = .main, locale: Locale = .current) -> Meta {
+        /// "6 d", "2 h", "5 min": days from two on, hours from one on,
+        /// otherwise minutes, at least one.
         func duration(_ seconds: TimeInterval, up: Bool) -> String {
             let minutes = max(1, Int(up ? (seconds / 60).rounded(.up) : (seconds / 60).rounded(.down)))
-            return minutes >= 60
-                ? String(localized: "\(minutes / 60) h", bundle: bundle, locale: locale)
+            let hours = minutes / 60
+            if hours >= 48 { return String(localized: "\(hours / 24) d", bundle: bundle, locale: locale) }
+            return hours > 0
+                ? String(localized: "\(hours) h", bundle: bundle, locale: locale)
                 : String(localized: "\(minutes) min", bundle: bundle, locale: locale)
         }
         let ago = duration(now.timeIntervalSince(row.sealedAt), up: false)
@@ -411,7 +435,10 @@ final class PendingModel {
             ? String(localized: "already left for \(row.devicesLeft) of \(row.devices) devices", bundle: bundle, locale: locale)
             : nil
         return Meta(ago: String(localized: "\(ago) ago", bundle: bundle, locale: locale),
-                    expires: String(localized: "expires in \(duration(remaining, up: true))", bundle: bundle, locale: locale),
+                    waited: String(localized: "waiting for \(ago)", bundle: bundle, locale: locale),
+                    expires: remaining > 0
+                        ? String(localized: "expires in \(duration(remaining, up: true))", bundle: bundle, locale: locale)
+                        : String(localized: "expired", bundle: bundle, locale: locale),
                     warn: remaining < warnBelow, left: left)
     }
 
@@ -441,12 +468,8 @@ final class PendingModel {
 #if DEBUG
 extension PendingModel {
     /// Previews and renders: the screen as if loaded.
-    func preload(_ packets: PendingPackets, unreachable: Bool = false) {
-        messages = packets.messages.map(Row.init).sorted {
-            $0.expiresAt != $1.expiresAt ? $0.expiresAt < $1.expiresAt : $0.id < $1.id
-        }
-        sync = Self.merged(packets.sync)
-        self.unreachable = unreachable
+    func preload(_ packets: PendingPackets) {
+        show(packets)
         phase = .loaded
     }
 

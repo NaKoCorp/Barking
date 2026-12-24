@@ -202,6 +202,22 @@ struct SkyDrawing: Equatable, Sendable {
     /// Whole, so that the rounding of a date never holds a dot back one step.
     static func milliseconds(_ seconds: TimeInterval) -> Double { (seconds * 1000).rounded() }
 
+    /// The cells between two others, both included (Bresenham), as the paths
+    /// of the scene files are drawn.
+    static func line(from start: Place, to end: Place) -> [Place] {
+        let (dx, dy) = (abs(end.x - start.x), -abs(end.y - start.y))
+        let (sx, sy) = (start.x < end.x ? 1 : -1, start.y < end.y ? 1 : -1)
+        var (x, y, error) = (start.x, start.y, dx + dy)
+        var line: [Place] = []
+        while true {
+            line.append(Place(x: x, y: y))
+            if x == end.x, y == end.y { return line }
+            let twice = 2 * error
+            if twice >= dy { error += dy; x += sx }
+            if twice <= dx { error += dx; y += sy }
+        }
+    }
+
     // MARK: Stars
 
     private func star(x: Int, y: Int) -> SkyKind? {

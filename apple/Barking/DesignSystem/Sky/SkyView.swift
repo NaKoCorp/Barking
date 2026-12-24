@@ -86,6 +86,8 @@ struct SkyPlayer<ID: Equatable>: View {
     var pose: String?
     var waits = false
     var gap: CGFloat = 0
+    /// Runs along the paths for as long as it is given and the sky is seen.
+    var light: SkyLight?
     var onEnd: () -> Void = {}
 
     @Environment(\.locale) private var locale
@@ -153,6 +155,7 @@ struct SkyPlayer<ID: Equatable>: View {
                 SkyPicture(drawing: drawing, time: time, play: play, plates: plates, mascot: mascot, pose: pose)
                     .onChange(of: time == .infinity, initial: true) { _, ended in if ended { onEnd() } }
             }
+            .overlay { if let light, stage.runs { SkyLightView(light: light, cols: drawing.cols) } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityValue(description)
@@ -254,6 +257,45 @@ struct SkyCanvas: View {
         }
         .frame(height: CGFloat(drawing.rows) * DotSky.pitch)
         .background(Color.surface, ignoresSafeAreaEdges: [])
+    }
+}
+
+/// A light that runs along paths, over a drawing that does not move: an
+/// activity, not a message, which would be a block.
+struct SkyLight: Equatable {
+    /// Its length, and from one to the next, in cells. A dot lights about
+    /// twice a second: never a flash.
+    static let length = 3, period = 12
+
+    let paths: [[SkyDrawing.Place]]
+
+    /// The dots lit at a step: each step moves them one cell on.
+    func dots(step: Int) -> [SkyDrawing.Dot] {
+        var places = Set<SkyDrawing.Place>()
+        for path in paths {
+            for (i, place) in path.enumerated() where ((step - i) % Self.period + Self.period) % Self.period < Self.length {
+                places.insert(place)
+            }
+        }
+        return places.map { SkyDrawing.Dot(x: $0.x, y: $0.y, kind: .message) }
+    }
+}
+
+private struct SkyLightView: View {
+    let light: SkyLight
+    /// Of the drawing under it.
+    let cols: Int
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: DotSky.dotStep)) { context in
+            let step = Int((context.date.timeIntervalSinceReferenceDate / DotSky.dotStep).rounded())
+            Canvas { canvas, size in
+                let left = SkyDrawing.left(cols: Int(size.width / DotSky.pitch), of: cols)
+                canvas.draw(light.dots(step: step), left: CGFloat(left), contrast: contrast)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

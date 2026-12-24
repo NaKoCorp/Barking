@@ -50,22 +50,6 @@
 			<string>%lld of 8 devices</string>
 		</dict>
 	</dict>
-	<key>%lld packets pending</key>
-	<dict>
-		<key>NSStringLocalizedFormatKey</key>
-		<string>%#@n@</string>
-		<key>n</key>
-		<dict>
-			<key>NSStringFormatSpecTypeKey</key>
-			<string>NSStringPluralRuleType</string>
-			<key>NSStringFormatValueTypeKey</key>
-			<string>lld</string>
-			<key>one</key>
-			<string>%lld packet pending</string>
-			<key>other</key>
-			<string>%lld packets pending</string>
-		</dict>
-	</dict>
 	<key>%lld unread</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>
@@ -1199,6 +1183,113 @@
 			<string>%lld other</string>
 			<key>other</key>
 			<string>%lld others</string>
+		</dict>
+	</dict>
+	<key>%lld sync packets, sent on their own</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld sync packet, sent on its own</string>
+			<key>other</key>
+			<string>%lld sync packets, sent on their own</string>
+		</dict>
+	</dict>
+	<key>+ %lld others</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>+ %lld other</string>
+			<key>other</key>
+			<string>+ %lld others</string>
+		</dict>
+	</dict>
+	<key>Your iPhone and %lld relays.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>Your iPhone and %lld relay.</string>
+			<key>other</key>
+			<string>Your iPhone and %lld relays.</string>
+		</dict>
+	</dict>
+	<key>%lld packets of your messages wait.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld packet of your messages waits.</string>
+			<key>other</key>
+			<string>%lld packets of your messages wait.</string>
+		</dict>
+	</dict>
+	<key>%lld packets of the sync wait.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld packet of the sync waits.</string>
+			<key>other</key>
+			<string>%lld packets of the sync wait.</string>
+		</dict>
+	</dict>
+	<key>%lld packets of your messages and %lld of the sync wait.</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%1$#@own@ %2$#@sync@</string>
+		<key>own</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld packet of your messages and</string>
+			<key>other</key>
+			<string>%lld packets of your messages and</string>
+		</dict>
+		<key>sync</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld of the sync wait.</string>
+			<key>other</key>
+			<string>%lld of the sync wait.</string>
 		</dict>
 	</dict>
 </dict>
