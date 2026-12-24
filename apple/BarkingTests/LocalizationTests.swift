@@ -353,6 +353,7 @@ final class LocalizationTests: XCTestCase {
                     "Waiting for Apple's token", "Unavailable", "until %@", "messages", "receipts",
                     "Off: instant notifications are turned off",
                     "Off: notifications are not allowed on this iPhone", "Off: no wake-up relay in this build",
+                    "Off: Barking has not asked to send notifications yet",
                     "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }

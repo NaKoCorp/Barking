@@ -93,7 +93,7 @@ struct TransparencyView: View {
     @ViewBuilder private var wakeUps: some View {
         heading("Wake-ups")
         card(id: "transparency.wake.state") {
-            dataRow(DataRow(id: "state", icon: "bolt", title: String(localized: "State"), detail: stateText))
+            dataRow(DataRow(id: "state", icon: "bolt", title: String(localized: "State"), detail: model.wakeText))
         }
 
         SectionLabel("Subscribed nodes").padding(.top, Space.section - Space.s2)
@@ -125,19 +125,8 @@ struct TransparencyView: View {
         .padding(.top, Space.s2)
     }
 
-    private var stateText: String {
-        if model.prefsFailed { return String(localized: "Unavailable") }
-        if model.waitingForToken { return String(localized: "Waiting for Apple's token") }
-        switch model.wakeState {
-        case .on: return String(localized: "On")
-        case .off: return String(localized: "Off: instant notifications are turned off")
-        case .notAsked, .denied: return String(localized: "Off: notifications are not allowed on this iPhone")
-        case .noRelay: return String(localized: "Off: no wake-up relay in this build")
-        }
-    }
-
     private var lastWakeText: String {
-        if model.prefsFailed { return String(localized: "Unavailable") }
+        if model.prefsFailed || model.wakeState == nil { return String(localized: "Unavailable") }
         guard let at = model.lastWake else { return String(localized: "Never") }
         return at.formatted(.relative(presentation: .named))
     }

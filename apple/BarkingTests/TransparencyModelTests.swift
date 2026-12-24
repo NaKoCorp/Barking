@@ -86,6 +86,20 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(c.wakeState, .noRelay)
     }
 
+    /// Nothing is said on or off before it is read, and an iPhone not asked
+    /// yet has refused nothing.
+    func testWakeStateSaysOnlyWhatIsKnown() async {
+        let m = model(FakeDevice(), push: Self.push(.notDetermined))
+        XCTAssertNil(m.wakeState)
+        XCTAssertEqual(m.wakeText, "Unavailable")
+        await m.load()
+        XCTAssertEqual(m.wakeState, .notAsked)
+        XCTAssertEqual(m.wakeText, "Off: Barking has not asked to send notifications yet")
+        let denied = model(FakeDevice(), push: Self.push(.denied))
+        await denied.load()
+        XCTAssertEqual(denied.wakeText, "Off: notifications are not allowed on this iPhone")
+    }
+
     func testWaitingForTokenWhenOnWithoutToken() async {
         let push = Self.push(.authorized)
         let m = model(FakeDevice(), push: push)
