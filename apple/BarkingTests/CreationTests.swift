@@ -161,6 +161,22 @@ final class CreationTests: XCTestCase {
         }
     }
 
+    /// The check shows words of the phrase among its choices.
+    func testTheCheckIsHiddenLikeTheWords() throws {
+        let model = phraseModel()
+        model.startQuiz()
+        let choices = try XCTUnwrap(model.quiz).questions.flatMap(\.choices)
+        for (phase, captured) in [(ScenePhase.active, false), (.active, true), (.inactive, false), (.background, false)] {
+            let host = AccessibilityProbe.host(NavigationStack { PhraseConfirmView(model: model) {} }
+                .environment(\.locale, en).environment(\.scenePhase, phase).environment(\.isSceneCaptured, captured))
+            let shown = phase == .active && !captured
+            for word in choices {
+                XCTAssertEqual(AccessibilityProbe.find(word, in: host) != nil, shown, "\(word), \(phase), captured: \(captured)")
+            }
+            XCTAssertNotNil(AccessibilityProbe.find("Later", in: host))
+        }
+    }
+
     // MARK: The lock
 
     private func lockScreen(canProtect: Bool, keys: RootProtectionTests.FakeRootKeys = .init(),

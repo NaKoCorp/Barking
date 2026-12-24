@@ -154,7 +154,8 @@ final class MomentTests: XCTestCase {
         let removal = RemovalWatch(core: core)
         let list = ChatsView(core: core, patience: patience).task { await removal.watch() }
         return try window(list.environment(removal).environment(DevicesModel(core: core)).environment(AppRouter(start: .onboarding))
-            .environment(\.locale, en))
+            // Without the app's scene, SwiftUI says it is in the background.
+            .environment(\.scenePhase, .active).environment(\.locale, en))
     }
 
     /// While a card may still come, the words are there and the picture is

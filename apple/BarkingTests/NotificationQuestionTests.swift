@@ -149,6 +149,7 @@ final class NotificationQuestionTests: XCTestCase {
         keepHandover()
         let recovered = await recovering.recover()
         XCTAssertNotNil(recovered)
+        XCTAssertTrue(recovering.recoveryWords.allSatisfy(\.isEmpty), "the 24 words stay in memory")
         XCTAssertTrue(NotificationQuestion(defaults: defaults).owed, "recovery")
         XCTAssertFalse(keepsHandover, "recovery")
         await recovered?.close()
