@@ -202,7 +202,7 @@ The moderation bulletin: the list of identities NakoCorp excluded from Barking, 
 
 Where the bulletin is fetched over HTTPS. Default: `https://www.nakocorp.com/moderation/bulletin.json`. Empty (`""`): no fetch, the node serves no bulletin.
 
-The node fetches it at startup, then every 15 minutes, and keeps the last accepted one in memory; a restart fetches it again. A bulletin is accepted only if a built-in key signed it and it is not older than the one held. A fetch that fails (an empty file included, as a CDN edge can serve for a while after a deploy), or a bulletin that does not verify, keeps the previous one, logs one line with the reason, never the address, and is tried again sooner: after 1, 2, 4 and 8 minutes, then every 15 minutes. Clients ask for the bulletin on connections they already have open; the node answers from memory and logs nothing about who asked. The site's host sees the node's address, which the node already publishes.
+The node fetches it at startup, then every 15 minutes, and keeps the last accepted one in memory; a restart fetches it again. A bulletin is accepted only if a built-in key signed it and it is not older than the one held. A fetch that fails (an empty file included, as a CDN edge can serve for a while after a deploy), or a bulletin that does not verify, keeps the previous one, logs one line with the reason, never the address, and is tried again sooner: after 1, 2, 4 and 8 minutes, then every 15 minutes. Clients ask for the bulletin on connections they already have open; the node answers from memory and logs nothing about who asked. The site's host sees the node's address, which a node with `[dht] public_addr` already publishes.
 
 ```toml
 [moderation]
@@ -228,7 +228,7 @@ Where the lists are downloaded, over HTTPS only. Default: absent, the addresses 
 urls = []
 ```
 
-The node downloads each address at startup, then every hour. A download that fails, or a list that is refused (signature, dates, an older number), keeps the previous list, logs one line with the reason, never the address, and is tried again sooner: after 1, 2, 4, 8, 16 and 32 minutes, then every hour. The node keeps the last list of each signer in memory and in its data directory (`relay-list-<key id>.json`), so that a restart while the site is down still serves it. An expired list is no longer served. The node logs nothing about who asked for a list. The site's host sees the node's address, which the node already publishes.
+The node downloads each address at startup, then every hour. A download that fails, or a list that is refused (signature, dates, an older number), keeps the previous list, logs one line with the reason, never the address, and is tried again sooner: after 1, 2, 4, 8, 16 and 32 minutes, then every hour. The node keeps the last list of each signer in memory and in its data directory (`relay-list-<key id>.json`), so that a restart while the site is down still serves it. An expired list is no longer served. The node logs nothing about who asked for a list. The site's host sees the node's address, which a node with `[dht] public_addr` already publishes.
 
 ## Next
 

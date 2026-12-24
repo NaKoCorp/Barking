@@ -69,7 +69,7 @@ When none of the relays a client knows answers, it needs others to try. It takes
 - **The site is contacted only when no relay answers.** The client first tries the relays of the list it holds. If they are silent too, it downloads the list from `www.nakocorp.com`: at most every 6 hours after a valid list, and every 15 minutes after a failure. The iPhone app does so only while it is open, the command-line client only during `barking sync`.
 - **Who sees your IP address.** GitHub, which hosts the site, sees it and can tell that you use Barking. The request says only `Barking`, without identifier, version or cookie, and follows no redirect. Your network and your DNS resolver can see that the device looks for `www.nakocorp.com`. The relays of the list that the client tries see your IP address, as any relay does.
 - **The switch.** **Backup relay list**, in the app's Network tab, is on by default. Off, the site is never contacted, and the list comes from relays only. It applies to this iPhone alone. `barking sync --no-web-list` does the same for one run.
-- **Transparency** counts these contacts, day by day, and keeps the count for 90 days. A download counts once the phone has opened a connection, whoever answered; one that never left the phone or found no server does not.
+- **Transparency** counts these contacts, day by day, and keeps the count for 90 days. A download counts once the phone has opened a connection, whoever answered. One cut off before an answer counts too, because it may have left the phone: the site stayed silent, time ran out, or a relay answered meanwhile. Only a download with no network, a name not resolved or a connection refused does not count.
 
 What the list does not do:
 
