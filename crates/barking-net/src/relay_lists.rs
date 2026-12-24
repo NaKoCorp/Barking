@@ -224,7 +224,7 @@ pub(crate) fn blames_relay(refusal: ListRefusal) -> bool {
 /// Whether `every` seconds passed since `last`. A date from the future (the
 /// clock was set back) is no reason to wait: the request it allows notes the
 /// right date.
-fn due(last: Option<u64>, now: u64, every: u64) -> bool {
+pub(crate) fn due(last: Option<u64>, now: u64, every: u64) -> bool {
     last.is_none_or(|t| t > now || now - t >= every)
 }
 

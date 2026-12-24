@@ -13,6 +13,7 @@ pub mod nodes;
 pub mod plan;
 pub mod push;
 pub mod relay_lists;
+pub mod rescue;
 pub mod score;
 pub mod slots;
 pub mod state;

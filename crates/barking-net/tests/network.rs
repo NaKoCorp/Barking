@@ -1814,3 +1814,84 @@ async fn relay_list_comes_from_the_relays_that_have_one() {
     assert!(!store.relays_due(now()));
     stop_all(nodes).await;
 }
+
+/// The site of the rescue tests: gives its list to every request.
+struct Site(Vec<u8>);
+
+impl barking_net::list_fetch::ListTransport for Site {
+    async fn get(&self, _: &url::Url) -> Result<Vec<u8>, barking_net::list_fetch::ListFetchError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Every relay Bob knows is silent: his sync reaches nobody. The rescue gets
+/// the relays' list from the site, and his next sync brings the message
+/// Alice left for him.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_with_dead_builtins_receives_a_message() {
+    use barking_net::rescue::{self, RescueOutcome};
+    use barking_proto::relay_list::{RelayEntry, sign};
+
+    let _clock = clock_kept().await;
+    capture_logs();
+    let nodes = network(0..NODES, |_| 0).await;
+    let (mut alice, mut bob, fb, _) = acquainted();
+    sync_on(&mut alice, seed(&nodes[0])).await;
+    alice
+        .core
+        .send_text(&fb, "still there?", now(), &mut rand::rng())
+        .unwrap();
+    sync_on(&mut alice, seed(&nodes[0])).await;
+
+    // Two sockets that never answer.
+    let sockets = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    let builtin = sockets
+        .iter()
+        .enumerate()
+        .map(|(i, s)| barking_dht::BootstrapEntry {
+            id: id_of(&key(NODES + i)),
+            addr: s.local_addr().unwrap(),
+        });
+    let opts = SyncOptions {
+        manual_nodes: Vec::new(),
+        builtin: builtin.collect(),
+        ..options(seed(&nodes[0]))
+    };
+    let before = sync(&mut bob.core, &QuicDialer, opts.clone()).await;
+    assert!(!before.network_up, "{before:?}");
+
+    let t = now();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let relays: Vec<RelayEntry> = nodes
+        .iter()
+        .map(|n| RelayEntry {
+            id: n.id,
+            addr: n.addr,
+        })
+        .collect();
+    let site = Site(sign(&signer, 1, t - 60, t + 86_400, &relays));
+    let keys = [signer.verifying_key()];
+    let signers = [barking_net::list_fetch::SignerUrls {
+        id: barking_proto::bulletin::key_id(&keys[0]),
+        urls: vec![url::Url::parse("https://site.test/list.json").unwrap()],
+    }];
+    let input = rescue::prepare(&mut bob.core, t, false, true).unwrap();
+    let out = rescue::run(
+        input.expect("a rescue is due"),
+        &QuicDialer,
+        &site,
+        &signers,
+        &keys,
+        rescue::RESCUE_DEADLINE,
+    )
+    .await;
+    let outcome = rescue::apply(&mut bob.core, out, now()).unwrap();
+    assert!(
+        matches!(outcome, RescueOutcome::Reached { relays } if relays >= 3),
+        "{outcome:?}"
+    );
+
+    let after = sync(&mut bob.core, &QuicDialer, opts).await;
+    assert_eq!(texts(&after), ["still there?"], "{after:?}");
+    stop_all(nodes).await;
+}
