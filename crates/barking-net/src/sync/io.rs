@@ -11,6 +11,7 @@ use barking_packet::MailboxId;
 use barking_proto::admission::AdmissionProof;
 use barking_proto::client::{Client, ClientError, FetchResume, FetchStop, Session};
 use barking_proto::push::{OwnerProof, Subscription};
+use barking_proto::relay_list::SignerId;
 use barking_proto::{ErrorReason, NodeId, NodeInfoReport, NodeRecord};
 
 use crate::discover::{DIAL_TIMEOUT, DialError, Dialer, QuicDialer, dial_error};
@@ -133,6 +134,23 @@ pub trait Connector {
     fn bulletin(
         &self,
         _conn: &mut Self::Conn,
+        _have: u64,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, DialError>> + Send {
+        async { Ok(None) }
+    }
+
+    /// The node understands `RelayList` (protocol 10). False by default.
+    fn relay_list_supported(&self, _conn: &Self::Conn) -> bool {
+        false
+    }
+
+    /// The relay list file of `signer` the node holds, if its `seq` is above
+    /// `have` (see `Session::relay_list`), unchecked: `None` when it holds
+    /// nothing newer. `None` by default.
+    fn relay_list(
+        &self,
+        _conn: &mut Self::Conn,
+        _signer: SignerId,
         _have: u64,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, DialError>> + Send {
         async { Ok(None) }
@@ -272,6 +290,19 @@ impl Connector for QuicDialer {
             Err(ClientError::Refused(_)) => Ok(None),
             other => other.map_err(dial_error),
         }
+    }
+
+    fn relay_list_supported(&self, conn: &Session) -> bool {
+        conn.relay_list_supported()
+    }
+
+    async fn relay_list(
+        &self,
+        conn: &mut Session,
+        signer: SignerId,
+        have: u64,
+    ) -> Result<Option<Vec<u8>>, DialError> {
+        conn.relay_list(signer, have).await.map_err(dial_error)
     }
 }
 

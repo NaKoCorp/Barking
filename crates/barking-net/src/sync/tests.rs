@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use barking_packet::Kind;
 use barking_proto::client::FetchResume;
 use barking_proto::push::{ApnsEnv, OwnerProof, RelayRef, SubKind, Subscription};
+use barking_proto::relay_list::SignerId;
 use barking_proto::{FillTier, NodeInfoReport};
 
 use barking_core::Core;
@@ -42,6 +43,8 @@ enum Call {
     GetSlot(NodeId),
     /// A moderation bulletin asked for.
     Bulletin(NodeId),
+    /// A relay list asked for: node, signer, `have`.
+    RelayList(NodeId, SignerId, u64),
 }
 
 /// In-memory network of the test nodes; every call is logged.
@@ -124,6 +127,12 @@ struct Net {
     pages: Mutex<Vec<(NodeId, u32)>>,
     /// The moderation bulletin file that node serves.
     bulletins: HashMap<NodeId, Vec<u8>>,
+    /// Answers to the requests for a relay list, in the order they are made
+    /// whatever the node (those asked are drawn at random). `None`: never
+    /// answered. Past the last one: nothing newer.
+    relay_lists: Mutex<VecDeque<Option<ListReply>>>,
+    /// Nodes that speak protocol 9: no relay lists.
+    v9: HashSet<NodeId>,
     /// Nodes that do not announce wake support in their `Hello`.
     no_wake: HashSet<NodeId>,
     /// Subscriptions on that node are refused with this reason.
@@ -153,6 +162,8 @@ struct Net {
     /// The slot parts each node holds, as written (one slot, one seq).
     slot_parts: Mutex<HashMap<NodeId, Vec<barking_proto::slot::SlotPart>>>,
 }
+
+type ListReply = Result<Option<Vec<u8>>, DialError>;
 
 /// A session of the test network: the node, and the connection's number.
 struct Conn {
@@ -292,6 +303,21 @@ impl Connector for Net {
         self.log(Call::Bulletin(conn.id));
         self.log_on(conn.n, Call::Bulletin(conn.id));
         Ok(self.bulletins.get(&conn.id).cloned())
+    }
+
+    fn relay_list_supported(&self, conn: &Conn) -> bool {
+        !self.v9.contains(&conn.id)
+    }
+
+    async fn relay_list(&self, conn: &mut Conn, signer: SignerId, have: u64) -> ListReply {
+        self.log(Call::RelayList(conn.id, signer, have));
+        self.log_on(conn.n, Call::RelayList(conn.id, signer, have));
+        let reply = self.relay_lists.lock().unwrap().pop_front();
+        match reply {
+            Some(Some(reply)) => reply,
+            Some(None) => std::future::pending().await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -657,6 +683,7 @@ fn opts() -> SyncOptions {
         allow_private: true,
         now: Some(NOW),
         push: None,
+        signer_keys: Vec::new(),
     }
 }
 
@@ -4756,7 +4783,8 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::Close(n)
             | Call::PutSlot(n)
             | Call::GetSlot(n)
-            | Call::Bulletin(n) => *n == node,
+            | Call::Bulletin(n)
+            | Call::RelayList(n, ..) => *n == node,
         })
         .cloned()
         .collect()
@@ -5367,4 +5395,315 @@ async fn node_serving_a_bad_bulletin_is_scored_as_failing() {
         }
     }
     assert_eq!(core.bulletin_have().unwrap(), None);
+}
+
+// Signed relay lists asked of the relays.
+mod relay_list {
+    use barking_proto::bulletin::key_id;
+    use barking_proto::relay_list::{RelayEntry, sign};
+    use ed25519_dalek::SigningKey;
+
+    use super::*;
+    use crate::relay_lists::ListStore;
+
+    fn key(n: u8) -> SigningKey {
+        SigningKey::from_bytes(&[n; 32])
+    }
+
+    fn signer(n: u8) -> SignerId {
+        key_id(&key(n).verifying_key())
+    }
+
+    fn entry(port: u16) -> RelayEntry {
+        RelayEntry {
+            id: id_of(0),
+            addr: SocketAddr::from(([93, 184, 216, 34], port)),
+        }
+    }
+
+    /// A list of signer `n`, valid 30 days from `NOW`.
+    fn list(n: u8, seq: u64) -> Vec<u8> {
+        sign(&key(n), seq, NOW - 100, NOW + 30 * DAY, &[entry(4433)])
+    }
+
+    /// `opts()`, trusting signer 1.
+    fn list_opts() -> SyncOptions {
+        SyncOptions {
+            signer_keys: vec![key(1).verifying_key()],
+            ..opts()
+        }
+    }
+
+    /// The nodes answer the requests for a list with `replies`, in order.
+    fn script(net: &Net, replies: impl IntoIterator<Item = ListReply>) {
+        *net.relay_lists.lock().unwrap() = replies.into_iter().map(Some).collect();
+    }
+
+    /// The requests for a list: node, signer, `have`.
+    fn asks(net: &Net) -> Vec<(NodeId, SignerId, u64)> {
+        let calls = net.calls();
+        let asks = calls.iter().filter_map(|c| match c {
+            Call::RelayList(n, s, have) => Some((*n, *s, *have)),
+            _ => None,
+        });
+        asks.collect()
+    }
+
+    /// The `seq` of each list held.
+    fn held(core: &Core) -> Vec<u64> {
+        let store = ListStore::load(core).unwrap();
+        store.valid(NOW).iter().map(|l| l.seq).collect()
+    }
+
+    fn due(core: &Core, now: u64) -> bool {
+        ListStore::load(core).unwrap().relays_due(now)
+    }
+
+    fn scores(core: &mut Core) -> Vec<f32> {
+        (0..NODES).map(|n| score_of(core, &id_of(n))).collect()
+    }
+
+    /// The nodes whose score a sync with these answers lowers, compared with
+    /// the same sync asking for no list, in the order they were asked (one
+    /// signer, so one request each).
+    async fn blamed(replies: Vec<ListReply>) -> Vec<bool> {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        let count = replies.len();
+        script(&net, replies);
+        sync(&mut core, &net, list_opts()).await;
+        let after = scores(&mut core);
+        let asked = asks(&net);
+        assert_eq!(asked.len(), count);
+        for n in (0..NODES).filter(|n| asked.iter().all(|(id, ..)| *id != id_of(*n))) {
+            assert_eq!(after[n], control[n], "{n} was not asked");
+        }
+        let lowered = asked.iter().map(|(id, ..)| {
+            let n = (0..NODES).find(|n| id_of(*n) == *id).unwrap();
+            after[n] < control[n]
+        });
+        lowered.collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_keeps_the_newest_list_of_three_relays() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = connects(&net.calls());
+
+        let (_dir, mut core, net) = setup();
+        script(&net, [5, 9, 7].map(|seq| Ok(Some(list(1, seq)))));
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(connects(&net.calls()), control, "no dial just for a list");
+        let asked = asks(&net);
+        let nodes: HashSet<NodeId> = asked.iter().map(|(n, ..)| *n).collect();
+        assert_eq!((asked.len(), nodes.len()), (3, 3), "{asked:?}");
+        assert_eq!(held(&core), [9]);
+        assert!(!due(&core, NOW));
+
+        // A day later the relays are told which list is held.
+        let net = setup_with(&mut core);
+        let later = SyncOptions {
+            now: Some(NOW + DAY),
+            ..list_opts()
+        };
+        sync(&mut core, &net, later).await;
+        let asked = asks(&net);
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|a| (a.1, a.2) == (signer(1), 9)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_relay_is_asked_for_each_signer() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        // First relay: a list of each signer. Second: signer 2's again, in
+        // answer to a request for signer 1's.
+        script(
+            &net,
+            [(1, 4), (2, 8), (2, 9)].map(|(n, s)| Ok(Some(list(n, s)))),
+        );
+        let two = SyncOptions {
+            signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
+            ..opts()
+        };
+        sync(&mut core, &net, two).await;
+        let asked = asks(&net);
+        assert_eq!((asked[0].1, asked[0].2), (signer(1), 0));
+        assert_eq!((asked[1].1, asked[1].2), (signer(2), 0));
+        assert_eq!(asked[0].0, asked[1].0);
+        assert_eq!((asked[2].1, asked[2].2), (signer(1), 4));
+        // Caught lying, the second one is asked nothing more; the third is
+        // asked for both.
+        assert_eq!(asked.len(), 5, "{asked:?}");
+        assert_ne!(asked[2].0, asked[3].0);
+        assert_eq!((asked[3].1, asked[3].2), (signer(1), 4));
+        assert_eq!((asked[4].1, asked[4].2), (signer(2), 8));
+        let mut seqs = held(&core);
+        seqs.sort_unstable();
+        assert_eq!(seqs, [4, 8]);
+        let liar = (0..NODES).find(|n| id_of(*n) == asked[2].0).unwrap();
+        assert!(scores(&mut core)[liar] < control[liar]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lying_relay_is_scored_and_ignored() {
+        let mut forged: serde_json::Value = serde_json::from_slice(&list(1, 9)).unwrap();
+        let other: serde_json::Value = serde_json::from_slice(&list(1, 8)).unwrap();
+        forged["sig"] = other["sig"].clone();
+        let forged = serde_json::to_vec(&forged).unwrap();
+        let bad_entry = sign(&key(1), 9, NOW - 100, NOW + DAY, &[entry(0)]);
+
+        let garbage = b"not a list".to_vec();
+        let lies = [garbage, forged.clone(), bad_entry].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(lies.to_vec()).await, [true, true, true]);
+        // Signed by a key other than the one asked for; the honest answers
+        // around it are not blamed.
+        let answers = [list(1, 5), list(2, 9), list(1, 6)].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(answers.to_vec()).await, [false, true, false]);
+
+        let (_dir, mut core, net) = setup();
+        script(&net, [forged, list(1, 5)].map(|l| Ok(Some(l))));
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_or_old_relay_is_not_scored() {
+        // Older than the first one's, then the same again.
+        let old = [list(1, 9), list(1, 5), list(1, 9)].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(old.to_vec()).await, [false; 3]);
+        let silent = [
+            Err(DialError::Timeout),
+            Ok(None),
+            Err(DialError::Refused(ErrorReason::RateLimited)),
+        ];
+        assert_eq!(blamed(silent.to_vec()).await, [false; 3]);
+        // Only the dates are wrong: maybe this device's clock is.
+        let expired = sign(&key(1), 9, NOW - DAY, NOW - 1, &[entry(4433)]);
+        let future = sign(&key(1), 9, NOW + DAY, NOW + 2 * DAY, &[entry(4433)]);
+        let dated = vec![Ok(Some(expired)), Ok(Some(future)), Ok(None)];
+        assert_eq!(blamed(dated).await, [false; 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_asked_within_24_hours() {
+        let (_dir, mut core, net) = setup();
+        // One relay answers, without a list: enough to wait a day.
+        script(
+            &net,
+            [Err(DialError::Timeout), Ok(None), Err(DialError::Timeout)],
+        );
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(asks(&net).len(), 3);
+        let at = |now| SyncOptions {
+            now: Some(now),
+            ..list_opts()
+        };
+        for (now, count) in [(NOW + DAY - 1, 0), (NOW + DAY, 3)] {
+            let net = setup_with(&mut core);
+            sync(&mut core, &net, at(now)).await;
+            assert_eq!(asks(&net).len(), count, "{}", now - NOW);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relays_that_do_not_answer_are_asked_again() {
+        let (_dir, mut core, net) = setup();
+        let refused = Err(DialError::Refused(ErrorReason::RateLimited));
+        script(
+            &net,
+            [
+                Err(DialError::Timeout),
+                refused,
+                Err(DialError::Unreachable),
+            ],
+        );
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(asks(&net).len(), 3);
+        assert!(due(&core, NOW));
+        assert_eq!(
+            core.transport_state(crate::relay_lists::LISTS_KEY).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_protocol_9_relay_is_neither_asked_nor_counted() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, list_opts()).await;
+        let control = scores(&mut core);
+
+        // All of them: nobody answered, so the next sync asks again.
+        let (_dir, mut core, mut net) = setup();
+        net.v9 = (0..NODES).map(id_of).collect();
+        sync(&mut core, &net, list_opts()).await;
+        assert!(asks(&net).is_empty());
+        assert!(due(&core, NOW));
+        assert_eq!(scores(&mut core), control);
+
+        // All but the 3 asked first: they are found among the others.
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, list_opts()).await;
+        let new: HashSet<NodeId> = asks(&net).iter().map(|(n, ..)| *n).collect();
+        assert_eq!(new.len(), 3);
+        let (_dir, mut core, mut net) = setup();
+        net.v9 = (0..NODES).map(id_of).filter(|n| !new.contains(n)).collect();
+        sync(&mut core, &net, list_opts()).await;
+        let asked: HashSet<NodeId> = asks(&net).iter().map(|(n, ..)| *n).collect();
+        assert_eq!(asked, new);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_hangs_on_a_list_does_not_fail_the_sync() {
+        let (_dir, mut core, net) = setup();
+        *net.relay_lists.lock().unwrap() = VecDeque::from([Some(Ok(Some(list(1, 5)))), None]);
+        let start = Instant::now();
+        let report = sync(&mut core, &net, list_opts()).await;
+        assert!(start.elapsed() <= SYNC_DEADLINE + CLOSE_TIMEOUT);
+        assert_eq!(asks(&net).len(), 2);
+        assert_eq!(report.error, None);
+        assert!(
+            report.polled_all_sessions && report.fetched_all,
+            "{report:?}"
+        );
+        assert_eq!(held(&core), [5]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_sync_never_asks() {
+        let (_dir, mut core, net) = setup();
+        let report = quick_sync(&mut core, &net, quick_opts()).await;
+        assert!(report.network_up);
+        assert!(asks(&net).is_empty());
+        assert!(due(&core, NOW));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_signer_table_asks_nothing() {
+        let (_dir, mut core, net) = setup();
+        script(&net, [Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, opts()).await;
+        assert!(asks(&net).is_empty());
+        assert!(held(&core).is_empty());
+        assert!(due(&core, NOW));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_switch_does_not_stop_the_relays() {
+        let (_dir, mut core, net) = setup();
+        let mut store = ListStore::default();
+        store.set_web_enabled(false);
+        store.save(&mut core).unwrap();
+        script(&net, [Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+        assert!(!ListStore::load(&core).unwrap().web_enabled());
+    }
 }

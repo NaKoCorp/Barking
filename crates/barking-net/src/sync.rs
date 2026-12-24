@@ -76,8 +76,17 @@
 //!    only behind. When it brings an admission section that this sync did
 //!    not have (the first sync, a gate newly listed), the token request of
 //!    the deposit stage runs again right after it.
-//! 9. `mark_polled` only if every session mailbox was fetched in full.
-//! 10. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//! 9. **Signed relay lists**, with the time left, when no relay answered
+//!    about them for a day (`ListStore::relays_due`) and a signer is
+//!    trusted: each signer's list is asked of `RELAY_LIST_NODES` nodes at
+//!    most, at random among the sessions still open (never a dial of its
+//!    own) that speak protocol 10. The newest valid list of each signer is
+//!    kept (`ListStore::accept`). A node serving a list that does not
+//!    verify takes a failure (`relay_lists::blames_relay`); one that is
+//!    silent or behind does not. The switch of the web channel changes
+//!    nothing here.
+//! 10. `mark_polled` only if every session mailbox was fetched in full.
+//! 11. **Cover read** of my contacts backup's slot (`slots::cover_read`),
 //!     once the state is saved, when due (at most daily, on the device that
 //!     holds the root with the backup on), a node having answered and
 //!     `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
@@ -183,9 +192,12 @@ use barking_core::transparency::{AvoidReason, TransparencyEvent};
 use barking_core::{Core, CoreError, ReceiveOutcome};
 use barking_dht::{BootstrapEntry, builtin_bootstrap};
 use barking_packet::{Kind, MailboxId, Packet, PacketId};
+use barking_proto::bulletin::key_id;
 use barking_proto::pow::content_hash;
 use barking_proto::push::{OwnerProof, SubKind, Subscription, subscription_hash};
+use barking_proto::relay_list::signer_keys;
 use barking_proto::{ErrorReason, NodeId, NodeRecord};
+use ed25519_dalek::VerifyingKey;
 use tokio::time::Instant;
 
 use crate::admission::{AdmissionCost, AdmissionStatus, Batch, Reserve};
@@ -194,6 +206,7 @@ use crate::plan::{self, plan_packet_deposits, record_outcome};
 use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
+use crate::relay_lists::{ListStore, blames_relay};
 use crate::score::ScoreEvent;
 use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
 use crate::state::{CachedInfo, NetState};
@@ -222,6 +235,8 @@ pub const REPLICATION_SLACK_SECS: u64 = 7_200;
 pub const INFO_REFRESH_SECS: u64 = 86_400;
 /// Nodes asked for the moderation bulletin in one sync (spec §6.5).
 pub const BULLETIN_NODES: usize = 3;
+/// Nodes asked for the signed relay lists in one sync.
+pub const RELAY_LIST_NODES: usize = 3;
 /// Longest synchronization.
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(180);
 /// Longest quick sync (the notification extension's), closing included.
@@ -376,6 +391,9 @@ pub struct SyncOptions {
     pub now: Option<u64>,
     /// Wake-up settings; `None`: push off (subscriptions held are cancelled).
     pub push: Option<PushConfig>,
+    /// Keys a signed relay list is checked against
+    /// (`relay_list::signer_keys()`); none: no relay is asked for a list.
+    pub signer_keys: Vec<VerifyingKey>,
 }
 
 impl Default for SyncOptions {
@@ -388,6 +406,7 @@ impl Default for SyncOptions {
             allow_private: false,
             now: None,
             push: None,
+            signer_keys: signer_keys(),
         }
     }
 }
@@ -893,6 +912,75 @@ where
             && let Err(e) = self.core.accept_bulletin(&b, now)
         {
             tracing::warn!("moderation bulletin not applied: {e}");
+        }
+    }
+
+    /// The signed relay lists (stage 9 of the module documentation). No
+    /// error here fails the sync.
+    async fn relay_list_stage(&mut self, keys: &[VerifyingKey], allow_private: bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let now = self.now;
+        let mut store = match ListStore::load(self.core) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("relay lists not read: {e}");
+                return;
+            }
+        };
+        if !store.relays_due(now) {
+            return;
+        }
+        let mut ids: Vec<NodeId> = self
+            .conns
+            .iter()
+            .filter(|(_, conn)| self.dialer.relay_list_supported(conn))
+            .map(|(id, _)| *id)
+            .collect();
+        rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
+        ids.truncate(RELAY_LIST_NODES);
+        let mut answered = false;
+        'relays: for id in ids {
+            let Some(mut conn) = self.conns.remove(&id) else {
+                continue;
+            };
+            self.unused.remove(&id);
+            for key in keys {
+                if self.over() {
+                    self.keep_conn(id, conn);
+                    break 'relays;
+                }
+                let signer = key_id(key);
+                let have = store.last_seq(&signer);
+                let request = self.dialer.relay_list(&mut conn, signer, have);
+                let served = match tokio::time::timeout_at(self.deadline, request).await {
+                    Ok(Ok(served)) => served,
+                    // Refused (rate limit): it said nothing about the lists.
+                    Ok(Err(DialError::Refused(_))) => break,
+                    // The session is dropped, as after any failed request.
+                    Ok(Err(_)) | Err(_) => continue 'relays,
+                };
+                answered = true;
+                let Some(bytes) = served else {
+                    continue;
+                };
+                // Against the key asked for only: another signer's list is
+                // no answer.
+                let accepted = store.accept(&bytes, std::slice::from_ref(key), now, allow_private);
+                if accepted.is_err_and(blames_relay) {
+                    self.score(id, ScoreEvent::Failure);
+                    break;
+                }
+            }
+            self.keep_conn(id, conn);
+        }
+        // No answer: nothing changed, and the next sync asks again.
+        if answered {
+            store.note_relays_asked(now);
+            if let Err(e) = store.save(self.core) {
+                tracing::warn!("relay lists not saved: {e}");
+            }
         }
     }
 
@@ -2065,7 +2153,7 @@ impl<D> Run<'_, D>
 where
     D: Dialer + Depositor + Fetcher + Subscriber + Sync,
 {
-    /// Full sync: stages 2 to 7 after the view (see the module documentation).
+    /// Full sync: stages 2 to 10 after the view (see the module documentation).
     async fn run(&mut self, opts: &SyncOptions) {
         let now = self.now;
         self.prepare(&opts.manual_nodes, &opts.builtin).await;
@@ -2156,6 +2244,10 @@ where
 
         if !self.over() {
             self.bulletin_stage().await;
+        }
+        if !self.over() {
+            self.relay_list_stage(&opts.signer_keys, opts.allow_private)
+                .await;
         }
         // The bulletin just brought an admission section (the first sync,
         // or a gate newly listed), or no node had answered yet when the

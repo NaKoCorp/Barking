@@ -126,6 +126,12 @@ impl ListStore {
         lists.filter(|l| now < l.expires_at).cloned().collect()
     }
 
+    /// The last `seq` accepted of `signer`, 0 when none was: a relay with
+    /// nothing above it has nothing to send.
+    pub fn last_seq(&self, signer: &SignerId) -> u64 {
+        self.last_seq.get(signer).copied().unwrap_or(0)
+    }
+
     /// Whether to ask the relays for a newer list.
     pub fn relays_due(&self, now: u64) -> bool {
         due(self.asked_at, now, RELAYS_EVERY_SECS)
@@ -192,6 +198,26 @@ impl ListStore {
 
     pub fn set_last_rescue_at(&mut self, now: u64) {
         self.last_rescue_at = Some(now);
+    }
+}
+
+/// Whether a relay that served a list refused for this reason is at fault:
+/// it checks a list before it serves it, so an honest one never sends these.
+pub(crate) fn blames_relay(refusal: ListRefusal) -> bool {
+    match refusal {
+        ListRefusal::TooLarge
+        | ListRefusal::Malformed
+        | ListRefusal::UnknownSigner
+        | ListRefusal::BadSignature
+        | ListRefusal::BadEntry => true,
+        // Only behind.
+        ListRefusal::Older => false,
+        // Refused for its dates alone: this device's clock may be what is
+        // wrong, and it would then blame every relay.
+        ListRefusal::FutureDated | ListRefusal::Expired => false,
+        // The signature is good: a list made for later versions, served by
+        // a relay newer than this app.
+        ListRefusal::Schema => false,
     }
 }
 

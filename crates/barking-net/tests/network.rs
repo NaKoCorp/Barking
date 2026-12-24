@@ -1774,3 +1774,43 @@ async fn attachment_200_mib() {
     assert_eq!(blake3::hash(&file), hash);
     stop_all(nodes).await;
 }
+
+// --- Signed relay lists ---
+
+/// Over real connections: the relays of protocol 10 give their list, those
+/// of protocol 9 are passed over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_list_comes_from_the_relays_that_have_one() {
+    let _clock = clock_kept().await;
+    capture_logs();
+    let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let nodes = network_with(0..NODES, |spec| {
+        spec.relay_list_keys = vec![signer.verifying_key()];
+        if spec.n % 2 == 1 {
+            spec.version = 9;
+        }
+    })
+    .await;
+    let relay = barking_proto::relay_list::RelayEntry {
+        id: nodes[0].id,
+        addr: SocketAddr::from(([93, 184, 216, 34], 4433)),
+    };
+    let t = now();
+    let bytes = barking_proto::relay_list::sign(&signer, 7, t - 60, t + 86_400, &[relay]);
+    for n in &nodes {
+        assert_eq!(n.relay_lists.accept(&bytes, t), Ok(true));
+    }
+    let mut alice = client("alice", 1);
+    let opts = SyncOptions {
+        signer_keys: vec![signer.verifying_key()],
+        ..options(seed(&nodes[0]))
+    };
+    let r = sync(&mut alice.core, &QuicDialer, opts).await;
+    assert_eq!(r.error, None);
+    let store = barking_net::relay_lists::ListStore::load(&alice.core).unwrap();
+    let lists = store.valid(t);
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].bytes, bytes);
+    assert!(!store.relays_due(now()));
+    stop_all(nodes).await;
+}

@@ -228,3 +228,24 @@ fn web_days_count_contacts_only() {
     s.note_relays_asked(NOW + 90 * DAY);
     assert_eq!(s.web_days(), [(today + 89, 1)]);
 }
+
+#[test]
+fn only_what_an_honest_relay_never_serves_blames_it() {
+    use ListRefusal::*;
+    for r in [TooLarge, Malformed, UnknownSigner, BadSignature, BadEntry] {
+        assert!(blames_relay(r), "{r:?}");
+    }
+    for r in [Older, FutureDated, Expired, Schema] {
+        assert!(!blames_relay(r), "{r:?}");
+    }
+}
+
+#[test]
+fn last_seq_outlives_the_list() {
+    let mut s = ListStore::default();
+    let signer = barking_proto::bulletin::key_id(&key(1).verifying_key());
+    assert_eq!(s.last_seq(&signer), 0);
+    accept(&mut s, &list(1, 5)).unwrap();
+    assert!(s.valid(NOW + YEAR).is_empty());
+    assert_eq!(s.last_seq(&signer), 5);
+}
