@@ -33,6 +33,7 @@ struct BackupView: View {
         }
         .barkingScreen()
         .navigationTitle(Text("Contacts backup"))
+        .toolbarTitleDisplayMode(.inline)
         .task { await model.load() }
         .confirmationDialog("Erase your backup from the network?", isPresented: Binding(
             get: { model.confirmingErase }, set: { model.confirmingErase = $0 }),
