@@ -71,10 +71,10 @@ final class DataSceneTests: XCTestCase {
         XCTAssertFalse(linked.drawsScene)
         let pending = await backup { $0.restorePending = true }
         XCTAssertFalse(pending.drawsScene)
-        for reached: UInt32 in [0, 3] {
-            let erasing = await backup { $0.erase = EraseSummary(reached: reached, expected: 5, done: false) }
+        for left: UInt32 in [0, 2, 5] {
+            let erasing = await backup { $0.erase = EraseSummary(left: left, until: 1_800_000_000) }
             XCTAssertEqual(erasing.phase, .off)
-            XCTAssertFalse(erasing.drawsScene, "an erase is pending: \(reached) nodes reached")
+            XCTAssertFalse(erasing.drawsScene, "an erase is pending: \(left) nodes left")
         }
     }
 

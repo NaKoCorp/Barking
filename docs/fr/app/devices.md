@@ -37,7 +37,7 @@ En cas de problème, l'app dit pourquoi et propose **Recommencer** : le code a e
 
 ## Transmettre le rôle d'administrateur
 
-Sur l'appareil administrateur, **Rendre administrateur**, à côté d'un autre appareil, lui transmet la clé racine. Cet appareil perd la clé d'administration une fois que l'autre l'a reçue ; d'ici là, l'appareil affiche **Transfert en cours**.
+Sur l'appareil administrateur, **Rendre administrateur**, à côté d'un autre appareil, lui transmet la clé racine. Cet appareil perd la clé d'administration une fois que l'autre l'a reçue ; d'ici là, l'appareil affiche **Transfert en cours**. La sauvegarde de vos contacts suit le rôle : un effacement inachevé se poursuit depuis le nouvel appareil administrateur.
 
 ## Retirer un appareil
 

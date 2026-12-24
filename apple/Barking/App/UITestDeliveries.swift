@@ -87,6 +87,10 @@ import Foundation
 /// - `-BarkingUITestLinkedDevices n`: n other linked devices after the real
 ///   ones in `myDevices` (the provider's warning counts them).
 ///
+/// - `-BarkingUITestBackupErasing admin|linked`: the backup was turned off and
+///   three nodes still have to take the deletion (`backupStatus`), as the
+///   device that holds the phrase says it, or a linked one.
+///
 /// - `-BarkingUITestRemoved`: this device reads as removed from the account
 ///   (`removed`).
 ///
@@ -158,6 +162,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private let device: any DeviceHandle
     /// `-BarkingUITestLinkedDevices n`: other devices added to `myDevices`.
     private let linkedDevices: Int
+    /// `-BarkingUITestBackupErasing`: whether this device is the admin, nil for
+    /// the core's backup.
+    private let backupErasing: Bool?
     /// `-BarkingUITestRemoved`.
     private let readsAsRemoved: Bool
     /// `-BarkingUITestLeaving`.
@@ -250,7 +257,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
-         albumSent: Bool = false, removed: Bool = false, leaving: String? = nil, network: Network? = nil) {
+         albumSent: Bool = false, removed: Bool = false, leaving: String? = nil, network: Network? = nil,
+         backupErasing: Bool? = nil) {
+        self.backupErasing = backupErasing
         self.network = network
         self.leaving = leaving
         self.device = device
@@ -338,6 +347,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let gifUsage = arguments.contains("-BarkingUITestGifUsage")
         let albumSent = arguments.contains("-BarkingUITestAlbumSent")
         let removed = arguments.contains("-BarkingUITestRemoved")
+        let backupErasing = arguments.firstIndex(of: "-BarkingUITestBackupErasing").map { i in
+            i + 1 < arguments.count && arguments[i + 1] == "admin"
+        }
         let leaving = arguments.firstIndex(of: "-BarkingUITestLeaving").flatMap { i -> String? in
             i + 1 < arguments.count ? arguments[i + 1] : nil
         }
@@ -350,7 +362,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
         guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
-            || gifResults || fakeGifs || gifUsage || albumSent || network != nil || moderationFlags else {
+            || gifResults || fakeGifs || gifUsage || albumSent || network != nil || backupErasing != nil || moderationFlags else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
@@ -359,7 +371,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
-                                albumSent: albumSent, removed: removed, leaving: leaving, network: network)
+                                albumSent: albumSent, removed: removed, leaving: leaving, network: network,
+                                backupErasing: backupErasing)
     }
 
     // MARK: The network (`-BarkingUITestNetwork`)
@@ -867,13 +880,24 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
-    func backupStatus() throws -> BackupStatus { try device.backupStatus() }
+    func backupStatus() throws -> BackupStatus {
+        guard let backupErasing else { return try device.backupStatus() }
+        return Self.erasingBackup(admin: backupErasing)
+    }
+    /// Written ten days ago, three nodes left.
+    private static func erasingBackup(admin: Bool) -> BackupStatus {
+        let written = UInt64(Date().timeIntervalSince1970) - 10 * 86_400
+        let left = [relay, "QM4T7ZXC", "W2JHR5NB"]
+        return BackupStatus(enabled: false, isAdmin: admin, restorePending: false, lastWritten: written, nodes: left,
+                            sizeBucket: 0, lastError: nil,
+                            erase: EraseSummary(left: UInt32(left.count), until: written + 90 * 86_400))
+    }
     /// Seeded, the network is off as for `sync`: nothing leaves.
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus {
         guard seed == nil else { throw BarkingError.Network(detail: "offline") }
         return try device.enableBackup(deadlineMs: deadlineMs)
     }
-    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary {
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary? {
         guard seed == nil else { throw BarkingError.Network(detail: "offline") }
         return try device.eraseBackup(deadlineMs: deadlineMs)
     }

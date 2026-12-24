@@ -103,6 +103,12 @@
 //!     `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
 //!     read of the slot is then no longer a signal. Its own dials, as a
 //!     restore's.
+//! 12. **Retry of an erase** of that backup (`slots::retry_erase`), when some
+//!     of its nodes did not take the deletion yet (on the device that holds
+//!     the root, unlocked; its back-off is the core's), a node having
+//!     answered and `ERASE_RETRY_MIN_TIME` left, within `ERASE_RETRY_TIME`:
+//!     everything else is done and saved, so a silent node delays nothing
+//!     but the end of this sync. Never in a quick sync.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -216,7 +222,10 @@ use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
 use crate::score::ScoreEvent;
-use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
+use crate::slots::{
+    self, COVER_READ_MIN_TIME, COVER_READ_TIME, ERASE_RETRY_MIN_TIME, ERASE_RETRY_TIME,
+    SlotOptions, Slotter,
+};
 use crate::state::{CachedInfo, NetState};
 use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 
@@ -558,18 +567,26 @@ where
     run.message_cutoff = deadline - INTRO_RESERVE.min(opts.deadline / 4);
     run.run(&opts).await;
     let report = run.finish().await;
-    // Once the sync's state is saved: the slot call keeps its own.
-    let left = deadline.saturating_duration_since(Instant::now());
-    if report.network_up && left >= COVER_READ_MIN_TIME {
-        let slot_opts = SlotOptions {
-            deadline: left.min(COVER_READ_TIME),
-            allow_private: opts.allow_private,
-            builtin: opts.builtin.clone(),
-            now: opts.now,
-            // A read: no slot proof.
-            proof: barking_proto::slot::ProofParams::SLOT,
-        };
-        let _ = slots::cover_read(core, dialer, slot_opts).await;
+    if !report.network_up {
+        return report;
+    }
+    // Once the sync's state is saved: the slot calls keep their own.
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let slot_opts = |time: Duration| SlotOptions {
+        deadline: time,
+        allow_private: opts.allow_private,
+        builtin: opts.builtin.clone(),
+        now: opts.now,
+        // Reads and deletions: no slot proof.
+        proof: barking_proto::slot::ProofParams::SLOT,
+    };
+    if left() >= COVER_READ_MIN_TIME {
+        let time = left().min(COVER_READ_TIME);
+        let _ = slots::cover_read(core, dialer, slot_opts(time)).await;
+    }
+    if left() >= ERASE_RETRY_MIN_TIME {
+        let time = left().min(ERASE_RETRY_TIME);
+        let _ = slots::retry_erase(core, dialer, slot_opts(time)).await;
     }
     report
 }

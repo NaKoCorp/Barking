@@ -40,6 +40,8 @@ enum Call {
     /// A slot part written, read.
     PutSlot(NodeId),
     GetSlot(NodeId),
+    /// A slot deletion.
+    DeleteSlot(NodeId),
     /// A moderation bulletin asked for.
     Bulletin(NodeId),
 }
@@ -134,6 +136,8 @@ struct Net {
     fail_unsubscribe: HashSet<NodeId>,
     /// Cancels on these nodes never get an answer.
     hang_unsubscribe: HashSet<NodeId>,
+    /// Slot deletions on these nodes never get an answer.
+    hang_delete: HashSet<NodeId>,
     /// Time each subscription or cancel takes.
     wake_delay: Duration,
     /// The same on that node.
@@ -598,9 +602,13 @@ impl Slotter for Net {
 
     async fn delete_slot(
         &self,
-        _conn: &mut Conn,
+        conn: &mut Conn,
         _del: &barking_core::core::SlotDelete,
     ) -> Result<Result<(), ErrorReason>, DialError> {
+        self.log(Call::DeleteSlot(conn.id));
+        if self.hang_delete.contains(&conn.id) {
+            std::future::pending::<()>().await;
+        }
         Ok(Ok(()))
     }
 }
@@ -5370,6 +5378,7 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::Info(n, _)
             | Call::Close(n)
             | Call::PutSlot(n)
+            | Call::DeleteSlot(n)
             | Call::GetSlot(n)
             | Call::Bulletin(n) => *n == node,
         })
@@ -5880,6 +5889,110 @@ async fn sync_cover_reads_the_backup_after_a_write() {
     net.on_conn.lock().unwrap().clear();
     sync(&mut core, &net, later).await;
     assert!(slot_read_sessions(&net).is_empty());
+}
+
+/// `core`'s backup was on the nodes of `asked`, and `taken` alone took its
+/// deletion.
+fn erase_pending(core: &mut Core, asked: &[NodeId], taken: &[NodeId]) {
+    let names = |ids: &[NodeId]| ids.iter().map(short_id).collect::<Vec<_>>();
+    let rng = &mut rand::rng();
+    core.enable_backup(NOW - 200, rng).unwrap();
+    let w = core.backup_due(NOW - 200).unwrap().unwrap();
+    core.record_backup_written(
+        w.seq,
+        w.generation,
+        names(asked),
+        w.size_bucket,
+        NOW - 200,
+        rng,
+    )
+    .unwrap();
+    core.erase_backup(NOW - 100, rng).unwrap();
+    core.record_erase(names(asked), names(taken), NOW - 100, rng)
+        .unwrap();
+}
+
+fn deletions(calls: &[Call]) -> HashSet<NodeId> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::DeleteSlot(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A full sync of the device that holds the root sends the deletion again to
+/// the nodes left, and to them only, after everything else; then no more. A
+/// quick sync, a locked root, a sync without time left: nothing.
+#[tokio::test(start_paused = true)]
+async fn sync_finishes_a_pending_erase() {
+    let (_dir, mut core, net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    let left = |core: &Core| core.backup_status().unwrap().erase.map(|e| e.left);
+    quick_sync(&mut core, &net, quick_opts()).await;
+    core.protect_root(&[4; 32]).unwrap();
+    core.lock_root().unwrap();
+    sync(&mut core, &net, push_opts()).await;
+    core.unlock_root(&[4; 32], NOW, &mut rand::rng()).unwrap();
+    let short = SyncOptions {
+        deadline: ERASE_RETRY_MIN_TIME - Duration::from_millis(1),
+        ..opts()
+    };
+    sync(&mut core, &net, short).await;
+    assert_eq!(left(&core), Some(2));
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+    net.calls.lock().unwrap().clear();
+    assert!(sync(&mut core, &net, push_opts()).await.network_up);
+    let calls = net.calls();
+    assert_eq!(deletions(&calls), nodes[3..].iter().copied().collect());
+    let first = positions_of(&calls, |c| matches!(c, Call::DeleteSlot(_)))[0];
+    let last = positions_of(&calls, |c| {
+        !matches!(c, Call::DeleteSlot(_) | Call::Connect(_) | Call::Close(_))
+    });
+    assert!(last.iter().all(|i| *i < first));
+    assert_eq!(left(&core), None);
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+}
+
+/// A node that never answers a deletion, on a short sync: my message, the
+/// fetches and the wake subscriptions are done as without it, the sync ends
+/// in time, and the node is left alone for a while.
+#[tokio::test(start_paused = true)]
+async fn a_node_silent_to_an_erase_holds_no_sync() {
+    let short = |now: u64| SyncOptions {
+        deadline: Duration::from_secs(8),
+        now: Some(now),
+        ..push_opts()
+    };
+    let (_dir, mut core, net) = setup();
+    let (bytes, _) = message(&mut core);
+    let expected = sync(&mut core, &net, short(NOW)).await;
+    let deposits = deposits_of(&net, &bytes);
+    assert!(deposits > 0 && expected.subscribed > 0);
+    let (_dir, mut core, mut net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    net.hang_delete.insert(nodes[4]);
+    let (bytes, _) = message(&mut core);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, short(NOW)).await;
+    let took = start.elapsed();
+    assert!(took <= ERASE_RETRY_TIME, "{took:?}");
+    assert_eq!(deposits_of(&net, &bytes), deposits);
+    assert!(report.polled_all_sessions);
+    assert_eq!(report.subscribed, expected.subscribed);
+    let status = core.backup_status().unwrap();
+    assert_eq!(status.nodes, [short_id(&nodes[4])]);
+    // Not asked again before the back-off ends.
+    for (now, asked) in [(NOW + 59, 0), (NOW + 60, 1)] {
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, short(now)).await;
+        assert_eq!(deletions(&net.calls()).len(), asked);
+    }
 }
 
 // Moderation bulletin (anti-abuse plan lot 5.3, spec §6.5).

@@ -519,7 +519,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func abandonRestore() throws { throw Never() }
     func backupStatus() throws -> BackupStatus { throw Never() }
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus { throw Never() }
-    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary { throw Never() }
+    func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary? { throw Never() }
     func nodes() throws -> [NodeInfo] { throw Never() }
     func addNode(id: String, addr: String) throws { throw Never() }
     func nodeDetail(id: String) throws -> NodeDetail { throw Never() }

@@ -405,9 +405,11 @@ pub struct BackupSync {
     pub enabled: bool,
     /// When this state was written.
     pub at: u64,
-    /// When the backup block was last stored on a node.
+    /// When the backup block was last stored on a node. With the backup off:
+    /// an erase is pending, whose end counts from it.
     pub last_written: Option<u64>,
-    /// Nodes holding the block.
+    /// Nodes holding the block: with the backup off, those that still have to
+    /// take the deletion (empty with a date: not known yet).
     pub nodes: Vec<String>,
     /// Size tier of the last block, in bytes.
     pub size_bucket: u32,

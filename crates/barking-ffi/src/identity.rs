@@ -68,36 +68,39 @@ pub struct BackupStatus {
     /// Recovered from the phrase, the backup not read yet
     /// (`restore_contacts`).
     pub restore_pending: bool,
-    /// When the backup was last stored on a node, Unix seconds.
+    /// When the backup was last stored on a node, Unix seconds (also while
+    /// an erase is pending).
     pub last_written: Option<u64>,
-    /// Short ids of the nodes that confirmed the last write.
+    /// Short ids of the nodes that confirmed the last write; while an erase
+    /// is pending, of those that still have to take the deletion.
     pub nodes: Vec<String>,
     /// Size of the last block, in bytes (0: none).
     pub size_bucket: u32,
     pub last_error: Option<BackupError>,
     /// An erase that has not reached every node of the last write yet
-    /// (ruling R57), kept across launches; `None` otherwise.
+    /// (ruling R57), on every device of the account, whichever holds the
+    /// root; `None` otherwise.
     #[uniffi(default = None)]
     pub erase: Option<EraseSummary>,
 }
 
-/// How far an erase got (`erase_backup`, ruling R57).
+/// An erase not over yet (`erase_backup`, ruling R57). The device that holds
+/// the root tries again by itself during its syncs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EraseSummary {
-    /// Nodes of the last write that took a deletion so far.
-    pub reached: u32,
-    /// Nodes of the last write.
-    pub expected: u32,
-    /// Every one of them took it: the backup is gone from the network.
-    pub done: bool,
+    /// Nodes that still have to take the deletion; 0: which ones is not
+    /// known yet.
+    pub left: u32,
+    /// Unix seconds: by then the nodes have dropped the copy by themselves,
+    /// and the erase is over.
+    pub until: u64,
 }
 
 impl From<EraseProgress> for EraseSummary {
     fn from(p: EraseProgress) -> Self {
         EraseSummary {
-            reached: p.reached,
-            expected: p.expected,
-            done: p.done,
+            left: p.left,
+            until: p.until,
         }
     }
 }
@@ -384,28 +387,28 @@ impl Device {
     }
 
     /// Turns the contacts backup off and erases it from its nodes, within
-    /// `deadline_ms` (spec §8.4); returns how far the erase got: it is done
-    /// only once every node of the last write took a deletion (ruling
-    /// R57). Not done: calling it again sends a new deletion, and the nodes
-    /// it reaches add up (`backup_status().erase` keeps the count across
-    /// launches). The backup is off even when no node took it: then
-    /// `Network`. Without the root: `NotAdmin`. Restored and the backup not
-    /// read yet: `RestorePending`. The app asks for Face ID first.
-    pub fn erase_backup(&self, deadline_ms: u64) -> Result<EraseSummary, BarkingError> {
+    /// `deadline_ms` (spec §8.4); `None` once every node of the last write
+    /// took the deletion (ruling R57), otherwise what is left: the next syncs
+    /// of the device that holds the root send it again, and so does calling
+    /// this again (`backup_status().erase` follows it on every device). The
+    /// backup is off even when no node took it: then `Network`. Without the
+    /// root: `NotAdmin`. Restored and the backup not read yet:
+    /// `RestorePending`. The app asks for Face ID first.
+    pub fn erase_backup(&self, deadline_ms: u64) -> Result<Option<EraseSummary>, BarkingError> {
         guard(|| {
             let allow_private = self.allow_private();
             self.with_core_sync(|core| {
                 let del = core.erase_backup(now(), &mut rand::rng())?;
                 let wait = Duration::from_millis(deadline_ms);
-                let nodes = delete_backup(core, &del, wait, allow_private)?;
-                let reached = !nodes.is_empty();
-                let progress = core.record_erase(nodes)?;
+                let done = delete_backup(core, &del, wait, allow_private)?;
+                let reached = !done.taken.is_empty();
+                let left = core.record_erase(done.asked, done.taken, now(), &mut rand::rng())?;
                 if !reached {
                     return Err(BarkingError::Network {
                         detail: "no node took the deletion".into(),
                     });
                 }
-                Ok(progress.into())
+                Ok(left.map(EraseSummary::from))
             })
         })
     }

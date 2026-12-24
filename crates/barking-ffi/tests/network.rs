@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use barking_core::store::{Queries, Store};
 use barking_ffi::{
-    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, EraseSummary,
-    Message, NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
+    BackupError, BarkingError, DefaultNode, DeliveryChange, DeliveryState, Device, Message,
+    NodeOriginKind, PushSettings, Reliability, RestoreSummary, recover_device,
 };
 use barking_node::testing::{
     FakeRelay, TICK, id_of, key, network, network_with, set_clock_offset, stop_all,
@@ -1056,15 +1056,7 @@ async fn erased_backup_is_gone_from_its_nodes() {
         assert!(erased.sync(30_000).unwrap().network_up);
         let on = erased.enable_backup(60_000).unwrap();
         assert_eq!(on.nodes.len(), LOCAL_RESPONSIBLES, "{on:?}");
-        let count = u32::try_from(LOCAL_RESPONSIBLES).unwrap();
-        assert_eq!(
-            erased.erase_backup(60_000).unwrap(),
-            EraseSummary {
-                reached: count,
-                expected: count,
-                done: true
-            }
-        );
+        assert_eq!(erased.erase_backup(60_000).unwrap(), None);
         let off = erased.backup_status().unwrap();
         assert!(!off.enabled && off.nodes.is_empty() && off.last_written.is_none());
         assert_eq!(off.erase, None);
@@ -1083,6 +1075,44 @@ async fn erased_backup_is_gone_from_its_nodes() {
         let after = restored.backup_status().unwrap();
         assert!(after.restore_pending && !after.enabled, "{after:?}");
         assert!(restored.contacts().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}
+
+/// An erase that no node could take stays pending, and goes on where it was.
+/// Turned on again afterwards, the backup is written above the deletion the
+/// nodes keep.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erase_goes_on_and_the_next_backup_is_above_it() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..5, |_| u64::MAX).await;
+    let seeds = seeds_of(&nodes);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::spawn_blocking(move || {
+        let phone = Device::create(config(&dir, 4), "e-phone".into())
+            .unwrap()
+            .device;
+        add_seeds(&phone, &seeds);
+        assert!(phone.sync(30_000).unwrap().network_up);
+        let on = phone.enable_backup(60_000).unwrap();
+        assert_eq!(on.nodes.len(), LOCAL_RESPONSIBLES, "{on:?}");
+        // No time to reach anyone.
+        assert!(matches!(
+            phone.erase_backup(0),
+            Err(BarkingError::Network { .. })
+        ));
+        let off = phone.backup_status().unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.nodes.len(), LOCAL_RESPONSIBLES);
+        let left = off.erase.expect("pending").left;
+        assert_eq!(left as usize, LOCAL_RESPONSIBLES);
+        // By hand: no wait.
+        assert_eq!(phone.erase_backup(60_000).unwrap(), None);
+        let again = phone.enable_backup(60_000).unwrap();
+        assert_eq!(again.nodes.len(), LOCAL_RESPONSIBLES, "{again:?}");
+        assert!(again.enabled && again.erase.is_none());
     })
     .await
     .unwrap();

@@ -50,19 +50,14 @@ final class BackupModel {
     private var asking = false
     /// The last status read failed and none is known: the screen offers a retry.
     private(set) var loadFailed = false
-    /// An erase that has not reached every node of the last write (R57), as
-    /// the core keeps it across launches; nil once done, or while on.
+    /// An erase that has not reached every node of the last write (R48, R57),
+    /// as the core tells it on every device of the account; nil once done, or
+    /// while on. The device that holds the phrase tries again by itself.
     var pendingErase: EraseSummary? {
-        guard phase == .off else { return nil }
-        return status?.erase
-    }
-    /// The last erase reached no node (R48): the backup is off here but stays
-    /// on the network until it expires.
-    var eraseUndelivered: Bool { pendingErase?.reached == 0 }
-    /// The erase reached some of the last write's nodes, not all (R57).
-    var erasePartial: EraseSummary? {
-        guard let e = pendingErase, e.reached > 0 else { return nil }
-        return e
+        switch phase {
+        case .off, .linked: status?.erase
+        case .loading, .restorePending, .on: nil
+        }
     }
     /// The last action did not go through: the screen shows the state the
     /// core holds now.
@@ -161,9 +156,9 @@ final class BackupModel {
 
     /// "Retry erasing" after an erase that did not reach every node of the
     /// last write (R48, R57): the owner again, no second confirmation, then
-    /// a new deletion, whose nodes add up in the core.
+    /// the same deletion, whose nodes add up in the core.
     func retryErase() async {
-        guard pendingErase != nil,
+        guard phase == .off, pendingErase != nil,
               await confirmOwner(String(localized: "Erase backup")) else { return }
         await erase()
     }
@@ -244,11 +239,15 @@ final class BackupModel {
 
     // MARK: Texts
 
-    /// The Settings row: "Off", or "On · 3 h ago" from the last write.
+    /// The Settings row: "Off", "Being erased" while a node may still hold it,
+    /// or "On · 3 h ago" from the last write.
     static func subtitle(_ status: BackupStatus?, now: Date, bundle: Bundle = .main,
                          locale: Locale = .current) -> String? {
         guard let status else { return nil }
         guard status.enabled, !status.restorePending else {
+            if status.erase != nil, !status.restorePending {
+                return String(localized: "Being erased", bundle: bundle, locale: locale)
+            }
             return String(localized: "Off (backup)", bundle: bundle, locale: locale)
         }
         // Nothing was sent: never "no node reachable" (R49).
@@ -267,10 +266,11 @@ final class BackupModel {
             : String(localized: "Not backed up yet", bundle: bundle, locale: locale)
     }
 
-    /// The row's subtitle takes the warn tint: the backup cannot be written.
+    /// The row's subtitle takes the warn tint: the backup cannot be written,
+    /// or is still being erased.
     static func subtitleWarns(_ status: BackupStatus?) -> Bool {
-        guard let status, status.enabled, !status.restorePending else { return false }
-        return status.lastError == .tooLarge
+        guard let status, !status.restorePending else { return false }
+        return status.enabled ? status.lastError == .tooLarge : status.erase != nil
     }
 
     /// "Last backup · 3 h ago · 5 nodes · 64 KB"; nil before any write.
@@ -286,9 +286,19 @@ final class BackupModel {
         return parts.joined(separator: " · ")
     }
 
-    /// "Erased on 3 of 5 nodes" (R57), in the warn tint.
-    static func erasePartialLine(_ e: EraseSummary, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        String(localized: "Erased on \(Int(e.reached)) of \(Int(e.expected)) nodes", bundle: bundle, locale: locale)
+    /// "Being erased: 2 nodes left" (R57), in the warn tint; without the count
+    /// while the core does not know which nodes hold a copy.
+    static func erasingLine(_ e: EraseSummary, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        e.left == 0 ? String(localized: "Being erased", bundle: bundle, locale: locale)
+            : String(localized: "Being erased: \(Int(e.left)) nodes left", bundle: bundle, locale: locale)
+    }
+
+    /// What becomes of a node that never confirms: nothing to do, and a date.
+    static func erasingNote(_ e: EraseSummary, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        let until = Date(timeIntervalSince1970: TimeInterval(e.until))
+            .formatted(Date.FormatStyle(locale: locale).day().month(.wide))
+        return String(localized: "A node that never answers cannot confirm. It drops its copy by itself, on \(until) at the latest.",
+                      bundle: bundle, locale: locale)
     }
 
     /// "Backed up on 3 of 5 nodes", in the warn tint.

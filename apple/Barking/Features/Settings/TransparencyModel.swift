@@ -296,12 +296,13 @@ final class TransparencyModel {
     }
 
     /// Whether nodes may hold a copy of the contacts: also after it was
-    /// turned off, until the erase reached them all, which only the device
-    /// that manages it knows. Nil when the status was not read, or while a
+    /// turned off, until the erase reached them all, which the device that
+    /// manages it tells the others (an earlier version did not). Nil when the status was not read, or while a
     /// backup is still looked for.
     static func backup(_ status: BackupStatus?) -> DataMap.Backup? {
         guard let status, !status.restorePending else { return nil }
-        if status.enabled || status.erase != nil { return .held }
+        if status.enabled { return .held }
+        if status.erase != nil { return .erasing }
         return status.isAdmin ? .notHeld : .managedElsewhere
     }
 

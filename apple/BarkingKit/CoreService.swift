@@ -630,9 +630,10 @@ public actor CoreService {
         try await call("backup-enable") { try $0.enableBackup(deadlineMs: deadlineMs) }
     }
     /// Turns the backup off and erases it from its nodes within `deadlineMs`
-    /// (same budget as `enableBackup`); how far the erase got (R57).
+    /// (same budget as `enableBackup`); what is left to erase, nil once every
+    /// node took the deletion (R57).
     @discardableResult
-    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary {
+    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary? {
         try await call("backup-erase") { try $0.eraseBackup(deadlineMs: deadlineMs) }
     }
 

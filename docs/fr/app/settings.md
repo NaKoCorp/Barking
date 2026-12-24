@@ -41,7 +41,9 @@ Désactivée par défaut. Quand vous l'activez avec **Activer la sauvegarde**, l
 
 La copie est gardée 90 jours après la dernière écriture, et s'écrit quand l'app est ouverte sur l'iPhone qui détient votre phrase. Une liste de contacts de plus de 1 Mo ne peut pas être sauvegardée. Qui a votre phrase peut lire votre liste de contacts.
 
-**Désactiver et effacer du réseau** demande aux nœuds de l'effacer. Un nœud injoignable peut garder la copie chiffrée jusqu'à 90 jours. Après une restauration, **Continuer sans ta sauvegarde** n'efface rien des nœuds : ils peuvent garder l'ancienne copie chiffrée jusqu'à 90 jours. **Qui voit quoi ›** ouvre la page [Transparence](#transparence) sur les relais.
+**Désactiver et effacer du réseau** demande aux nœuds de l'effacer. Tant qu'ils ne l'ont pas tous fait, vos appareils affichent **En cours d'effacement** et le nombre de nœuds restants. L'app réessaie d'elle-même quand elle est ouverte sur l'iPhone qui détient votre phrase, et **Réessayer l'effacement** essaie tout de suite. Un nœud qui ne répond jamais ne peut pas confirmer : il supprime sa copie de lui-même, au plus tard 90 jours après la dernière écriture. Réactiver la sauvegarde met fin à l'effacement et écrit une nouvelle copie.
+
+Après une restauration, **Continuer sans ta sauvegarde** n'efface rien des nœuds : ils peuvent garder l'ancienne copie chiffrée jusqu'à 90 jours. **Qui voit quoi ›** ouvre la page [Transparence](#transparence) sur les relais.
 
 ## Sécurité
 

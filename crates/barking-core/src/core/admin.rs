@@ -190,6 +190,8 @@ impl Core {
             {
                 return Err(CoreError::Malformed("unknown target device"));
             }
+            // An erase of the backup still pending goes with the root.
+            super::backup::send_pending_erase(tx, device, root, now, rng)?;
             let mut id = [0u8; 16];
             rng.fill_bytes(&mut id);
             let message_id = MessageId(id);
