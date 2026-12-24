@@ -609,48 +609,27 @@ fn an_offline_fetch_does_not_count() {
     assert_eq!(sites.gets(), 1);
 }
 
+/// What the next sync is told, and what is stored: the relays that answered,
+/// and nothing against the others, which the rescue never dialled.
 #[test]
-fn after_a_rescue_the_silent_relays_rank_last_for_a_while() {
-    // Off any round hour: the dates are rounded down to it.
-    let at = NOW + 1234;
-    let known = |core: &mut Core| {
-        edit_state(core, |s| {
-            for n in [0, 3, 5, 6, 7] {
-                s.view.insert(record(n, NOW), NOW);
-                s.view.confirm(&id_of(n), NOW);
-            }
-            s.note_down_failures([id_of(6)], NOW);
-            // About to lapse.
-            s.note_down_failures([id_of(7)], NOW - 23 * 3600);
-        });
-    };
-    let last = |core: &mut Core, now: u64| -> Vec<usize> {
-        let s = NetState::load(core, now, true).unwrap();
-        (0..11)
-            .filter(|n| s.down_failed.contains_key(&id_of(*n)))
-            .collect()
-    };
+fn a_rescue_names_the_relays_that_answered_and_blames_no_other() {
     let (_dir, mut core) = client(&[list(1, 1, &[0])]);
-    known(&mut core);
-    let mut net = Net::live(&[0]);
-    net.knows = vec![3];
-    let input = prepare(&mut core, at, true, true).unwrap().unwrap();
+    edit_state(&mut core, |s| {
+        for n in [0, 3, 5, 6] {
+            s.view.insert(record(n, NOW), NOW);
+            s.view.confirm(&id_of(n), NOW);
+        }
+        s.note_down_failures([id_of(0), id_of(6)], NOW);
+    });
+    let mut net = Net::live(&[0, 3]);
+    net.knows = vec![3, 4];
+    let input = prepare(&mut core, NOW, true, true).unwrap().unwrap();
     let (out, _) = run_with(input, &net, &Sites::default(), &[1]);
-    assert_eq!(apply(&mut core, out, at).unwrap(), reached(1));
-    // Neither the relay reached nor the one it named.
-    assert_eq!(last(&mut core, at), [5, 6, 7]);
-    assert_eq!(last(&mut core, at + 3600), [5, 6, 7]);
-    // The failure a sync noted keeps its day.
-    assert_eq!(last(&mut core, at + 2 * 3600), [6]);
-
-    // No usable relay: nothing is ranked.
-    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
-    known(&mut core);
-    let input = prepare(&mut core, at, true, true).unwrap().unwrap();
-    let (out, _) = run_with(input, &net, &Sites::default(), &[1]);
-    nodes::block_node_in_core(&mut core, id_of(0), at, true).unwrap();
-    assert_eq!(apply(&mut core, out, at).unwrap(), reached(0));
-    assert_eq!(last(&mut core, at), [6, 7]);
+    // The relay of the list, and the one it named that answered the lookup.
+    assert_eq!(out.proven(), HashSet::from([id_of(0), id_of(3)]));
+    assert_eq!(apply(&mut core, out, NOW).unwrap(), reached(1));
+    let noted: Vec<NodeId> = state(&mut core).down_failed.into_keys().collect();
+    assert_eq!(noted, [id_of(6)]);
 }
 
 #[test]

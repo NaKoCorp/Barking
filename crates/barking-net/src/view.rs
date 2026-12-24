@@ -389,29 +389,34 @@ impl View {
     /// most `MAX_PER_PREFIX` per address block, avoided nodes last, entries
     /// without a record skipped.
     pub fn closest(&self, mailbox: &MailboxId, count: usize, now: u64) -> Vec<NodeId> {
-        self.closest_where(mailbox, count, now, |_| true)
+        self.closest_where(mailbox, count, now, |_, _| true)
     }
 
     /// `closest`, among the records that announce they store attachment
     /// chunks (`NodeRecord::attachments`): the nodes an attachment's
     /// holders are chosen from (plan, "capability").
     pub fn closest_capable(&self, place: &MailboxId, count: usize, now: u64) -> Vec<NodeId> {
-        self.closest_where(place, count, now, |r| r.attachments)
+        self.closest_where(place, count, now, |_, r| r.attachments)
     }
 
-    /// `closest` over the records `keep` accepts.
+    /// `closest` over the entries `keep` accepts.
     fn closest_where(
         &self,
         mailbox: &MailboxId,
         count: usize,
         now: u64,
-        keep: impl Fn(&NodeRecord) -> bool,
+        keep: impl Fn(&NodeId, &NodeRecord) -> bool,
     ) -> Vec<NodeId> {
         let key = mailbox_key(mailbox);
         let mut ranked: Vec<(&NodeId, &NodeEntry, &NodeRecord)> = self
             .entries
             .iter()
-            .filter_map(|(id, e)| e.record.as_ref().filter(|r| keep(r)).map(|r| (id, e, r)))
+            .filter_map(|(id, e)| {
+                e.record
+                    .as_ref()
+                    .filter(|r| keep(id, r))
+                    .map(|r| (id, e, r))
+            })
             .collect();
         ranked.sort_by_key(|(id, _, _)| distance(&id.0, &key));
         let mut out = Vec::with_capacity(count);
@@ -443,7 +448,19 @@ impl View {
     /// `responsibles` ordered for deposits and fetches: nodes not avoided
     /// first, then best score first, ties kept in distance order.
     pub fn responsibles_by_score(&self, mailbox: &MailboxId, now: u64) -> Vec<NodeId> {
-        let mut ids = self.responsibles(mailbox, now);
+        self.responsibles_by_score_without(mailbox, &HashSet::new(), now)
+    }
+
+    /// `responsibles_by_score` as if the nodes of `left_out` were not in the
+    /// view: the next closest take their places.
+    pub(crate) fn responsibles_by_score_without(
+        &self,
+        mailbox: &MailboxId,
+        left_out: &HashSet<NodeId>,
+        now: u64,
+    ) -> Vec<NodeId> {
+        let keep = |id: &NodeId, _: &NodeRecord| !left_out.contains(id);
+        let mut ids = self.closest_where(mailbox, RESPONSIBLES, now, keep);
         let rank = |id: &NodeId| self.entries.get(id).map(|e| (e.avoided(now), e.score.0));
         ids.sort_by(|a, b| match (rank(a), rank(b)) {
             (Some((av_a, sa)), Some((av_b, sb))) => av_a.cmp(&av_b).then(sb.total_cmp(&sa)),

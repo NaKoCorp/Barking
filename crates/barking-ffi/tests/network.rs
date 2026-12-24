@@ -1128,3 +1128,46 @@ fn restore_with_no_node_reachable_is_unreachable() {
     let status = restored.backup_status().unwrap();
     assert!(!status.restore_pending && !status.enabled, "{status:?}");
 }
+
+/// Alice knows seven relays, once reached and all silent, and adds by hand
+/// one that answers: her next sync in the app's time goes through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_added_by_hand_and_answering_carries_the_next_sync() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..1, |_| 0).await;
+    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob) = paired_devices(&da, &db);
+        bob.add_node(id.clone(), addr.clone()).unwrap();
+        assert!(bob.sync(30_000).unwrap().network_up);
+        bob.send_text(alice.fingerprint().unwrap(), "hello".into(), None, None)
+            .unwrap();
+        assert!(bob.sync(30_000).unwrap().sent > 0);
+        edit_net_state(&da, |state, now| {
+            for n in 1..8 {
+                let at = std::net::SocketAddrV4::new([127, n as u8, 0, 1].into(), 4433);
+                let record = barking_proto::NodeRecord::sign(&key(n), Some(at), None, now);
+                state.view.insert(record, now);
+                state.view.confirm(&id_of(&key(n)), now);
+            }
+        });
+        assert!(!alice.sync(8_000).unwrap().network_up);
+
+        alice.add_node(id.clone(), addr).unwrap();
+        let detail = alice.check_added_node(id).unwrap();
+        assert!(detail.v4.is_some(), "its record is kept");
+        for text in ["hello", "again"] {
+            let s = alice.sync(8_000).unwrap();
+            assert!(s.network_up, "{s:?}");
+            assert_eq!(s.new_messages.len(), 1, "{s:?}");
+            assert_eq!(s.new_messages[0].text, text);
+            bob.send_text(alice.fingerprint().unwrap(), "again".into(), None, None)
+                .unwrap();
+            bob.sync(30_000).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
+}

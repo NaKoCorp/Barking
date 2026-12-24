@@ -103,7 +103,8 @@
 //!
 //! **Score.** Successful requests +0.02, a failure −0.1 only once a node
 //! other than the failed one answered during this sync (until then failures
-//! wait; if none answers, the client's own connection is at fault). Only full dial timeouts count: a
+//! wait; if none answers, the client's own connection is at fault). Only
+//! full dial timeouts count, and repeated silences ("Silent relays" below): a
 //! lookup request or a candidate ping cut by the client's shorter caps is
 //! neither a failure nor a success. A request that fails on a session kept
 //! from an earlier one dials again once before the node fails (the session
@@ -153,7 +154,26 @@
 //! failed dials in a row, then one node added by hand or built-in not tried
 //! yet failing too (or none left), end the sync: nothing lost, no score
 //! lowered, no `mark_polled`. The nodes that failed then rank last for
-//! `DOWN_FAILED_SECS`, so the next sync dials other nodes first.
+//! `DOWN_FAILED_SECS`, so the next sync dials other nodes first. So does a
+//! node whose dial the deadline of the sync cut after `SILENT_AFTER` or
+//! more: a short sync does not spend itself on the same one every time.
+//!
+//! **Silent relays.** Nodes are dialled one after the other, for up to
+//! `DIAL_TIMEOUT` each: a few silent ones take the whole of a short sync. A
+//! full sync therefore dials up to `AT_ONCE` of them at once, right after
+//! the view and before the bootstrap, when `SyncOptions::proven` names
+//! relays just proven alive (reached by a rescue, or added by hand and
+//! answering), those first; and, after the bootstrap, when a mailbox has at
+//! most one responsible not noted as silent (`NetState::down_failed`). As
+//! soon as one answered, those that have not by `SILENT_AFTER` are left out
+//! of this sync: the next closest take their places among the responsibles
+//! of a mailbox, for the fetches, the deposits and the wake subscriptions.
+//! When most are silent, so are taken those there was no room to dial. The
+//! nodes left out stay in the view, noted as silent, and are dialled again
+//! at once by the next sync (`SyncReport::proven` tells it to), which uses
+//! those that answer. One silence that short is no failure; one noted at an
+//! earlier hour already, while others answered, is. Verdicts still need
+//! every responsible, those left out included.
 //!
 //! **Quick sync** (`quick_sync`, spec §6.2): the short fetch of the iOS
 //! notification extension, on the same executor in `Mode::Quick`, within
@@ -217,6 +237,7 @@ use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 mod fetch;
 use fetch::FetchKind;
 mod io;
+mod silent;
 
 pub use barking_proto::client::FetchStop;
 pub use io::{
@@ -224,6 +245,7 @@ pub use io::{
     IssueReply, LinkPage, SubscribeReply, Subscriber,
 };
 use io::{Observation, Observed};
+pub use silent::{AT_ONCE, SILENT_AFTER};
 
 /// A subscription to send: mailbox, kind, node.
 type SubTask = (MailboxId, SubKind, NodeId);
@@ -399,6 +421,9 @@ pub struct SyncOptions {
     /// Keys a signed relay list is checked against
     /// (`relay_list::signer_keys()`); none: no relay is asked for a list.
     pub signer_keys: Vec<VerifyingKey>,
+    /// Relays just proven alive, after a network that did not answer: see
+    /// the module documentation, "Silent relays". Empty: none.
+    pub proven: HashSet<NodeId>,
 }
 
 impl Default for SyncOptions {
@@ -412,6 +437,7 @@ impl Default for SyncOptions {
             now: None,
             push: None,
             signer_keys: signer_keys(),
+            proven: HashSet::new(),
         }
     }
 }
@@ -513,6 +539,10 @@ pub struct SyncReport {
     /// `Core::take_failed_notices`, taken from the same core before the
     /// sync returns (the automatic pass, run after it, notes its own).
     pub failed: Vec<(Fingerprint, i64)>,
+    /// The relays that answered, when silent ones were left out
+    /// ("Silent relays" in the module documentation): the next sync's
+    /// `SyncOptions::proven`, as long as this process lives.
+    pub proven: HashSet<NodeId>,
 }
 
 /// Synchronizes with the network (see the module documentation).
@@ -629,6 +659,7 @@ impl<'a, D: Connector> Run<'a, D> {
             failed: HashSet::new(),
             limited: HashSet::new(),
             cut: HashSet::new(),
+            left_out: HashSet::new(),
             unused: HashSet::new(),
             answerers: HashSet::new(),
             dial_failed: HashSet::new(),
@@ -755,6 +786,9 @@ struct Run<'a, D: Connector> {
     /// shorter than the dial timeout: not asked again by lookups this sync,
     /// but neither failed nor scored (a slow link is not a dead node).
     cut: HashSet<NodeId>,
+    /// Silent relays (`dial_at_once`): not used at all this sync, others
+    /// stand in for them.
+    left_out: HashSet<NodeId>,
     /// Failures waiting for a node other than theirs to answer.
     pending_failures: Vec<NodeId>,
     /// Nodes that already took (or wait for) their failure this sync.
@@ -1046,9 +1080,8 @@ where
         }
     }
 
-    /// Stage 1 (view), shared by both modes: a quick sync bootstraps only
-    /// from an empty view.
-    async fn prepare(&mut self, manual_nodes: &[(NodeId, SocketAddr)], builtin: &[BootstrapEntry]) {
+    /// Stage 1 (view), shared by both modes, before the bootstrap.
+    fn prepare(&mut self, manual_nodes: &[(NodeId, SocketAddr)], builtin: &[BootstrapEntry]) {
         let now = self.now;
         for &(id, addr) in manual_nodes {
             self.state.view.add_manual(id, addr, now);
@@ -1072,7 +1105,12 @@ where
             }
         }
         self.seeds = seeds;
+    }
 
+    /// The bootstrap of stage 1, when too few nodes are reachable; a quick
+    /// sync bootstraps only from an empty view.
+    async fn bootstrap(&mut self, builtin: &[BootstrapEntry]) {
+        let now = self.now;
         let bootstrap = match self.mode {
             Mode::Full => self.reachable() < MIN_REACHABLE,
             Mode::Quick => self.state.view.is_empty(),
@@ -1101,7 +1139,8 @@ where
     /// those of my deposited packets past their expiry (an expiry wake-up
     /// gets its verdict), then receipts.
     async fn run_quick(&mut self, builtin: &[BootstrapEntry]) {
-        self.prepare(&[], builtin).await;
+        self.prepare(&[], builtin);
+        self.bootstrap(builtin).await;
         let today = day_of(self.now);
         let days = [today.saturating_sub(1), today];
         let read = self.core.own_mailboxes(&days).and_then(|mut own| {
@@ -1359,6 +1398,9 @@ where
         // The FFI reopens the core on every call: the notices are taken
         // from this core, now.
         self.report.failed = self.core.take_failed_notices();
+        if !self.left_out.is_empty() {
+            self.report.proven = std::mem::take(&mut self.answerers);
+        }
         self.report
     }
 
@@ -1554,9 +1596,11 @@ where
         }
     }
 
-    /// Nodes not to ask again this sync: failed or rate-limited.
+    /// Nodes not to ask again this sync: failed, rate-limited or left out.
     fn excluded(&self) -> HashSet<NodeId> {
-        self.failed.union(&self.limited).copied().collect()
+        let mut out: HashSet<NodeId> = self.failed.union(&self.limited).copied().collect();
+        out.extend(&self.left_out);
+        out
     }
 
     /// Nodes lookups and candidate pings leave out: `excluded`, plus those
@@ -1575,7 +1619,11 @@ where
             return Some((c, self.unused.remove(&id)));
         }
         self.confirm_down().await;
-        if self.down || self.failed.contains(&id) || self.limited.contains(&id) || self.blocked(&id)
+        if self.down
+            || self.failed.contains(&id)
+            || self.limited.contains(&id)
+            || self.left_out.contains(&id)
+            || self.blocked(&id)
         {
             return None;
         }
@@ -1595,12 +1643,20 @@ where
             return None;
         }
         self.dialed.insert(id);
+        let start = Instant::now();
         let dial = tokio::time::timeout_at(self.deadline, self.dialer.connect(id, &addrs)).await;
         if !matches!(dial, Ok(Err(DialError::NoAddress))) {
             self.tried = true;
         }
         match dial {
-            Err(_) => None,
+            // The sync's own deadline: no failure, but the next sync must
+            // not spend itself on the same relay.
+            Err(_) => {
+                if start.elapsed() >= SILENT_AFTER && !self.answerers.contains(&id) {
+                    self.state.note_down_failures([id], self.now);
+                }
+                None
+            }
             Ok(Ok(conn)) => {
                 self.answered(id);
                 // A pinned handshake proves the node.
@@ -1655,12 +1711,12 @@ where
         let mut old_nodes: HashMap<NodeId, u64> = HashMap::new();
         'plan: loop {
             let excluded = self.excluded();
-            let st = &self.state;
+            let run = &*self;
             let deposits = plan_packet_deposits(
                 &outbox,
                 &self.state.ledger,
                 |p| {
-                    st.order_responsibles(st.view.responsibles_by_score(&p.mailbox, now))
+                    run.ranked(&p.mailbox)
                         .into_iter()
                         .filter(|n| !excluded.contains(n))
                         .filter(|n| !old_nodes.get(n).is_some_and(|max| too_old(p, *max, now)))
@@ -2218,7 +2274,7 @@ where
     /// Full sync: stages 2 to 10 after the view (see the module documentation).
     async fn run(&mut self, opts: &SyncOptions) {
         let now = self.now;
-        self.prepare(&opts.manual_nodes, &opts.builtin).await;
+        self.prepare(&opts.manual_nodes, &opts.builtin);
 
         // A store read error aborts the sync: polling a partial list, then
         // `mark_polled`, would skip unread session mailboxes for good.
@@ -2236,6 +2292,7 @@ where
         intro.sort_unstable_by_key(|m| m.0);
         intro.dedup();
         let watched: HashSet<MailboxId> = sessions.iter().chain(&intro).copied().collect();
+        self.reach_relays(opts, &watched).await;
         self.state.retain_positions(&watched);
         self.load_verdicts();
         // My rescue device's introductions apart, at a random point of the
@@ -2334,6 +2391,26 @@ where
             && self.report.receive_errors == 0;
     }
 
+    /// The end of stage 1: the bootstrap, and the relays dialled at once
+    /// after a silence (see "Silent relays" in the module documentation).
+    async fn reach_relays(&mut self, opts: &SyncOptions, watched: &HashSet<MailboxId>) {
+        let mut boxes: Vec<MailboxId> = watched.iter().copied().collect();
+        if let Ok(outbox) = self.core.pending_outbox(self.now) {
+            let packets = outbox.iter().filter_map(|b| Packet::decode(b).ok());
+            boxes.extend(packets.map(|p| p.mailbox));
+        }
+        if !opts.proven.is_empty() {
+            self.dial_at_once(&opts.proven, &boxes).await;
+        }
+        if self.network_up() || self.over() {
+            return;
+        }
+        self.bootstrap(&opts.builtin).await;
+        if opts.proven.is_empty() && !self.over() && self.mostly_silent(&boxes) {
+            self.dial_at_once(&opts.proven, &boxes).await;
+        }
+    }
+
     /// Wake subscriptions (stage 6 of the module documentation).
     async fn push_stage(&mut self, cfg: Option<&PushConfig>) {
         let now = self.now;
@@ -2375,14 +2452,17 @@ where
             None => Vec::new(),
         };
         let view = &self.state.view;
-        let short = &self.short_lived;
+        let (short, left_out) = (&self.short_lived, &self.left_out);
         // Nodes met this sync that speak protocol 3 hold no 7-day packet:
         // newer ones first (`prefer_long_lived`), for both kinds.
         let plan = plan_push(
             &push,
             cfg,
             &wanted,
-            |m| prefer_long_lived(view.responsibles_by_score(m, now), short),
+            |m| {
+                let ranked = view.responsibles_by_score_without(m, left_out, now);
+                prefer_long_lived(ranked, short)
+            },
             now,
         );
         // Push off or a new configuration: every stored subscription is
@@ -2601,7 +2681,8 @@ where
         };
         // Newer nodes first; a protocol 3 one still takes the place when
         // no newer one is left.
-        let mut ranked = self.state.view.responsibles_by_score(&mailbox, now);
+        let view = &self.state.view;
+        let mut ranked = view.responsibles_by_score_without(&mailbox, &self.left_out, now);
         ranked.sort_by_key(|n| self.short_lived.contains(n));
         let next = ranked.into_iter().find(|n| {
             !holds(n)
@@ -2688,6 +2769,7 @@ where
             || skipped.contains(&id)
             || self.failed.contains(&id)
             || self.limited.contains(&id)
+            || self.left_out.contains(&id)
             || self.blocked(&id)
         {
             return None;

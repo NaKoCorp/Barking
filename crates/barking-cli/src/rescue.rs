@@ -1,10 +1,13 @@
 //! What `barking sync` does when no relay answered: the rescue entry
 //! (`barking_net::rescue`) and the line that tells its outcome.
 
+use std::collections::HashSet;
+
 use barking_core::Core;
 use barking_net::QuicDialer;
 use barking_net::list_fetch::{ListTransport, SignerUrls};
 use barking_net::rescue::{self, RESCUE_DEADLINE, RescueOutcome};
+use barking_proto::NodeId;
 use ed25519_dalek::VerifyingKey;
 
 use super::{CliError, CliResult, block_on, now};
@@ -20,15 +23,15 @@ pub struct Lists<'a, T> {
     pub web: bool,
 }
 
-/// Runs a rescue and prints its outcome. True if it reached a relay: sync
-/// again.
+/// Runs a rescue and prints its outcome. The relays that answered: if any,
+/// sync again, starting with them.
 pub fn enter<T: ListTransport>(
     core: &mut Core,
     allow_private: bool,
     lists: &Lists<'_, T>,
-) -> CliResult<bool> {
+) -> CliResult<HashSet<NodeId>> {
     if lists.keys.is_empty() {
-        return Ok(false);
+        return Ok(HashSet::new());
     }
     let state = |e| CliError(format!("Cannot read or save the relay lists: {e}"));
     // The user asked for this sync: no delay since the last rescue. The
@@ -36,7 +39,7 @@ pub fn enter<T: ListTransport>(
     let manual = true;
     let input = rescue::prepare(core, now(), manual, allow_private).map_err(state)?;
     let Some(input) = input else {
-        return Ok(false);
+        return Ok(HashSet::new());
     };
     let signers = if lists.web { lists.signers } else { &[] };
     let out = block_on(rescue::run(
@@ -47,9 +50,13 @@ pub fn enter<T: ListTransport>(
         lists.keys,
         RESCUE_DEADLINE,
     ))?;
+    let proven = out.proven();
     let outcome = rescue::apply(core, out, now()).map_err(state)?;
     println!("relay lists: {}", line(outcome));
-    Ok(matches!(outcome, RescueOutcome::Reached { relays } if relays > 0))
+    Ok(match outcome {
+        RescueOutcome::Reached { relays } if relays > 0 => proven,
+        _ => HashSet::new(),
+    })
 }
 
 /// The outcome of a rescue. No address, no URL.

@@ -9,6 +9,7 @@ pub mod census;
 pub mod discover;
 pub mod list_fetch;
 pub mod media;
+pub mod meet;
 pub mod nodes;
 pub mod plan;
 pub mod push;

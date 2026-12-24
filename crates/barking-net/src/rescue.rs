@@ -5,7 +5,8 @@
 //! In three steps, so that the caller holds the database only for the first
 //! and the last: [`prepare`] reads, [`run`] does the network work, [`apply`]
 //! merges what was learned into the state as it is by then. The caller then
-//! syncs once more if a relay was reached.
+//! syncs once more if a relay was reached, with [`RescueOutput::proven`]:
+//! that sync starts from the relays that answered.
 //!
 //! Nothing is logged here, and neither [`RescueInput`] nor [`RescueOutput`]
 //! can be printed: both hold addresses.
@@ -33,9 +34,10 @@ use crate::discover::{
 use crate::list_fetch::{
     ListFetchError, ListTransport, SignerUrls, contacted, fetch_lists, site_reached,
 };
+use crate::meet::{answered, merge};
 use crate::relay_lists::{ListStore, due};
-use crate::state::{DOWN_FAILED_SECS, NetState, StateError};
-use crate::view::{View, hour};
+use crate::state::{NetState, StateError};
+use crate::view::View;
 
 /// Longest rescue, the sync that follows excepted: `run`'s `deadline`.
 pub const RESCUE_DEADLINE: Duration = Duration::from_secs(20);
@@ -49,12 +51,6 @@ const TRIES_PER_SIGNER: usize = 8;
 const COUNTED_PER_SIGNER: usize = 2;
 /// Once a relay answered, how long the others may still take.
 const AFTER_FIRST: Duration = Duration::from_secs(3);
-/// After a rescue, how long the relays it did not find rank last: at most
-/// this, and an hour less at worst, the dates being rounded to the hour.
-/// Long enough for the syncs that follow to turn to the relays found, short
-/// enough not to tie the user to them when only the connection was down.
-const SILENT_LAST_SECS: u64 = 2 * 3600;
-
 /// When each phase of `run` ends at the latest, in twentieths of its
 /// deadline (so in seconds for [`RESCUE_DEADLINE`]). A phase that has
 /// nothing left to do ends earlier, and leaves its time to the next ones.
@@ -104,6 +100,13 @@ pub struct RescueOutput {
     web: Option<(bool, bool)>,
     keys: Vec<VerifyingKey>,
     allow_private: bool,
+}
+
+impl RescueOutput {
+    /// The relays that answered: the next sync's `SyncOptions::proven`.
+    pub fn proven(&self) -> HashSet<NodeId> {
+        answered(&self.learned)
+    }
 }
 
 /// Reads what a rescue needs. `None`: an automatic call (not `manual`) less
@@ -274,34 +277,9 @@ pub fn apply(core: &mut Core, out: RescueOutput, now: u64) -> Result<RescueOutco
         return Ok(out.outcome);
     }
     let mut state = NetState::load(core, now, out.allow_private)?;
-    // Those that answered first: in a full view a candidate gives way to
-    // confirmed nodes.
-    let (answered, named): (Vec<_>, Vec<_>) = out.learned.entries().partition(|(_, e)| e.confirmed);
-    for (id, e) in answered.into_iter().chain(named) {
-        let Some(record) = &e.record else { continue };
-        if state.blocked.contains_key(id) || state.dismissed_defaults.contains(id) {
-            continue;
-        }
-        state.view.insert(record.clone(), now);
-        if e.confirmed {
-            state.view.confirm(id, now);
-            // As after any success: no longer ranked last.
-            state.down_failed.remove(id);
-        }
-    }
+    merge(&mut state, &out.learned, now);
     let usable = |id: &&NodeId| state.view.get(id).is_some_and(|e| e.confirmed);
     let relays = out.reached.iter().filter(usable).count();
-    if relays > 0 {
-        // Otherwise the next sync dials the relays known before by their
-        // score, and gives up after `DOWN_AFTER_FAILURES` silent ones.
-        let at = (hour(now) + SILENT_LAST_SECS).saturating_sub(DOWN_FAILED_SECS);
-        for (id, _) in state.view.entries() {
-            if out.learned.get(id).is_none() {
-                let noted = state.down_failed.entry(*id).or_default();
-                *noted = at.max(*noted);
-            }
-        }
-    }
     state.save(core)?;
     Ok(RescueOutcome::Reached { relays })
 }

@@ -139,8 +139,14 @@ impl Device {
         let Some(out) = self.rescue.block_on(run)? else {
             return Ok(RescueResult::NotTested);
         };
-        let outcome =
-            self.with_core(|core| rescue::apply(core, out, now()).map_err(BarkingError::storage))?;
+        let proven = out.proven();
+        let outcome = self.with_core(|core| {
+            let outcome = rescue::apply(core, out, now()).map_err(BarkingError::storage)?;
+            if matches!(outcome, RescueOutcome::Reached { relays } if relays > 0) {
+                self.proven().clone_from(&proven);
+            }
+            Ok(outcome)
+        })?;
         Ok(outcome.into())
     }
 }
@@ -477,6 +483,8 @@ mod tests {
         );
         assert_eq!(site.asked(), 1);
         assert_eq!(d.nodes().unwrap().len(), 1);
+        // The next sync starts with it.
+        assert_eq!(*d.proven(), [id_of(&key(0))].into());
     }
 
     #[test]

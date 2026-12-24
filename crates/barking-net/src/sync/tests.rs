@@ -109,6 +109,8 @@ struct Net {
     no_address: HashSet<NodeId>,
     /// Connections to these nodes never complete.
     hang_connect: HashSet<NodeId>,
+    /// Time a connection to that node takes.
+    connect_delay: HashMap<NodeId, Duration>,
     /// A `Ping` to that node returns this record (someone else's).
     ping_record: HashMap<NodeId, NodeRecord>,
     /// Proof work of a message deposit; beyond the budget: `PowBudget`.
@@ -257,6 +259,9 @@ impl Connector for Net {
         };
         if self.hang_connect.contains(&id) {
             std::future::pending::<()>().await;
+        }
+        if let Some(delay) = self.connect_delay.get(&id) {
+            tokio::time::sleep(*delay).await;
         }
         if self.no_address.contains(&id) {
             Err(DialError::NoAddress)
@@ -688,6 +693,7 @@ fn opts() -> SyncOptions {
         now: Some(NOW),
         push: None,
         signer_keys: Vec::new(),
+        proven: HashSet::new(),
     }
 }
 
@@ -5838,4 +5844,160 @@ mod relay_list {
         assert_eq!(held(&core), [5]);
         assert!(!ListStore::load(&core).unwrap().web_enabled());
     }
+}
+
+// --- Silent relays ---
+
+/// The app's foreground sync.
+const APP_SYNC: Duration = Duration::from_secs(8);
+
+fn app_sync(proven: &[usize]) -> SyncOptions {
+    SyncOptions {
+        deadline: APP_SYNC,
+        proven: proven.iter().map(|n| id_of(*n)).collect(),
+        ..opts()
+    }
+}
+
+/// `setup`, the nodes `silent` never answering a dial, and scored best.
+fn setup_silent(silent: std::ops::Range<usize>) -> (TempDir, Core, Net) {
+    let (dir, mut core, mut net) = setup();
+    let mut state = load(&mut core);
+    for id in silent.map(id_of) {
+        for _ in 0..30 {
+            state.view.apply_score(&id, ScoreEvent::Success, NOW, true);
+        }
+        net.hang_connect.insert(id);
+        net.hang.insert(id);
+    }
+    state.save(&mut core).unwrap();
+    (dir, core, net)
+}
+
+/// The relays silent at first are left out of the sync, and the other ones
+/// take their places: it does all its work well within the app's time.
+#[tokio::test(start_paused = true)]
+async fn a_relay_proven_alive_is_used_past_ten_silent_ones() {
+    let (_dir, mut core, net) = setup_silent(0..10);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(start.elapsed() < Duration::from_secs(3), "{report:?}");
+    assert!(report.polled_all_sessions && !report.intro_partial);
+    assert!(report.acks_deposited > 0 && report.first_copies > 0);
+    // Nobody is failed for one short silence, and nobody is forgotten.
+    assert_eq!(report.proven, HashSet::from([id_of(10)]));
+    let state = load(&mut core);
+    assert_eq!((state.view.len(), state.down_failed.len()), (NODES, 10));
+    for n in 0..10 {
+        assert_eq!(state.view.get(&id_of(n)).unwrap().score.value(), 1.0);
+    }
+}
+
+/// A silent relay is dialled again at each sync, and used as soon as it
+/// answers.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_comes_back_when_it_answers() {
+    let (_dir, mut core, mut net) = setup_silent(0..10);
+    let first = sync(&mut core, &net, app_sync(&[10])).await;
+    net.hang_connect.clear();
+    net.hang.clear();
+    let opts = SyncOptions {
+        proven: first.proven,
+        ..app_sync(&[])
+    };
+    let start = Instant::now();
+    let second = sync(&mut core, &net, opts).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert!(second.proven.is_empty(), "nobody left out any more");
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// The app restarted: what is stored is enough to dial at once.
+#[tokio::test(start_paused = true)]
+async fn what_is_stored_takes_over_after_a_restart() {
+    let (_dir, mut core, net) = setup_silent(0..10);
+    sync(&mut core, &net, app_sync(&[10])).await;
+    let report = sync(&mut core, &net, app_sync(&[])).await;
+    assert!(report.polled_all_sessions && !report.intro_partial);
+}
+
+/// A relay silent at one hour, then at another while others answer, fails.
+#[tokio::test(start_paused = true)]
+async fn silence_at_several_hours_is_a_failure() {
+    let (_dir, mut core, net) = setup_silent(0..10);
+    let score = |core: &mut Core| score_of(core, &id_of(0));
+    let at = |now| SyncOptions {
+        now: Some(now),
+        ..app_sync(&[10])
+    };
+    for _ in 0..3 {
+        sync(&mut core, &net, at(NOW)).await;
+    }
+    assert_eq!(score(&mut core), 1.0);
+    let report = sync(&mut core, &net, at(NOW + 3600)).await;
+    assert!(report.network_up);
+    assert!((score(&mut core) - 0.9).abs() < 0.001);
+}
+
+/// Nobody answers: the connection is at fault, not the relays.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_held_against_relays_when_none_answers() {
+    let (_dir, mut core, net) = setup_silent(0..NODES);
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(!report.network_up && report.proven.is_empty());
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// On a slow link every relay is slow: none is taken as silent for it.
+#[tokio::test(start_paused = true)]
+async fn slow_relays_are_not_silent_ones() {
+    let (_dir, mut core, mut net) = setup();
+    for n in 0..NODES {
+        let secs = if n < 5 { 3 } else { 5 };
+        net.connect_delay
+            .insert(id_of(n), Duration::from_secs(secs));
+    }
+    let report = sync(&mut core, &net, app_sync(&[0])).await;
+    assert!(report.network_up && report.proven.is_empty());
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// Every relay answers: the one proven alive changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_healthy_network_loses_no_relay_to_a_proven_one() {
+    let (_dir, mut core, net) = setup();
+    let mut other = setup();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    let usual = sync(&mut other.1, &other.2, app_sync(&[])).await;
+    assert!(report.proven.is_empty());
+    assert_eq!(report.mailboxes_polled, usual.mailboxes_polled);
+    // The same relays serve the same mailboxes.
+    let served = |net: &Net| -> HashSet<NodeId> {
+        let calls = net.calls();
+        let fetch = |c: &Call| match c {
+            Call::Fetch(n, ..) => Some(*n),
+            _ => None,
+        };
+        calls.iter().filter_map(fetch).collect()
+    };
+    assert_eq!(served(&net), served(&other.2));
+}
+
+/// Told nothing, short syncs that each end on a silent relay do not all
+/// start with the same one: they reach a live one in the end.
+#[tokio::test(start_paused = true)]
+async fn syncs_cut_by_a_silent_relay_converge() {
+    let (_dir, mut core, net) = setup_silent(0..9);
+    let first = |net: &Net| connects(&std::mem::take(&mut *net.calls.lock().unwrap()))[0];
+    let mut started = Vec::new();
+    for _ in 0..9 {
+        let report = sync(&mut core, &net, app_sync(&[])).await;
+        if report.polled_all_sessions {
+            return;
+        }
+        started.push(first(&net));
+        let distinct: HashSet<_> = started.iter().collect();
+        assert_eq!(distinct.len(), started.len(), "the same relay again");
+    }
+    panic!("never reached a live relay");
 }

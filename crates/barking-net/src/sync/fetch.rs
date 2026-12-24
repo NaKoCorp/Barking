@@ -77,7 +77,6 @@ where
     /// `settled_by_old`). Returns true if every mailbox was fetched in full
     /// and processed.
     pub(super) async fn fetch_stage(&mut self, mailboxes: &[MailboxId], kind: FetchKind) -> bool {
-        let now = self.now;
         // Introductions and verdicts: bounded, no audit.
         let intro = kind != FetchKind::Sessions;
         let slice = if intro {
@@ -89,14 +88,16 @@ where
         let ranked: HashMap<MailboxId, Vec<NodeId>> = mailboxes
             .iter()
             .map(|m| {
-                let ids = self.state.view.responsibles_by_score(m, now);
-                let mut ids = self.state.order_responsibles(ids);
+                let mut ids = self.ranked(m);
                 if kind == FetchKind::Verdict {
                     // Every node that accepted a packet of it must answer,
                     // responsible or not any more (as long as the view can
                     // reach it); stable: those nodes first.
                     for n in self.holders_of(m) {
-                        if !ids.contains(&n) && self.state.view.get(&n).is_some() {
+                        if !ids.contains(&n)
+                            && !self.left_out.contains(&n)
+                            && self.state.view.get(&n).is_some()
+                        {
                             ids.push(n);
                         }
                     }

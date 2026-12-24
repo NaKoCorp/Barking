@@ -741,7 +741,9 @@ impl Device {
     /// It first erases the ephemeral messages due (`SyncSummary::expired`).
     /// A contacts backup due is written first, within its share of the
     /// deadline (`backup_time`, ruling R34): left to the end, the stages
-    /// before it took the whole deadline. After the deposits, it queues the
+    /// before it took the whole deadline. After a silent network, relays
+    /// being proven alive (`rescue_entry`, `check_added_node`), it starts
+    /// with those, and the backup is written last. After the deposits, it queues the
     /// rescue certificates, rescue copies and restore invitations due (they
     /// leave with the next sync).
     pub fn sync(&self, deadline_ms: u64) -> Result<SyncSummary, BarkingError> {
@@ -752,19 +754,36 @@ impl Device {
             self.with_core_sync(|core| {
                 self.tracking_requests(core, |core| {
                     let expired = core.expire_ephemeral(now())?;
-                    if let Some(time) = backup_time(deadline)
-                        && let Err(e) = write_backup_if_due(core, time, opts_private)
-                    {
-                        tracing::warn!("contacts backup not written: {e}");
+                    let proven = self.proven().clone();
+                    let backup = |core: &mut Core, time| {
+                        if let Err(e) = write_backup_if_due(core, time, opts_private) {
+                            tracing::warn!("contacts backup not written: {e}");
+                        }
+                    };
+                    // Its nodes may be the silent ones: not before a sync
+                    // that has little time to get the messages through.
+                    let last = !proven.is_empty();
+                    if !last && let Some(time) = backup_time(deadline) {
+                        backup(core, time);
                     }
                     let opts = SyncOptions {
                         deadline: deadline.saturating_sub(started.elapsed()),
                         allow_private: opts_private,
                         builtin: builtin_bootstrap_for(opts_private),
                         push: PushConfig::effective(core)?,
+                        proven,
                         ..SyncOptions::default()
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
+                    // Nobody answered: they may still, once the connection
+                    // is back.
+                    if report.network_up {
+                        self.proven().clone_from(&report.proven);
+                    }
+                    let left = deadline.saturating_sub(started.elapsed());
+                    if last && report.network_up && left >= BACKUP_MIN_TIME {
+                        backup(core, left.min(BACKUP_MAX_TIME));
+                    }
                     note_leave_deposits(core, now(), opts_private)?;
                     queue_after_deposits(core, now(), report.fetched_all, self.network());
                     Ok(summary(core, report, expired))

@@ -12,6 +12,7 @@ mod relay_list;
 mod report;
 mod rescue;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use barking_core::{
 };
 use barking_net::SyncReport;
 use barking_net::list_fetch::{HttpsListTransport, ListTransport, signer_urls};
+use barking_proto::NodeId;
 use barking_proto::relay_list::signer_keys;
 use clap::{Parser, Subcommand};
 use zeroize::Zeroizing;
@@ -719,18 +721,28 @@ fn sync_rounds<T: ListTransport>(
     allow_private: bool,
     lists: &rescue::Lists<'_, T>,
 ) -> CliResult<SyncReport> {
-    let report = sync_once(core, allow_private)?;
-    if report.network_up || !rescue::enter(core, allow_private, lists)? {
+    let report = sync_once(core, allow_private, HashSet::new())?;
+    if report.network_up {
         return Ok(report);
     }
-    sync_once(core, allow_private)
+    let proven = rescue::enter(core, allow_private, lists)?;
+    if proven.is_empty() {
+        return Ok(report);
+    }
+    sync_once(core, allow_private, proven)
 }
 
-/// One synchronization with the network (`barking_net::sync`).
-fn sync_once(core: &mut Core, allow_private: bool) -> CliResult<SyncReport> {
+/// One synchronization with the network (`barking_net::sync`), starting with
+/// the relays just `proven` alive, if any.
+fn sync_once(
+    core: &mut Core,
+    allow_private: bool,
+    proven: HashSet<NodeId>,
+) -> CliResult<SyncReport> {
     let opts = barking_net::SyncOptions {
         allow_private,
         builtin: barking_dht::builtin_bootstrap_for(allow_private),
+        proven,
         ..barking_net::SyncOptions::default()
     };
     let report = block_on(barking_net::sync(core, &barking_net::QuicDialer, opts))?;

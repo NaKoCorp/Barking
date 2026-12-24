@@ -1824,8 +1824,9 @@ impl barking_net::list_fetch::ListTransport for Site {
     }
 }
 
-/// A rescue of `c`, which gets the list of `nodes` from the site.
-async fn rescue_through(c: &mut Client, nodes: &[TestNode]) {
+/// A rescue of `c`, which gets the list of `nodes` from the site. The relays
+/// that answered.
+async fn rescue_through(c: &mut Client, nodes: &[TestNode]) -> HashSet<NodeId> {
     use barking_net::rescue::{self, RescueOutcome};
     use barking_proto::relay_list::{RelayEntry, sign};
 
@@ -1854,11 +1855,13 @@ async fn rescue_through(c: &mut Client, nodes: &[TestNode]) {
         rescue::RESCUE_DEADLINE,
     )
     .await;
+    let proven = out.proven();
     let outcome = rescue::apply(&mut c.core, out, now()).unwrap();
     assert!(
         matches!(outcome, RescueOutcome::Reached { relays } if relays >= 3),
         "{outcome:?}"
     );
+    proven
 }
 
 /// Every relay Bob knows is silent: his sync reaches nobody. The rescue gets
@@ -1894,7 +1897,8 @@ async fn a_client_with_dead_builtins_receives_a_message() {
     let before = sync(&mut bob.core, &QuicDialer, opts.clone()).await;
     assert!(!before.network_up, "{before:?}");
 
-    rescue_through(&mut bob, &nodes).await;
+    let proven = rescue_through(&mut bob, &nodes).await;
+    let opts = SyncOptions { proven, ..opts };
     let after = sync(&mut bob.core, &QuicDialer, opts).await;
     assert_eq!(texts(&after), ["still there?"], "{after:?}");
     stop_all(nodes).await;
@@ -1937,8 +1941,171 @@ async fn a_returning_client_with_silent_relays_receives_a_message() {
     };
     let before = sync(&mut bob.core, &QuicDialer, opts.clone()).await;
     assert!(!before.network_up, "{before:?}");
-    rescue_through(&mut bob, &nodes).await;
+    let proven = rescue_through(&mut bob, &nodes).await;
+    let opts = SyncOptions { proven, ..opts };
     let after = sync(&mut bob.core, &QuicDialer, opts).await;
     assert_eq!(texts(&after), ["still there?"], "{after:?}");
     stop_all(nodes).await;
+}
+
+// --- After a silent network: the app's own syncs ---
+
+/// The app's foreground sync (`Budget.appSyncMs`).
+const APP_SYNC: Duration = Duration::from_secs(8);
+
+/// Node keys past those of `barking_node::testing`: inputs of a hash whose
+/// output solves the identifier puzzle.
+const MORE_KEYS: [(u8, u64); 24] = [
+    (0, 310609),
+    (0, 1118012),
+    (0, 1859009),
+    (1, 1712397),
+    (1, 1745790),
+    (1, 1827085),
+    (2, 1861609),
+    (2, 2244246),
+    (2, 2351532),
+    (3, 224440),
+    (3, 258168),
+    (3, 1285711),
+    (4, 3302737),
+    (4, 4041744),
+    (4, 5179676),
+    (5, 1308876),
+    (5, 3279503),
+    (5, 3943728),
+    (6, 146534),
+    (6, 1198382),
+    (6, 2417307),
+    (7, 943492),
+    (7, 1397184),
+    (7, 2443398),
+];
+
+fn silent_key(n: usize) -> ed25519_dalek::SigningKey {
+    let own = barking_node::testing::SEEDS.len();
+    if n < own {
+        return key(n);
+    }
+    let (a, b) = MORE_KEYS[n - own];
+    let input = [&[a][..], &b.to_le_bytes()].concat();
+    ed25519_dalek::SigningKey::from_bytes(&blake3::derive_key("barking silent test relay", &input))
+}
+
+/// `live` relays and Alice, whose message waits for Bob there; Bob's view
+/// holds `silent` relays only, all once reached and scored best.
+async fn silent_network(
+    live: usize,
+    silent: usize,
+) -> (Vec<TestNode>, Client, Client, SyncOptions) {
+    let nodes = network(0..live, |_| 0).await;
+    let (mut alice, mut bob, fb, _) = acquainted();
+    sync_on(&mut alice, seed(&nodes[0])).await;
+    alice
+        .core
+        .send_text(&fb, "still there?", now(), &mut rand::rng())
+        .unwrap();
+    sync_on(&mut alice, seed(&nodes[0])).await;
+    let mut st = state(&mut bob);
+    let t = now();
+    for n in live..live + silent {
+        let k = silent_key(n);
+        // Each in its own /24, where nothing listens.
+        let addr = format!("127.{n}.0.1:4433").parse().unwrap();
+        let record = barking_proto::NodeRecord::sign(&k, Some(addr), None, t);
+        let id = id_of(&k);
+        st.view.insert(record, t);
+        st.view.confirm(&id, t);
+        for _ in 0..30 {
+            st.view.apply_score(&id, ScoreEvent::Success, t, true);
+        }
+    }
+    st.save(&mut bob.core).unwrap();
+    let opts = SyncOptions {
+        deadline: APP_SYNC,
+        manual_nodes: Vec::new(),
+        ..options(seed(&nodes[0]))
+    };
+    (nodes, alice, bob, opts)
+}
+
+/// Bob's next app sync, `proven` having just answered, brings Alice's
+/// message and takes his; so does the one after it, and the one that
+/// follows a restart of the app, which knows only what is stored.
+async fn back_in_touch(live: usize, silent: usize, by_hand: bool) {
+    let _timing = TIMING.lock().await;
+    let _clock = clock_kept().await;
+    capture_logs();
+    let (nodes, mut alice, mut bob, opts) = silent_network(live, silent).await;
+    let (fa, fb) = (alice.core.fingerprint(), bob.core.fingerprint());
+    let before = sync(&mut bob.core, &QuicDialer, opts.clone()).await;
+    assert!(!before.network_up, "{before:?}");
+    let proven = if by_hand {
+        hand_added(&mut bob, &nodes[0]).await
+    } else {
+        rescue_through(&mut bob, &nodes).await
+    };
+    let rng = &mut rand::rng();
+    bob.core.send_text(&fa, "here again", now(), rng).unwrap();
+    let start = tokio::time::Instant::now();
+    let opts_proven = SyncOptions {
+        proven,
+        ..opts.clone()
+    };
+    let after = sync(&mut bob.core, &QuicDialer, opts_proven).await;
+    println!(
+        "live {live} silent {silent} by_hand {by_hand}: first {:?}",
+        start.elapsed()
+    );
+    assert_eq!(texts(&after), ["still there?"], "{after:?}");
+    assert!(after.first_copies > 0, "{after:?}");
+    let got = sync_on(&mut alice, seed(&nodes[0])).await;
+    assert_eq!(texts(&got), ["here again"], "{got:?}");
+
+    for (round, proven) in [
+        ("next", after.proven.clone()),
+        ("restarted", HashSet::new()),
+    ] {
+        alice.core.send_text(&fb, round, now(), rng).unwrap();
+        sync_on(&mut alice, seed(&nodes[0])).await;
+        bob.core.send_text(&fa, round, now(), rng).unwrap();
+        let start = tokio::time::Instant::now();
+        let opts = SyncOptions {
+            proven,
+            ..opts.clone()
+        };
+        let later = sync(&mut bob.core, &QuicDialer, opts).await;
+        println!("{round}: {:?} up {}", start.elapsed(), later.network_up);
+        assert_eq!(texts(&later), [round], "{later:?}");
+        assert!(later.first_copies > 0, "{later:?}");
+        let got = sync_on(&mut alice, seed(&nodes[0])).await;
+        assert_eq!(texts(&got), [round], "{got:?}");
+    }
+    stop_all(nodes).await;
+}
+
+/// `node`, added by hand by `c`, answers: what the app's check does.
+async fn hand_added(c: &mut Client, node: &TestNode) -> HashSet<NodeId> {
+    let mut st = state(c);
+    st.view.add_manual(node.id, node.addr, now());
+    let skip = HashSet::new();
+    let met = barking_net::meet::meet(&QuicDialer, node.id, vec![node.addr], &skip, now(), true);
+    let proven = met.await.keep(&mut st, now());
+    st.save(&mut c.core).unwrap();
+    proven
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seven_silent_relays_and_a_live_one_added_by_hand() {
+    back_in_touch(1, 7, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn six_silent_relays_and_four_live_after_a_rescue() {
+    back_in_touch(4, 6, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thirty_silent_relays_and_four_live_after_a_rescue() {
+    back_in_touch(4, 30, false).await;
 }
