@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.18.0](https://github.com/NaKoCorp/Barking/compare/v0.17.0...v0.18.0) (2026-12-24)
+
+
+### Features
+
+* **agent:** a hosted machine reports to one address ([#238](https://github.com/NaKoCorp/Barking/issues/238)) ([0d6eda8](https://github.com/NaKoCorp/Barking/commit/0d6eda86027c55a5a5faf933d4816a0fac47f16b))
+* **agent:** the agent of a hosted machine, which reports and obeys nothing ([#234](https://github.com/NaKoCorp/Barking/issues/234)) ([29ff3ee](https://github.com/NaKoCorp/Barking/commit/29ff3eeeb71c951d7a9748019bea7565a2402121))
+* **deploy:** a hosted machine that installs and locks itself ([#235](https://github.com/NaKoCorp/Barking/issues/235)) ([865790b](https://github.com/NaKoCorp/Barking/commit/865790b7d34237768eafaf5c4f9e095e0a791f8b))
+* **ios:** Blanche on empty, failed and locked screens ([#229](https://github.com/NaKoCorp/Barking/issues/229)) ([ad422d8](https://github.com/NaKoCorp/Barking/commit/ad422d8ea17d214a78696d8b5c01d8aaff6a79b6))
+* **ios:** creating an identity, step by step ([#226](https://github.com/NaKoCorp/Barking/issues/226)) ([b0820b6](https://github.com/NaKoCorp/Barking/commit/b0820b6457462c2fe1fb9835b7730a50515738d5))
+* **ios:** pixel icons ([#223](https://github.com/NaKoCorp/Barking/issues/223)) ([9e7e7d2](https://github.com/NaKoCorp/Barking/commit/9e7e7d2eb85849a0cea75bc4746427112f4fdd3f))
+* **ios:** see what happens to your data ([#237](https://github.com/NaKoCorp/Barking/issues/237)) ([2085e6e](https://github.com/NaKoCorp/Barking/commit/2085e6e1cfab269ce3c7461ae1801455e6de9881))
+* **ios:** the dot sky, Welcome ([#225](https://github.com/NaKoCorp/Barking/issues/225)) ([24511b4](https://github.com/NaKoCorp/Barking/commit/24511b4d434903c9d0c399278be35d62d807bcee))
+* **ios:** the network, its relays and what waits, at a glance ([#242](https://github.com/NaKoCorp/Barking/issues/242)) ([76ffdd7](https://github.com/NaKoCorp/Barking/commit/76ffdd753cc62ea96e13cae2baab48929f4cfa49))
+* **ios:** the path a message really took ([#231](https://github.com/NaKoCorp/Barking/issues/231)) ([91acb60](https://github.com/NaKoCorp/Barking/commit/91acb60ba95bb9448afcf91935614199feb5553e))
+* **ios:** transfer and recovery, guided ([#228](https://github.com/NaKoCorp/Barking/issues/228)) ([87f349d](https://github.com/NaKoCorp/Barking/commit/87f349d21ccaad5f50e256755c482e52ff4b1fb5))
+* **machine:** signed formats of a hosted machine's reports ([#233](https://github.com/NaKoCorp/Barking/issues/233)) ([2f85d0e](https://github.com/NaKoCorp/Barking/commit/2f85d0e46c2afeea7e60cf8f193a346c3cf550b1))
+* **release:** publish the agent and the machine's install script ([#236](https://github.com/NaKoCorp/Barking/issues/236)) ([65895f4](https://github.com/NaKoCorp/Barking/commit/65895f49bcb32170d2f809670cab8890a63feafd))
+
+
+### Bug Fixes
+
+* **agent:** packages left half installed stay in the inventory ([#244](https://github.com/NaKoCorp/Barking/issues/244)) ([2b6edee](https://github.com/NaKoCorp/Barking/commit/2b6edee4553aa969a3f4bbd35a46371d0d41ef22))
+* **core:** linked devices learn every answer to a re-invite ([#215](https://github.com/NaKoCorp/Barking/issues/215)) ([0e4a4b4](https://github.com/NaKoCorp/Barking/commit/0e4a4b4ea795de61e45ee734a8201b25ef79ae7a))
+* **core:** rescue copies and wake subscriptions are followed to their end ([#246](https://github.com/NaKoCorp/Barking/issues/246)) ([9f21820](https://github.com/NaKoCorp/Barking/commit/9f21820c93f9d9ef1e79299fc4770bda252fd970))
+* **ios:** a departure ends, and notifications are asked ([#232](https://github.com/NaKoCorp/Barking/issues/232)) ([1147558](https://github.com/NaKoCorp/Barking/commit/11475586d0442a7667a354f1c94a1c9ded93fa94))
+* **ios:** a removed device is told so ([#230](https://github.com/NaKoCorp/Barking/issues/230)) ([f11f7a5](https://github.com/NaKoCorp/Barking/commit/f11f7a550dacc24d14bcccccc59a238e6402591c))
+* **ios:** what the review of the redesign found ([#245](https://github.com/NaKoCorp/Barking/issues/245)) ([49bc1b1](https://github.com/NaKoCorp/Barking/commit/49bc1b1267a9261537e425fad968f8bd308d77d4))
+* Klipy media checks and follow-ups before production ([#217](https://github.com/NaKoCorp/Barking/issues/217)) ([47ceb9b](https://github.com/NaKoCorp/Barking/commit/47ceb9bc20c828e08337551408e8cf0e80523e17)), refs [#111](https://github.com/NaKoCorp/Barking/issues/111)
+* **node:** keep the moderation bulletin across restarts ([#209](https://github.com/NaKoCorp/Barking/issues/209)) ([dfcdd3c](https://github.com/NaKoCorp/Barking/commit/dfcdd3cd15e4dfcd1dd0d9dd52e79482ad98159a)), refs [#165](https://github.com/NaKoCorp/Barking/issues/165)
+
 ## [0.17.0](https://github.com/NaKoCorp/Barking/compare/v0.16.1...v0.17.0) (2026-12-18)
 
 
