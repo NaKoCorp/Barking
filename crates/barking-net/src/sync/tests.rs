@@ -131,8 +131,8 @@ struct Net {
     /// whatever the node (those asked are drawn at random). `None`: never
     /// answered. Past the last one: nothing newer.
     relay_lists: Mutex<VecDeque<Option<ListReply>>>,
-    /// Time each of these answers takes.
-    list_delay: Duration,
+    /// Time each of these answers takes, in the same order; then none.
+    list_delays: Mutex<VecDeque<Duration>>,
     /// Nodes that speak protocol 9: no relay lists.
     v9: HashSet<NodeId>,
     /// Nodes that do not announce wake support in their `Hello`.
@@ -315,7 +315,8 @@ impl Connector for Net {
         self.log(Call::RelayList(conn.id, signer, have));
         self.log_on(conn.n, Call::RelayList(conn.id, signer, have));
         let reply = self.relay_lists.lock().unwrap().pop_front();
-        tokio::time::sleep(self.list_delay).await;
+        let delay = self.list_delays.lock().unwrap().pop_front();
+        tokio::time::sleep(delay.unwrap_or_default()).await;
         match reply {
             Some(Some(reply)) => reply,
             Some(None) => std::future::pending().await,
@@ -5447,6 +5448,11 @@ mod relay_list {
         *net.relay_lists.lock().unwrap() = replies.into_iter().map(Some).collect();
     }
 
+    /// These answers take that long, in milliseconds.
+    fn delays(net: &Net, ms: impl IntoIterator<Item = u64>) {
+        *net.list_delays.lock().unwrap() = ms.into_iter().map(Duration::from_millis).collect();
+    }
+
     /// The requests for a list: node, signer, `have`.
     fn asks(net: &Net) -> Vec<(NodeId, SignerId, u64)> {
         let calls = net.calls();
@@ -5531,33 +5537,45 @@ mod relay_list {
         let control = scores(&mut core);
 
         let (_dir, mut core, net) = setup();
-        // First relay: a list of each signer. Second: signer 2's again, in
-        // answer to a request for signer 1's.
-        script(
-            &net,
-            [(1, 4), (2, 8), (2, 9)].map(|(n, s)| Ok(Some(list(n, s)))),
-        );
+        // The three are asked for signer 1's list at once; the second one
+        // answers with signer 2's, after the first one gave both.
+        let lists = [(1, 4), (2, 9), (1, 6), (2, 8)];
+        script(&net, lists.map(|(n, s)| Ok(Some(list(n, s)))));
+        delays(&net, [100, 200, 300]);
         let two = SyncOptions {
             signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
             ..opts()
         };
         sync(&mut core, &net, two).await;
         let asked = asks(&net);
-        assert_eq!((asked[0].1, asked[0].2), (signer(1), 0));
-        assert_eq!((asked[1].1, asked[1].2), (signer(2), 0));
-        assert_eq!(asked[0].0, asked[1].0);
-        assert_eq!((asked[2].1, asked[2].2), (signer(1), 4));
-        // Caught lying, the second one is asked nothing more; the third is
-        // asked for both.
-        assert_eq!(asked.len(), 5, "{asked:?}");
-        assert_ne!(asked[2].0, asked[3].0);
-        assert_eq!((asked[3].1, asked[3].2), (signer(1), 4));
-        assert_eq!((asked[4].1, asked[4].2), (signer(2), 8));
+        assert!(asked[..3].iter().all(|a| (a.1, a.2) == (signer(1), 0)));
+        // Caught lying, the second one is asked nothing more. The third is
+        // told what the first one gave.
+        assert_eq!(
+            asked[3..],
+            [(asked[0].0, signer(2), 0), (asked[2].0, signer(2), 8)]
+        );
         let mut seqs = held(&core);
         seqs.sort_unstable();
-        assert_eq!(seqs, [4, 8]);
-        let liar = (0..NODES).find(|n| id_of(*n) == asked[2].0).unwrap();
-        assert!(scores(&mut core)[liar] < control[liar]);
+        assert_eq!(seqs, [6, 8]);
+        let liar = (0..NODES).find(|n| id_of(*n) == asked[1].0).unwrap();
+        let after = scores(&mut core);
+        let failure = crate::score::FAILURE_DELTA;
+        assert!(
+            (after[liar] - control[liar] - failure).abs() < 0.001,
+            "scored once"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_highest_seq_wins_whatever_the_arrival_order() {
+        for ms in [[100, 200, 300], [300, 200, 100], [200, 100, 300]] {
+            let (_dir, mut core, net) = setup();
+            script(&net, [5, 9, 7].map(|seq| Ok(Some(list(1, seq)))));
+            delays(&net, ms);
+            sync(&mut core, &net, list_opts()).await;
+            assert_eq!(held(&core), [9], "{ms:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -5719,20 +5737,50 @@ mod relay_list {
         assert_eq!(report.admission, Some(AdmissionStatus::GateUnreachable));
     }
 
+    /// A slow link: every relay takes 2 s.
     #[tokio::test(start_paused = true)]
-    async fn slow_relays_do_not_hold_the_sync_past_the_cap() {
-        let (_dir, mut core, mut net) = setup();
-        net.list_delay = Duration::from_millis(900);
-        script(&net, [(1, 5), (2, 6)].map(|(n, s)| Ok(Some(list(n, s)))));
+    async fn three_slow_relays_answer_within_one_stage() {
+        let (_dir, mut core, net) = setup();
+        script(&net, [5, 6, 7].map(|seq| Ok(Some(list(1, seq)))));
+        delays(&net, [2_000; 3]);
+        let start = Instant::now();
+        sync(&mut core, &net, list_opts()).await;
+        assert!(start.elapsed() < RELAY_LIST_STAGE);
+        assert_eq!(asks(&net).len(), 3);
+        assert_eq!(held(&core), [7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relays_that_miss_the_cap_keep_their_score_and_session() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        script(
+            &net,
+            [(1, 5), (1, 5), (1, 5), (2, 6)].map(|(n, s)| Ok(Some(list(n, s)))),
+        );
+        delays(&net, [2_000; 6]);
         let two = SyncOptions {
             signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
             ..opts()
         };
+        let start = Instant::now();
         sync(&mut core, &net, two).await;
-        // 6 requests to make: the fourth is cut at 3 s, what came is kept.
-        assert_eq!(asks(&net).len(), 4);
-        assert_eq!(held(&core).len(), 2);
+        // Signer 1's list came at 2 s, signer 2's is cut at 3 s.
+        assert!(start.elapsed() < RELAY_LIST_STAGE + Duration::from_millis(100));
+        assert_eq!(asks(&net).len(), 6);
+        assert_eq!(held(&core), [5]);
         assert!(!due(&core, NOW));
+        assert_eq!(scores(&mut core), control);
+        // The sessions are still there to close at the end.
+        let on_conn = net.on_conn();
+        for (n, c) in &on_conn {
+            if let Call::RelayList(id, ..) = c {
+                assert!(on_conn.contains(&(*n, Call::Close(*id))), "{id:?}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

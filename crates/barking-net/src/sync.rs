@@ -80,8 +80,8 @@
 //!    about them for a day (`ListStore::relays_due`) and a signer is
 //!    trusted: each signer's list is asked of `RELAY_LIST_NODES` nodes at
 //!    most, at random among the sessions still open (never a dial of its
-//!    own) that speak protocol 10, within `RELAY_LIST_STAGE` in all and
-//!    `RELAY_LIST_REQUEST` per request. The newest valid list of each
+//!    own) that speak protocol 10, all at once and within
+//!    `RELAY_LIST_STAGE`. The newest valid list of each
 //!    signer is kept (`ListStore::accept`). A node serving a list that does
 //!    not verify takes a failure (`relay_lists::blames_relay`); one that is
 //!    silent or behind does not. The switch of the web channel changes
@@ -184,6 +184,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::RouteStep;
@@ -241,9 +242,6 @@ pub const RELAY_LIST_NODES: usize = 3;
 /// Longest relay list stage, all nodes together: the late token request
 /// comes after it, and a sync in the foreground may last a few seconds.
 pub const RELAY_LIST_STAGE: Duration = Duration::from_secs(3);
-/// Longest request for a relay list: a node that hangs leaves time to ask
-/// the others.
-pub const RELAY_LIST_REQUEST: Duration = Duration::from_secs(1);
 /// Longest synchronization.
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(180);
 /// Longest quick sync (the notification extension's), closing included.
@@ -664,6 +662,60 @@ impl<'a, D: Connector> Run<'a, D> {
     }
 }
 
+/// What the nodes asked for the relay lists at the same time gave so far.
+struct ListProgress {
+    store: ListStore,
+    /// A node answered, with or without a list.
+    answered: bool,
+    /// Nodes that served a list no honest one serves.
+    liars: Vec<NodeId>,
+    /// Nodes whose session failed.
+    lost: Vec<NodeId>,
+}
+
+/// Asks `id` for the list of each of `keys`, one after the other, keeping
+/// each answer in `progress` as it comes. Stops at the first failure or
+/// refusal, and at the first lie.
+async fn ask_lists<D: Connector>(
+    dialer: &D,
+    id: NodeId,
+    conn: &mut D::Conn,
+    keys: &[VerifyingKey],
+    progress: &Mutex<ListProgress>,
+    now: u64,
+    allow_private: bool,
+) {
+    let lock = || progress.lock().expect("relay lists lock");
+    for key in keys {
+        let signer = key_id(key);
+        let have = lock().store.last_seq(&signer);
+        let reply = dialer.relay_list(conn, signer, have).await;
+        let mut p = lock();
+        let served = match reply {
+            Ok(served) => served,
+            // Refused (rate limit): it said nothing about the lists.
+            Err(DialError::Refused(_)) => return,
+            Err(_) => {
+                p.lost.push(id);
+                return;
+            }
+        };
+        p.answered = true;
+        let Some(bytes) = served else {
+            continue;
+        };
+        // Against the key asked for only: another signer's list is no
+        // answer.
+        let accepted = p
+            .store
+            .accept(&bytes, std::slice::from_ref(key), now, allow_private);
+        if accepted.is_err_and(blames_relay) {
+            p.liars.push(id);
+            return;
+        }
+    }
+}
+
 /// Per-node counts for the transparency log, and the fetched packets for
 /// the route of each message (deposits are recorded as they are accepted).
 #[derive(Default)]
@@ -929,7 +981,7 @@ where
             return;
         }
         let now = self.now;
-        let mut store = match ListStore::load(self.core) {
+        let store = match ListStore::load(self.core) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("relay lists not read: {e}");
@@ -948,41 +1000,42 @@ where
         rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
         ids.truncate(RELAY_LIST_NODES);
         let end = (Instant::now() + RELAY_LIST_STAGE).min(self.deadline);
-        let mut answered = false;
-        'relays: for id in ids {
-            let Some(mut conn) = self.conns.remove(&id) else {
-                continue;
-            };
-            self.unused.remove(&id);
-            for key in keys {
-                if Instant::now() >= end {
-                    self.keep_conn(id, conn);
-                    break 'relays;
-                }
-                let signer = key_id(key);
-                let have = store.last_seq(&signer);
-                let cut = (Instant::now() + RELAY_LIST_REQUEST).min(end);
-                let request = self.dialer.relay_list(&mut conn, signer, have);
-                let served = match tokio::time::timeout_at(cut, request).await {
-                    Ok(Ok(served)) => served,
-                    // Refused (rate limit): it said nothing about the lists.
-                    Ok(Err(DialError::Refused(_))) => break,
-                    // The session is dropped, as after any failed request.
-                    Ok(Err(_)) | Err(_) => continue 'relays,
-                };
-                answered = true;
-                let Some(bytes) = served else {
-                    continue;
-                };
-                // Against the key asked for only: another signer's list is
-                // no answer.
-                let accepted = store.accept(&bytes, std::slice::from_ref(key), now, allow_private);
-                if accepted.is_err_and(blames_relay) {
-                    self.score(id, ScoreEvent::Failure);
-                    break;
-                }
+        let mut conns: Vec<(NodeId, D::Conn)> = Vec::new();
+        for id in ids {
+            if let Some(conn) = self.conns.remove(&id) {
+                self.unused.remove(&id);
+                conns.push((id, conn));
             }
-            self.keep_conn(id, conn);
+        }
+        // Filled as the answers come: those of the other nodes stay when one
+        // hangs until the end.
+        let progress = Mutex::new(ListProgress {
+            store,
+            answered: false,
+            liars: Vec::new(),
+            lost: Vec::new(),
+        });
+        let dialer = self.dialer;
+        let asks =
+            slots::join_all(conns.iter_mut().map(|(id, conn)| {
+                ask_lists(dialer, *id, conn, keys, &progress, now, allow_private)
+            }));
+        let _ = tokio::time::timeout_at(end, asks).await;
+        let ListProgress {
+            mut store,
+            answered,
+            liars,
+            lost,
+        } = progress.into_inner().expect("relay lists lock");
+        // A session whose request was cut is kept, and the node not scored:
+        // each request has its own stream, the next ones do not wait for it.
+        for (id, conn) in conns {
+            if !lost.contains(&id) {
+                self.keep_conn(id, conn);
+            }
+        }
+        for id in liars {
+            self.score(id, ScoreEvent::Failure);
         }
         // No answer: nothing changed, and the next sync asks again.
         if answered {
