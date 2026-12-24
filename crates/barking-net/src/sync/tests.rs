@@ -131,6 +131,8 @@ struct Net {
     /// whatever the node (those asked are drawn at random). `None`: never
     /// answered. Past the last one: nothing newer.
     relay_lists: Mutex<VecDeque<Option<ListReply>>>,
+    /// Time each of these answers takes.
+    list_delay: Duration,
     /// Nodes that speak protocol 9: no relay lists.
     v9: HashSet<NodeId>,
     /// Nodes that do not announce wake support in their `Hello`.
@@ -313,6 +315,7 @@ impl Connector for Net {
         self.log(Call::RelayList(conn.id, signer, have));
         self.log_on(conn.n, Call::RelayList(conn.id, signer, have));
         let reply = self.relay_lists.lock().unwrap().pop_front();
+        tokio::time::sleep(self.list_delay).await;
         match reply {
             Some(Some(reply)) => reply,
             Some(None) => std::future::pending().await,
@@ -5303,9 +5306,14 @@ fn bulletin_signer() -> ed25519_dalek::SigningKey {
 
 /// A bulletin file excluding nobody, issued at `issued_at`.
 fn bulletin_file(issued_at: u64) -> Vec<u8> {
+    bulletin_with(issued_at, serde_json::Value::Null)
+}
+
+/// The same with this `admission` section.
+fn bulletin_with(issued_at: u64, admission: serde_json::Value) -> Vec<u8> {
     let payload = serde_json::json!({
         "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 72 * 3600,
-        "exclusions": [], "stats": {}, "retired_keys": [], "admission": null
+        "exclusions": [], "stats": {}, "retired_keys": [], "admission": admission
     });
     barking_packet::bulletin::sign_file(
         &serde_json::to_vec(&payload).unwrap(),
@@ -5664,16 +5672,67 @@ mod relay_list {
     async fn a_relay_that_hangs_on_a_list_does_not_fail_the_sync() {
         let (_dir, mut core, net) = setup();
         *net.relay_lists.lock().unwrap() = VecDeque::from([Some(Ok(Some(list(1, 5)))), None]);
-        let start = Instant::now();
         let report = sync(&mut core, &net, list_opts()).await;
-        assert!(start.elapsed() <= SYNC_DEADLINE + CLOSE_TIMEOUT);
-        assert_eq!(asks(&net).len(), 2);
+        assert_eq!(asks(&net).len(), 3);
         assert_eq!(report.error, None);
         assert!(
             report.polled_all_sessions && report.fetched_all,
             "{report:?}"
         );
         assert_eq!(held(&core), [5]);
+    }
+
+    /// A first sync, short: the bulletin brings the admission section, then
+    /// the first relay asked for a list hangs.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_relay_that_hangs_the_next_are_asked_and_the_tokens_too() {
+        use barking_proto::admission::{DaySecret, GateRef, Section};
+        let seal = barking_proto::push::SealKey::from_secret(&[4; 32]);
+        let day = DaySecret::generate(day_of(NOW)).unwrap();
+        let section = Section {
+            open: true,
+            gates: vec![GateRef {
+                id: NodeId([9; 32]),
+                host: "gate.test".into(),
+                port: 7700,
+                seal: Box::new(*seal.public()),
+            }],
+            keys: vec![day.public().unwrap()],
+        };
+        let (_dir, mut core, mut net) = setup();
+        core.set_bulletin_keys(vec![bulletin_signer().verifying_key()]);
+        for n in 0..NODES {
+            let bulletin = bulletin_with(NOW - 60, section.to_json());
+            net.bulletins.insert(id_of(n), bulletin);
+        }
+        *net.relay_lists.lock().unwrap() =
+            VecDeque::from([None, Some(Ok(Some(list(1, 5)))), Some(Ok(Some(list(1, 6))))]);
+        let short = SyncOptions {
+            deadline: Duration::from_secs(8),
+            ..list_opts()
+        };
+        let report = sync(&mut core, &net, short).await;
+        assert_eq!(asks(&net).len(), 3);
+        assert_eq!(held(&core), [6]);
+        assert!(!due(&core, NOW));
+        // The test nodes know no gate: the request reached one of them.
+        assert_eq!(report.admission, Some(AdmissionStatus::GateUnreachable));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_relays_do_not_hold_the_sync_past_the_cap() {
+        let (_dir, mut core, mut net) = setup();
+        net.list_delay = Duration::from_millis(900);
+        script(&net, [(1, 5), (2, 6)].map(|(n, s)| Ok(Some(list(n, s)))));
+        let two = SyncOptions {
+            signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
+            ..opts()
+        };
+        sync(&mut core, &net, two).await;
+        // 6 requests to make: the fourth is cut at 3 s, what came is kept.
+        assert_eq!(asks(&net).len(), 4);
+        assert_eq!(held(&core).len(), 2);
+        assert!(!due(&core, NOW));
     }
 
     #[tokio::test(start_paused = true)]

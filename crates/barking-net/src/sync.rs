@@ -80,9 +80,10 @@
 //!    about them for a day (`ListStore::relays_due`) and a signer is
 //!    trusted: each signer's list is asked of `RELAY_LIST_NODES` nodes at
 //!    most, at random among the sessions still open (never a dial of its
-//!    own) that speak protocol 10. The newest valid list of each signer is
-//!    kept (`ListStore::accept`). A node serving a list that does not
-//!    verify takes a failure (`relay_lists::blames_relay`); one that is
+//!    own) that speak protocol 10, within `RELAY_LIST_STAGE` in all and
+//!    `RELAY_LIST_REQUEST` per request. The newest valid list of each
+//!    signer is kept (`ListStore::accept`). A node serving a list that does
+//!    not verify takes a failure (`relay_lists::blames_relay`); one that is
 //!    silent or behind does not. The switch of the web channel changes
 //!    nothing here.
 //! 10. `mark_polled` only if every session mailbox was fetched in full.
@@ -237,6 +238,12 @@ pub const INFO_REFRESH_SECS: u64 = 86_400;
 pub const BULLETIN_NODES: usize = 3;
 /// Nodes asked for the signed relay lists in one sync.
 pub const RELAY_LIST_NODES: usize = 3;
+/// Longest relay list stage, all nodes together: the late token request
+/// comes after it, and a sync in the foreground may last a few seconds.
+pub const RELAY_LIST_STAGE: Duration = Duration::from_secs(3);
+/// Longest request for a relay list: a node that hangs leaves time to ask
+/// the others.
+pub const RELAY_LIST_REQUEST: Duration = Duration::from_secs(1);
 /// Longest synchronization.
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(180);
 /// Longest quick sync (the notification extension's), closing included.
@@ -940,6 +947,7 @@ where
             .collect();
         rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
         ids.truncate(RELAY_LIST_NODES);
+        let end = (Instant::now() + RELAY_LIST_STAGE).min(self.deadline);
         let mut answered = false;
         'relays: for id in ids {
             let Some(mut conn) = self.conns.remove(&id) else {
@@ -947,14 +955,15 @@ where
             };
             self.unused.remove(&id);
             for key in keys {
-                if self.over() {
+                if Instant::now() >= end {
                     self.keep_conn(id, conn);
                     break 'relays;
                 }
                 let signer = key_id(key);
                 let have = store.last_seq(&signer);
+                let cut = (Instant::now() + RELAY_LIST_REQUEST).min(end);
                 let request = self.dialer.relay_list(&mut conn, signer, have);
-                let served = match tokio::time::timeout_at(self.deadline, request).await {
+                let served = match tokio::time::timeout_at(cut, request).await {
                     Ok(Ok(served)) => served,
                     // Refused (rate limit): it said nothing about the lists.
                     Ok(Err(DialError::Refused(_))) => break,
