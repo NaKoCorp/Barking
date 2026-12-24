@@ -102,6 +102,8 @@ struct ConversationView: View {
     /// The voice recording of this conversation (partie E), made at the
     /// first appearance, once the audio owner can be read.
     @State private var recorder: VoiceRecorderModel?
+    /// An erase ends the recording through it (nil in previews).
+    @Environment(AppRouter.self) private var router: AppRouter?
     /// The voice drafts, the app's, shared by the recorder and the model.
     @State private var voiceDrafts: VoiceDraftStore
 
@@ -564,6 +566,7 @@ struct ConversationView: View {
                 await conversation.sendVoice(draft)
             }
         }
+        router?.recorder = recorder
         recorder?.restoreDraft()
     }
 
