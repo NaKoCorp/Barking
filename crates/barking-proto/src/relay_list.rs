@@ -381,6 +381,80 @@ mod tests {
         assert_eq!(signer_keys().len(), SIGNERS.len());
     }
 
+    /// What the table must be: keys that parse and differ, 1 to 3 `https`
+    /// URLs per signer, none repeated.
+    fn table_problem(table: &[Signer]) -> Option<String> {
+        let mut keys = Vec::new();
+        let mut urls = Vec::new();
+        for s in table {
+            if VerifyingKey::from_bytes(&s.key).is_err() {
+                return Some(format!("{}: the key is not a valid public key", s.name));
+            }
+            if keys.contains(&s.key) {
+                return Some(format!("{}: the key is already in the table", s.name));
+            }
+            keys.push(s.key);
+            if s.urls.is_empty() || s.urls.len() > 3 {
+                return Some(format!("{}: needs 1 to 3 URLs", s.name));
+            }
+            for url in s.urls {
+                let host = url.strip_prefix("https://").unwrap_or_default();
+                if host.is_empty()
+                    || host.starts_with('/')
+                    || url.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Some(format!("{}: not an https URL", s.name));
+                }
+                if urls.contains(url) {
+                    return Some(format!("{}: a URL is repeated", s.name));
+                }
+                urls.push(*url);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_signer_table_is_sound() {
+        assert_eq!(table_problem(SIGNERS), None);
+        // The check itself refuses what it must.
+        let good = |name, key: [u8; 32], urls| Signer { name, key, urls };
+        let k1 = key().verifying_key().to_bytes();
+        let k2 = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+        const A: &str = "https://a.example/list.json";
+        assert_eq!(table_problem(&[good("a", k1, &[A])]), None);
+        assert_eq!(
+            table_problem(&[good("a", k1, &[A]), good("b", k2, &["https://b.example/l"])]),
+            None
+        );
+        let bad: Vec<Vec<Signer>> = vec![
+            vec![good("no url", k1, &[])],
+            vec![good(
+                "four",
+                k1,
+                &[
+                    A,
+                    "https://b.example/1",
+                    "https://b.example/2",
+                    "https://b.example/3",
+                ],
+            )],
+            vec![good("http", k1, &["http://a.example/list.json"])],
+            vec![good("bare", k1, &["https://"])],
+            vec![good("blank", k1, &["https://a.example/ list"])],
+            vec![
+                good("same key", k1, &[A]),
+                good("twice", k1, &["https://b.example/l"]),
+            ],
+            vec![good("same url", k1, &[A]), good("again", k2, &[A])],
+            vec![good("repeat", k1, &[A, A])],
+            vec![good("bad key", [2; 32], &[A])],
+        ];
+        for table in &bad {
+            assert!(table_problem(table).is_some(), "{table:?}");
+        }
+    }
+
     #[test]
     fn frozen_vector() {
         // The format is a contract with the site and with every relay: a

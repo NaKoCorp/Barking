@@ -1583,6 +1583,20 @@ mod node {
             .stderr(predicate::str::contains("unknown key"));
     }
 
+    /// The weekly watch: with no built-in signer it succeeds and says so;
+    /// a source and `--pinned` do not go together.
+    #[test]
+    fn relay_list_verify_pinned_with_an_empty_table() {
+        relay_list(&["verify", "--pinned"])
+            .assert()
+            .success()
+            .stdout("signers=0\n");
+        relay_list(&["verify", "--pinned", "list.json"])
+            .assert()
+            .failure();
+        relay_list(&["verify"]).assert().failure();
+    }
+
     #[test]
     fn relay_list_sign_refuses_a_silent_relay() {
         let node = TestNode::start(0);

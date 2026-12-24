@@ -6,7 +6,9 @@
 //! do not answer: nothing is written unless `--skip-check`. The result must
 //! pass the check every client runs before it is written, to a new file.
 //! `verify` reads a file or an `https://` URL and trusts the public keys
-//! given with `--key`, or the signers built into Barking.
+//! given with `--key`, or the signers built into Barking. `verify --pinned`
+//! checks, for each built-in signer, every URL of its table entry against
+//! its own key (the weekly watch of `.github/workflows/relay-list.yml`).
 
 use std::fs;
 use std::io::Write;
@@ -51,11 +53,15 @@ pub enum RelayListCommand {
     },
     /// Checks a list file or https URL and prints what it holds.
     Verify {
-        #[arg(value_name = "FILE|URL")]
-        source: String,
+        #[arg(value_name = "FILE|URL", required_unless_present = "pinned")]
+        source: Option<String>,
         /// A trusted public key (64 hex), instead of the built-in signers; repeatable.
-        #[arg(long = "key", value_name = "HEX")]
+        #[arg(long = "key", value_name = "HEX", conflicts_with = "pinned")]
         keys: Vec<String>,
+        /// Checks every URL of every built-in signer against that signer's
+        /// key. Prints `signers=0` and succeeds when the table is empty.
+        #[arg(long, conflicts_with = "source")]
+        pinned: bool,
         /// Fails when the list expires within this many days.
         #[arg(long, value_name = "DAYS")]
         expires_within: Option<u64>,
@@ -75,8 +81,15 @@ pub fn run(cmd: RelayListCommand) -> CliResult<()> {
         RelayListCommand::Verify {
             source,
             keys,
+            pinned,
             expires_within,
-        } => verify(&source, &keys, expires_within),
+        } => match source {
+            Some(source) => verify(&source, &keys, expires_within),
+            None => {
+                debug_assert!(pinned);
+                verify_pinned(relay_list::SIGNERS, expires_within)
+            }
+        },
     }
 }
 
@@ -192,6 +205,31 @@ fn silent_lines(entries: &[(usize, RelayEntry)]) -> CliResult<Vec<usize>> {
     });
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
     Ok(silent)
+}
+
+/// Fetches, then checks, every URL of every signer of the table. Every
+/// URL is tried before the result is given.
+fn verify_pinned(signers: &[relay_list::Signer], expires_within: Option<u64>) -> CliResult<()> {
+    println!("signers={}", signers.len());
+    let mut failed = 0usize;
+    for signer in signers {
+        let Ok(key) = VerifyingKey::from_bytes(&signer.key) else {
+            eprintln!("{}: the pinned key is not valid", signer.name);
+            failed += 1;
+            continue;
+        };
+        for url in signer.urls {
+            println!("url={url}");
+            if let Err(e) = verify(url, &[HEXLOWER.encode(key.as_bytes())], expires_within) {
+                eprintln!("{}: {}", signer.name, e.0);
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        return fail(format!("{failed} pinned list(s) failed the check"));
+    }
+    Ok(())
 }
 
 fn verify(source: &str, keys: &[String], expires_within: Option<u64>) -> CliResult<()> {
