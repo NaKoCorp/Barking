@@ -362,7 +362,7 @@ final class OnboardingModel {
             self.path.append(.restoreResult)
         }
         defer { slow.cancel() }
-        restoreState = await readBackup(core)
+        restoreState = await readBackup(core, manual: false)
         let shown = restoreState != nil
         if shown, path.last != .restoreResult { path.append(.restoreResult) }
         return shown
@@ -375,16 +375,17 @@ final class OnboardingModel {
         guard let core = restoredCore, restoreState != .searching else { return restoreState != nil }
         let before = restoreState
         restoreState = .searching
-        restoreState = await readBackup(core) ?? before
+        restoreState = await readBackup(core, manual: true) ?? before
         return restoreState != nil
     }
 
     /// Nil when no restore is pending; `locked` when the identity stayed closed.
-    private func readBackup(_ core: CoreService) async -> RestoreState? {
+    /// `manual`: the user asked again.
+    private func readBackup(_ core: CoreService, manual: Bool) async -> RestoreState? {
         var answer: RestoreState?
         repeat {
             guard await openIfClosed(core) else { return .locked }
-            answer = await RestoreState.outcome { try await core.restoreContacts() }
+            answer = await RestoreState.outcome { try await core.restoreContacts(manual: manual) }
             // Closed just before the read: once open, it is asked again.
         } while answer == .locked && closed
         // Refused at the lock step: "Try again" asks for the identity.

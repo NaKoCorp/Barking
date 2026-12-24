@@ -792,6 +792,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         guard seed == nil, slowSync == nil, !UITestNetwork.isolated else { return .notTested }
         return try device.rescueEntry(manual: manual, deadlineMs: deadlineMs)
     }
+    func stopRescue() { device.stopRescue() }
     func relayListWeb() throws -> Bool { try device.relayListWeb() }
     func setRelayListWeb(on: Bool) throws { try device.setRelayListWeb(on: on) }
     func relayListUsage() throws -> [RelayListUsage] { try device.relayListUsage() }

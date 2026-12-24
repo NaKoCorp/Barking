@@ -181,17 +181,28 @@ final class RescueTests: XCTestCase {
     func testRestoreUnreachableRescuesThenRetriesOnce() async throws {
         let d = silentDevice(rescue: .reached(relays: 1))
         d.restoreAnswers = [.unreachable, .found(contacts: 3)]
-        let found = try await service(d).restoreContacts()
+        let found = try await service(d).restoreContacts(manual: false)
         XCTAssertEqual(found, .found(contacts: 3))
         XCTAssertEqual(d.restoreDeadlines, [Budget.restoreMs, Budget.restoreMs])
         XCTAssertEqual(d.rescues.map(\.manual), [false])
 
         let still = silentDevice(rescue: .reached(relays: 1))
         still.restoreAnswers = [.unreachable]
-        let nobody = try await service(still).restoreContacts()
+        let nobody = try await service(still).restoreContacts(manual: false)
         XCTAssertEqual(nobody, .unreachable)
         XCTAssertEqual(still.restoreDeadlines.count, 2)
         XCTAssertEqual(still.rescues.count, 1)
+    }
+
+    /// "Try again" skips the delay between two rescues; the first read of a
+    /// recovery does not.
+    func testOnlyARestoreAskedAgainIsManual() async throws {
+        for manual in [false, true] {
+            let d = silentDevice(rescue: .notTested)
+            d.restoreAnswers = [.unreachable]
+            _ = try await service(d).restoreContacts(manual: manual)
+            XCTAssertEqual(d.rescues.map(\.manual), [manual])
+        }
     }
 
     func testRestoreRescuesInFrontOnlyAndOnlyWhenUnreachable() async throws {
@@ -199,17 +210,17 @@ final class RescueTests: XCTestCase {
         d.restoreAnswers = [.unreachable]
         let front = Front(false)
         let core = service(d, front)
-        _ = try await core.restoreContacts()
+        _ = try await core.restoreContacts(manual: false)
         XCTAssertEqual(d.rescues.count, 0)
         front.on = true
         d.onRescue = { front.on = false }
-        _ = try await core.restoreContacts()
+        _ = try await core.restoreContacts(manual: false)
         XCTAssertEqual(d.rescues.count, 1)
         XCTAssertEqual(d.restoreDeadlines.count, 2, "left during the rescue: no second read")
 
         let none = silentDevice(rescue: .reached(relays: 1))
         none.restoreAnswers = [.noBackup]
-        _ = try await service(none).restoreContacts()
+        _ = try await service(none).restoreContacts(manual: false)
         XCTAssertEqual(none.rescues.count, 0)
     }
 
@@ -234,7 +245,7 @@ final class RescueTests: XCTestCase {
         let core = service(d)
         let sync = Task { await core.sync(reason: .timer) }
         _ = await eventually { d.rescues.count == 1 }
-        let summary = try await core.restoreContacts()
+        let summary = try await core.restoreContacts(manual: false)
         XCTAssertEqual(summary, .noBackup)
         _ = await sync.value
         XCTAssertEqual(d.rescues.count, 1)
@@ -315,6 +326,28 @@ final class RescueTests: XCTestCase {
         _ = await round.value
         XCTAssertEqual(d.syncCalls, 3)
         XCTAssertEqual(d.rescues.count, 1)
+    }
+
+    /// The emergency wipe closes the service before it erases the keys: a
+    /// rescue does not make it wait, nor does anything follow the rescue.
+    func testCloseStopsTheRescue() async throws {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.holdRescue = true
+        d.restoreAnswers = [.unreachable]
+        let core = service(d)
+        let sync = Task { await core.sync(reason: .timer) }
+        let restore = Task { try await core.restoreContacts(manual: true) }
+        let started = await eventually { d.rescues.count == 1 && d.restoreDeadlines.count == 1 }
+        XCTAssertTrue(started)
+        let before = Date()
+        await core.close()
+        XCTAssertLessThan(Date().timeIntervalSince(before), 1)
+        _ = await sync.value
+        let summary = try await restore.value
+        XCTAssertEqual(summary, .unreachable)
+        XCTAssertEqual(d.rescues.count, 1)
+        XCTAssertEqual(d.syncCalls, 1)
+        XCTAssertEqual(d.restoreDeadlines.count, 1)
     }
 
     /// The app's own service rescues while the app is active.

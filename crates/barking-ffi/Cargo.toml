@@ -29,7 +29,7 @@ serde_json.workspace = true
 postcard.workspace = true
 rand.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "time", "net"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "net"] }
 tracing.workspace = true
 unicode-normalization.workspace = true
 uniffi.workspace = true

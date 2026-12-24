@@ -333,6 +333,18 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertEqual(m.path.filter { $0 == .restoreResult }.count, 1)
     }
 
+    /// The user's "Try again" skips the delay between two rescues.
+    func testOnlyTryAgainIsAManualRestore() async {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable]
+        let core = CoreService(device: device, runner: DirectRunner(), isForeground: { true })
+        let m = model()
+        _ = await m.startRestore(core: core)
+        XCTAssertEqual(device.rescues.map(\.manual), [false])
+        _ = await m.retryRestore()
+        XCTAssertEqual(device.rescues.map(\.manual), [false, true])
+    }
+
     /// R44: a backup served but unreadable has its own screen text; a
     /// transport error stays on the Unreachable one. Both offer retry.
     func testUnreadableBackupHasItsOwnState() async throws {

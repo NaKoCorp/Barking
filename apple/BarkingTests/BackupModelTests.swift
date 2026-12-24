@@ -274,6 +274,18 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(d.abandonCalls, 0)
     }
 
+    /// "Retry restore" skips the delay between two rescues.
+    func testRetryRestoreIsManual() async {
+        let d = FakeDevice()
+        d.backup = status(pending: true)
+        d.restoreAnswers = [.unreachable]
+        let core = CoreService(device: d, runner: DirectRunner(), isForeground: { true })
+        let m = BackupModel(core: core, owner: { true })
+        await m.load()
+        await m.retryRestore { _ in true }
+        XCTAssertEqual(d.rescues.map(\.manual), [true])
+    }
+
     /// Reading the backup needs the identity open, and the core does not ask
     /// for it (`NotAdmin`): "Retry restore" opens it first. Refused, nothing
     /// is read and the screen keeps its buttons.

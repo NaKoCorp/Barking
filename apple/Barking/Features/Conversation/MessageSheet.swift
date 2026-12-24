@@ -518,6 +518,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
     func abandonRestore() throws { throw Never() }
     func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult { throw Never() }
+    func stopRescue() {}
     func relayListWeb() throws -> Bool { throw Never() }
     func setRelayListWeb(on: Bool) throws { throw Never() }
     func relayListUsage() throws -> [RelayListUsage] { throw Never() }

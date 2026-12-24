@@ -329,9 +329,29 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     /// Each `rescueEntry` call, in order.
     var rescues: [(manual: Bool, deadlineMs: UInt64)] { lock.withLock { _rescues } }
     /// As the core: the database is free for the whole call.
+    /// A rescue waits in the fake until `stopRescue` (5 s at most).
+    var holdRescue = false
+    private let rescueGate = NSCondition()
+    private var rescueStopped = false
+    func stopRescue() {
+        rescueGate.lock()
+        rescueStopped = true
+        rescueGate.broadcast()
+        rescueGate.unlock()
+    }
+
     func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult {
         lock.withLock { _rescues.append((manual, deadlineMs)) }
         Thread.sleep(forTimeInterval: rescueDelay)
+        if holdRescue {
+            // As the core: a stop lasts, a rescue after it ends at once.
+            rescueGate.lock()
+            let limit = Date().addingTimeInterval(5)
+            while !rescueStopped, rescueGate.wait(until: limit) {}
+            let stopped = rescueStopped
+            rescueGate.unlock()
+            if stopped { return .notTested }
+        }
         if let rescueError { throw rescueError }
         onRescue?()
         return rescueResult

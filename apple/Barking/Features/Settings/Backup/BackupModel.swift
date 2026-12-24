@@ -199,7 +199,7 @@ final class BackupModel {
         defer { busy = false }
         let core = self.core
         guard await open(core) else { return }
-        let outcome = await RestoreState.outcome { try await core.restoreContacts() }
+        let outcome = await RestoreState.outcome { try await core.restoreContacts(manual: true) }
         // Closed again as the reading started (the app was left): no answer.
         if outcome != .locked { restoreOutcome = outcome }
         await load()

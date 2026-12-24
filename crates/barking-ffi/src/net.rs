@@ -14,6 +14,7 @@ use barking_dht::builtin_bootstrap_for;
 use barking_net::push::{PushConfig, PushPrefs};
 use barking_net::slots::{self, SlotLookup, SlotOptions};
 use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
+use tokio::runtime::Runtime;
 
 use crate::attachments::AttachmentPreview;
 use crate::delivery::{DeliveryChange, changes_of};
@@ -370,13 +371,17 @@ pub(crate) fn read_backup(
 }
 
 pub(crate) fn block_on<F: Future>(f: F) -> Result<F::Output, BarkingError> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(BarkingError::internal)?;
+    let rt = runtime()?;
     let out = rt.block_on(f);
     rt.shutdown_timeout(SHUTDOWN);
     Ok(out)
+}
+
+pub(crate) fn runtime() -> Result<Runtime, BarkingError> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(BarkingError::internal)
 }
 
 /// The failure notices of a sync: those its report took (`failed`), then

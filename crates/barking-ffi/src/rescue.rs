@@ -3,7 +3,9 @@
 //! in the foreground only, never an extension (CI check in
 //! `scripts/check.sh`).
 
-use std::sync::TryLockError;
+use std::pin::pin;
+use std::sync::{Mutex, TryLockError};
+use std::task::Poll;
 use std::time::Duration;
 
 use barking_core::Core;
@@ -13,9 +15,10 @@ use barking_net::rescue::{self, RESCUE_DEADLINE, RescueOutcome};
 use barking_net::{Dialer, QuicDialer};
 use barking_proto::relay_list::signer_keys;
 use ed25519_dalek::VerifyingKey;
+use tokio::sync::Semaphore;
 
 use crate::device::{Device, now};
-use crate::net::block_on;
+use crate::net::runtime;
 use crate::{BarkingError, guard};
 
 /// What a rescue entry observed.
@@ -32,8 +35,8 @@ pub enum RescueResult {
     /// The phone has no network at all.
     Offline,
     /// No relay answered and no site was asked (too soon after the last
-    /// time, turned off, no signer), or another rescue is running: says
-    /// nothing about the connection.
+    /// time, turned off, no signer), another rescue is running, or it was
+    /// stopped (`stop_rescue`): says nothing about the connection.
     NotTested,
 }
 
@@ -59,6 +62,46 @@ pub struct RelayListUsage {
     pub contacts: u32,
 }
 
+/// The rescue entry of a device: one at a time, until it is stopped.
+pub(crate) struct Rescues {
+    /// Held while a rescue runs.
+    running: Mutex<()>,
+    /// Closed by `stop_rescue`, for good; never given a permit.
+    stop: Semaphore,
+}
+
+impl Default for Rescues {
+    fn default() -> Rescues {
+        Rescues {
+            running: Mutex::default(),
+            stop: Semaphore::new(0),
+        }
+    }
+}
+
+impl Rescues {
+    fn stopped(&self) -> bool {
+        self.stop.is_closed()
+    }
+
+    /// Runs `f` until its end, or `None` as soon as `stop` is closed. It
+    /// waits for nothing `f` left behind: the connections go with the
+    /// runtime, and a name being resolved ends on its own thread.
+    fn block_on<F: Future>(&self, f: F) -> Result<Option<F::Output>, BarkingError> {
+        let rt = runtime()?;
+        let out = rt.block_on(async {
+            let (mut stop, mut f) = (pin!(self.stop.acquire()), pin!(f));
+            std::future::poll_fn(|cx| match stop.as_mut().poll(cx) {
+                Poll::Ready(_) => Poll::Ready(None),
+                Poll::Pending => f.as_mut().poll(cx).map(Some),
+            })
+            .await
+        });
+        rt.shutdown_background();
+        Ok(out)
+    }
+}
+
 fn lists(core: &Core) -> Result<ListStore, BarkingError> {
     ListStore::load(core).map_err(BarkingError::storage)
 }
@@ -76,10 +119,10 @@ impl Device {
         manual: bool,
         deadline: Duration,
     ) -> Result<RescueResult, BarkingError> {
-        if keys.is_empty() {
+        if keys.is_empty() || self.rescue.stopped() {
             return Ok(RescueResult::NotTested);
         }
-        let _one = match self.rescue.try_lock() {
+        let _one = match self.rescue.running.try_lock() {
             Ok(one) => one,
             Err(TryLockError::Poisoned(one)) => one.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(RescueResult::NotTested),
@@ -93,7 +136,9 @@ impl Device {
         };
         let deadline = deadline.min(RESCUE_DEADLINE);
         let run = rescue::run(input, dialer, transport, signers, keys, deadline);
-        let out = block_on(run)?;
+        let Some(out) = self.rescue.block_on(run)? else {
+            return Ok(RescueResult::NotTested);
+        };
         let outcome =
             self.with_core(|core| rescue::apply(core, out, now()).map_err(BarkingError::storage))?;
         Ok(outcome.into())
@@ -127,6 +172,13 @@ impl Device {
                 Duration::from_millis(deadline_ms),
             )
         })
+    }
+
+    /// Ends the rescue going, if any, at once, and refuses every later one:
+    /// for `close()` before the account is erased. What the rescue learned
+    /// is dropped. Memory only, no database lock.
+    pub fn stop_rescue(&self) {
+        self.rescue.stop.close();
     }
 
     /// Whether a rescue may fetch the list from its site (on by default).
@@ -221,9 +273,13 @@ mod tests {
     impl Site {
         /// Gives a list of the node 0 at once.
         fn listing() -> Site {
+            Site::listing_at("127.0.0.1:4433".parse().unwrap())
+        }
+
+        fn listing_at(addr: SocketAddr) -> Site {
             let relay = RelayEntry {
                 id: id_of(&key(0)),
-                addr: "127.0.0.1:4433".parse().unwrap(),
+                addr,
             };
             let t = now();
             Site {
@@ -317,6 +373,89 @@ mod tests {
         });
         assert_eq!(site.asked(), 1);
         assert_eq!(d.display_name().unwrap(), "Alice");
+    }
+
+    /// A site whose name is being resolved: a call of the system on a thread
+    /// of its own, that nothing can cut.
+    struct Resolving {
+        asked: AtomicUsize,
+    }
+
+    impl ListTransport for Resolving {
+        async fn get(&self, _: &Url) -> Result<Vec<u8>, ListFetchError> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let lookup = tokio::task::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_secs(5));
+            });
+            lookup.await.unwrap();
+            Err(ListFetchError::NotConnected)
+        }
+    }
+
+    /// Runs `rescue`, stops it once `started` returns, and checks that it
+    /// ends within a second.
+    fn assert_stops(
+        d: &Device,
+        rescue: impl FnOnce() -> RescueResult + Send,
+        started: impl FnOnce(),
+    ) {
+        std::thread::scope(|s| {
+            let rescue = s.spawn(rescue);
+            started();
+            assert!(!rescue.is_finished(), "nothing left to stop");
+            let stop = Instant::now();
+            d.stop_rescue();
+            assert_eq!(rescue.join().unwrap(), RescueResult::NotTested);
+            let took = stop.elapsed();
+            assert!(took < Duration::from_secs(1), "took {took:?}");
+        });
+    }
+
+    #[test]
+    fn a_stop_ends_a_rescue_waiting_for_the_site_and_refuses_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = device(&dir);
+        let site = Resolving {
+            asked: AtomicUsize::new(0),
+        };
+        let net = Net { alive: false };
+        let rescue = || {
+            d.rescue_with(&net, &site, &signers(), &keys(), true, DEADLINE)
+                .unwrap()
+        };
+        assert_stops(&d, rescue, || {
+            let end = Instant::now() + Duration::from_secs(10);
+            while site.asked.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < end, "the site was never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        // Nothing merged: the account is being erased.
+        assert!(d.relay_list_usage().unwrap().is_empty());
+        let next = Site::listing();
+        assert_eq!(enter(&d, true, &next, true), RescueResult::NotTested);
+        assert_eq!(next.asked(), 0);
+    }
+
+    /// With the real dialer: its endpoint and its connection do not hold
+    /// the stop back.
+    #[test]
+    fn a_stop_ends_a_rescue_dialling_a_silent_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = device(&dir);
+        let relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        relay
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let site = Site::listing_at(relay.local_addr().unwrap());
+        let rescue = || {
+            d.rescue_with(&QuicDialer, &site, &signers(), &keys(), true, DEADLINE)
+                .unwrap()
+        };
+        assert_stops(&d, rescue, || {
+            let dialled = relay.recv_from(&mut [0; 2048]);
+            dialled.expect("the relay was never dialled");
+        });
     }
 
     #[test]

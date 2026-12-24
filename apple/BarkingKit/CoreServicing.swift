@@ -67,6 +67,9 @@ public protocol DeviceHandle: ShareDevice {
     /// the signed lists, within `deadlineMs`, without holding the database
     /// meanwhile. `manual`: the user asked. The app in the foreground only.
     func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult
+    /// Ends the rescue going in this process at once and refuses every later
+    /// one on this device: before its account is erased. Memory only.
+    func stopRescue()
     /// Whether a rescue may fetch the list from its site (on by default).
     func relayListWeb() throws -> Bool
     func setRelayListWeb(on: Bool) throws

@@ -167,8 +167,8 @@ public actor CoreService {
     /// Stops using the device before its files are erased (reset of a device
     /// removed from its account): new calls, syncs and transfer runs are
     /// refused, a run going is stopped (within one 64 KiB piece; its jobs
-    /// resume at the next run, nothing failed), then this waits for the sync
-    /// and the calls in flight.
+    /// resume at the next run, nothing failed), as is a rescue (at once, for
+    /// good), then this waits for the sync and the calls in flight.
     public func close() async {
         closed = true
         // `closed` first: from here no run starts (`startTransfers`,
@@ -176,6 +176,7 @@ public actor CoreService {
         // after it, except one already past `rawCall`'s check: the wait
         // below stops that one again.
         device.stopAttachmentTransfers()
+        device.stopRescue()
         transferTicker?.cancel()
         transferTicker = nil
         network?.cancel()
@@ -629,10 +630,11 @@ public actor CoreService {
     /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
     /// (the restore's own budget by default, R56). `Unreachable` can be asked again.
     /// In the foreground, an unreachable one is followed by a rescue entry
-    /// and, if that reached a relay, by one more restore.
-    public func restoreContacts(deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
+    /// and, if that reached a relay, by one more restore. `manual`: the user
+    /// asked again, so the delay between two rescues does not apply.
+    public func restoreContacts(manual: Bool, deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
         let summary = try await restoreOnce(deadlineMs: deadlineMs)
-        guard summary == .unreachable, !closed, await isForeground(), await rescue(manual: false),
+        guard summary == .unreachable, !closed, await isForeground(), await rescue(manual: manual),
               await isForeground() else { return summary }
         return try await restoreOnce(deadlineMs: deadlineMs)
     }

@@ -22,6 +22,7 @@ use crate::lock::DbLock;
 use crate::media::{MediaInfo, MediaUnavailableInfo, message_media};
 use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
 use crate::requests::{InviteLine, invite_line};
+use crate::rescue::Rescues;
 use crate::{BarkingError, guard};
 
 /// The share extension's staging folder, beside the attachment directory
@@ -201,8 +202,9 @@ pub struct Device {
     /// The attachment transfer run of this process, its progress and the
     /// cancels it must see (in memory only).
     pub(crate) transfers: Transfers,
-    /// Held while a rescue entry runs (`rescue_entry`): one at a time.
-    pub(crate) rescue: Mutex<()>,
+    /// The rescue entry of this process, and whether it was stopped (in
+    /// memory only).
+    pub(crate) rescue: Rescues,
 }
 
 /// The network the phone uses, as the app sees it (plan, "network kind"):
@@ -331,7 +333,7 @@ impl Device {
             root_key: Mutex::default(),
             network: Mutex::new(NetworkKind::Constrained),
             transfers: Transfers::default(),
-            rescue: Mutex::default(),
+            rescue: Rescues::default(),
         })
     }
 
