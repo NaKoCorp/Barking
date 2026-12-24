@@ -11,7 +11,9 @@
 //! can be printed: both hold addresses.
 
 use std::collections::{HashMap, HashSet};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use barking_core::Core;
@@ -32,8 +34,8 @@ use crate::list_fetch::{
     ListFetchError, ListTransport, SignerUrls, contacted, fetch_lists, site_reached,
 };
 use crate::relay_lists::{ListStore, due};
-use crate::state::{NetState, StateError};
-use crate::view::View;
+use crate::state::{DOWN_FAILED_SECS, NetState, StateError};
+use crate::view::{View, hour};
 
 /// Longest rescue, the sync that follows excepted: `run`'s `deadline`.
 pub const RESCUE_DEADLINE: Duration = Duration::from_secs(20);
@@ -47,6 +49,11 @@ const TRIES_PER_SIGNER: usize = 8;
 const COUNTED_PER_SIGNER: usize = 2;
 /// Once a relay answered, how long the others may still take.
 const AFTER_FIRST: Duration = Duration::from_secs(3);
+/// After a rescue, how long the relays it did not find rank last: at most
+/// this, and an hour less at worst, the dates being rounded to the hour.
+/// Long enough for the syncs that follow to turn to the relays found, short
+/// enough not to tie the user to them when only the connection was down.
+const SILENT_LAST_SECS: u64 = 2 * 3600;
 
 /// When each phase of `run` ends at the latest, in twentieths of its
 /// deadline (so in seconds for [`RESCUE_DEADLINE`]). A phase that has
@@ -92,7 +99,8 @@ pub struct RescueOutput {
     learned: View,
     /// The valid lists fetched, as received.
     lists: Vec<Vec<u8>>,
-    /// The fetch, if one was made: the arguments of `ListStore::note_web`.
+    /// The arguments of `ListStore::note_web`, if a fetch was made. One made
+    /// offline does not count: nothing left the device.
     web: Option<(bool, bool)>,
     keys: Vec<VerifyingKey>,
     allow_private: bool,
@@ -159,6 +167,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
         pending: Vec::new(),
         signer_of: HashMap::new(),
         reached: Vec::new(),
+        first_at: None,
     };
 
     let held = trusted(&store, keys, now);
@@ -172,6 +181,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
             let transport = Until {
                 inner: transport,
                 end: at(FETCH_END),
+                stopped: AtomicBool::new(false),
             };
             // What `accept` would refuse is no answer: the signer's next URL
             // may hold a newer list.
@@ -179,7 +189,8 @@ pub async fn run<D: Dialer, T: ListTransport>(
                 let mut store = store.clone();
                 store.accept(bytes, keys, now, allow_private).is_ok()
             };
-            fetched = fetch_lists(&transport, signers, valid, &mut rng).await;
+            let fetch = fetch_lists(&transport, signers, valid, &mut rng);
+            fetched = search.beside(fetch, &transport).await;
         }
         let mut from = HashSet::new();
         for bytes in fetched.iter().flatten() {
@@ -198,7 +209,9 @@ pub async fn run<D: Dialer, T: ListTransport>(
             .collect();
         // The stored relays still pending go on beside the new ones: a slow
         // link is not a silent relay.
-        search.dial(pick(&new, &search.tried, &mut rng));
+        if search.reached.is_empty() {
+            search.dial(pick(&new, &search.tried, &mut rng));
+        }
         search.collect(valid, at(DIALS_END)).await;
     }
 
@@ -218,6 +231,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
         let _ = timeout_at(start + deadline, lookup).await;
     }
 
+    let offline = fetched.iter().all(|r| *r == Err(ListFetchError::Offline));
     let outcome = if !reached.is_empty() {
         RescueOutcome::Reached {
             relays: reached.len(),
@@ -226,7 +240,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
         RescueOutcome::NotTested
     } else if fetched.iter().any(site_reached) {
         RescueOutcome::RelaysSilent
-    } else if fetched.iter().all(|r| *r == Err(ListFetchError::Offline)) {
+    } else if offline {
         RescueOutcome::Offline
     } else {
         RescueOutcome::SiteUnreachable
@@ -235,7 +249,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
         outcome,
         reached,
         learned: view,
-        web: (!fetched.is_empty()).then(|| (!lists.is_empty(), fetched.iter().any(contacted))),
+        web: (!offline).then(|| (!lists.is_empty(), fetched.iter().any(contacted))),
         lists,
         keys: keys.to_vec(),
         allow_private,
@@ -275,11 +289,21 @@ pub fn apply(core: &mut Core, out: RescueOutput, now: u64) -> Result<RescueOutco
             state.down_failed.remove(id);
         }
     }
-    state.save(core)?;
     let usable = |id: &&NodeId| state.view.get(id).is_some_and(|e| e.confirmed);
-    Ok(RescueOutcome::Reached {
-        relays: out.reached.iter().filter(usable).count(),
-    })
+    let relays = out.reached.iter().filter(usable).count();
+    if relays > 0 {
+        // Otherwise the next sync dials the relays known before by their
+        // score, and gives up after `DOWN_AFTER_FAILURES` silent ones.
+        let at = (hour(now) + SILENT_LAST_SECS).saturating_sub(DOWN_FAILED_SECS);
+        for (id, _) in state.view.entries() {
+            if out.learned.get(id).is_none() {
+                let noted = state.down_failed.entry(*id).or_default();
+                *noted = at.max(*noted);
+            }
+        }
+    }
+    state.save(core)?;
+    Ok(RescueOutcome::Reached { relays })
 }
 
 /// The valid lists of the signers in `keys`: one dropped by a later version
@@ -348,6 +372,8 @@ struct Search<'a, D> {
     /// The signer each relay was drawn from.
     signer_of: HashMap<NodeId, SignerId>,
     reached: Vec<NodeId>,
+    /// When the first of them answered.
+    first_at: Option<Instant>,
 }
 
 impl<'a, D: Dialer> Search<'a, D> {
@@ -365,42 +391,82 @@ impl<'a, D: Dialer> Search<'a, D> {
     /// Keeps the answers as they come, until there are [`enough`], no ping
     /// is left, `until`, or [`AFTER_FIRST`] past the first answer. The pings
     /// left stay pending.
-    async fn collect(&mut self, lists: usize, mut until: Instant) {
+    async fn collect(&mut self, lists: usize, until: Instant) {
+        loop {
+            let end = self.first_at.map_or(until, |t| until.min(t + AFTER_FIRST));
+            let done = enough(self.reached.iter().map(|id| self.signer_of[id]), lists);
+            if done || !self.next_reached(end).await {
+                return;
+            }
+        }
+    }
+
+    /// Waits for one more relay to answer; false if none did by `until` or
+    /// no ping is left. Dropped before its end, it loses nothing.
+    async fn next_reached(&mut self, until: Instant) -> bool {
         while !self.pending.is_empty() {
             let next = timeout_at(until, next_ready(&mut self.pending)).await;
-            let Ok((id, answer)) = next else { return };
+            let Ok((id, answer)) = next else { return false };
             let Ok(record) = answer else { continue };
             // A record that is not its own, or not valid: no use as a relay.
             if confirm_reached(&mut self.view, id, record, self.now).is_none() {
                 continue;
             }
-            if self.reached.is_empty() {
-                until = until.min(Instant::now() + AFTER_FIRST);
-            }
+            self.first_at.get_or_insert_with(Instant::now);
             self.reached.push(id);
-            if enough(self.reached.iter().map(|id| self.signer_of[id]), lists) {
-                return;
-            }
+            return true;
         }
+        false
+    }
+
+    /// Runs `fetch`, made through `transport`, while the pings go on: a
+    /// connection only advances when it is polled. The first relay to answer
+    /// stops the requests, whose results so far are returned.
+    async fn beside<T, R>(
+        &mut self,
+        fetch: impl Future<Output = R>,
+        transport: &Until<'_, T>,
+    ) -> R {
+        let mut fetch = pin!(fetch);
+        let mut reached = pin!(self.next_reached(transport.end));
+        let mut waiting = true;
+        std::future::poll_fn(|cx| {
+            if waiting && let Poll::Ready(answered) = reached.as_mut().poll(cx) {
+                waiting = false;
+                transport.stopped.store(answered, Ordering::Relaxed);
+            }
+            // After the pings: a stop is seen at once.
+            fetch.as_mut().poll(cx)
+        })
+        .await
     }
 }
 
-/// A transport whose requests all end by `end`: `fetch_lists` then returns
-/// what the other sites gave rather than be cut with it.
+/// A transport whose requests all end by `end`, or once `stopped`:
+/// `fetch_lists` then returns what the other sites gave rather than be cut
+/// with it.
 struct Until<'a, T> {
     inner: &'a T,
     end: Instant,
+    /// Read when a request is polled: whoever sets it polls the fetch next.
+    stopped: AtomicBool,
 }
 
 impl<T: ListTransport> ListTransport for Until<'_, T> {
     async fn get(&self, url: &Url) -> Result<Vec<u8>, ListFetchError> {
-        if Instant::now() >= self.end {
+        let stopped = || self.stopped.load(Ordering::Relaxed);
+        if stopped() || Instant::now() >= self.end {
             return Err(ListFetchError::NotConnected);
         }
-        let cut = Err(ListFetchError::Unreachable);
-        timeout_at(self.end, self.inner.get(url))
-            .await
-            .unwrap_or(cut)
+        let mut request = pin!(timeout_at(self.end, self.inner.get(url)));
+        std::future::poll_fn(|cx| match request.as_mut().poll(cx) {
+            Poll::Ready(Ok(reply)) => Poll::Ready(reply),
+            // Cut: it may have left the device.
+            Poll::Ready(Err(_)) => Poll::Ready(Err(ListFetchError::Unreachable)),
+            Poll::Pending if stopped() => Poll::Ready(Err(ListFetchError::Unreachable)),
+            Poll::Pending => Poll::Pending,
+        })
+        .await
     }
 }
 

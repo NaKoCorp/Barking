@@ -32,7 +32,8 @@ fn block_on<F: Future>(future: F) -> F::Output {
 }
 
 /// Relays `record(n)`: those of `delays` answer after that time (never:
-/// `None`), the others refuse the connection. Each knows those of `knows`.
+/// `None`), in steps of a second that each start when polled after the last
+/// one, as those of a connection do; the others refuse the connection. Each knows those of `knows`.
 #[derive(Default)]
 struct Net {
     delays: HashMap<NodeId, Option<Duration>>,
@@ -72,7 +73,9 @@ impl Net {
             None => Err(DialError::Unreachable),
             Some(None) => std::future::pending().await,
             Some(Some(d)) => {
-                tokio::time::sleep(*d).await;
+                for _ in 0..d.as_secs() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
                 Ok(())
             }
         }
@@ -561,6 +564,93 @@ fn a_slow_stored_relay_still_counts() {
         assert_eq!(net.pinged(0), 1);
     }
     assert_eq!(sites.gets(), 1);
+}
+
+#[test]
+fn a_stored_relay_that_answers_ends_the_wait_for_the_site() {
+    // The relay answers at 8 s, in the middle of the fetch.
+    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
+    let net = Net::default().slow(0, 8);
+    let hangs = Sites::of(&[(&signer(1), None)]);
+    let (outcome, took) = rescue(&mut core, &net, &hangs, &[1]);
+    assert_eq!(outcome, reached(1));
+    // 8 s, then the 3 s of a lookup that asks this slow relay.
+    assert_eq!(took, Duration::from_secs(11));
+    // The request may have left the device: a contact, and a failure.
+    let store = ListStore::load(&core).unwrap();
+    assert_eq!(store.web_days()[0].1, 1);
+    assert!(!store.web_due(NOW + 15 * 60 - 1) && store.web_due(NOW + 15 * 60));
+
+    // The list another site gave before that is kept, its relays not tried.
+    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
+    let net = Net::default().slow(0, 8);
+    let sites = Sites::of(&[(&signer(1), None), (&signer(2), Some(Ok(list(2, 7, &[1]))))]);
+    assert_eq!(rescue(&mut core, &net, &sites, &[1, 2]).0, reached(1));
+    assert_eq!(net.pinged(1), 0);
+    let store = ListStore::load(&core).unwrap();
+    assert_eq!(store.last_seq(&signer(2).id), 7);
+    assert!(!store.web_due(NOW + 15 * 60));
+}
+
+#[test]
+fn an_offline_fetch_does_not_count() {
+    let (_dir, mut core) = client(&[]);
+    let offline = Sites::of(&[(&signer(1), Some(Err(ListFetchError::Offline)))]);
+    let outcome = rescue(&mut core, &Net::default(), &offline, &[1]).0;
+    assert_eq!(outcome, RescueOutcome::Offline);
+    let store = ListStore::load(&core).unwrap();
+    assert!(store.web_due(NOW) && store.web_days().is_empty());
+
+    // Back online a minute later: the site is asked at once.
+    let sites = Sites::of(&[(&signer(1), Some(Ok(list(1, 1, &[0]))))]);
+    let input = prepare(&mut core, NOW + 60, true, true).unwrap().unwrap();
+    let (out, _) = run_with(input, &Net::live(&[0]), &sites, &[1]);
+    assert_eq!(apply(&mut core, out, NOW + 60).unwrap(), reached(1));
+    assert_eq!(sites.gets(), 1);
+}
+
+#[test]
+fn after_a_rescue_the_silent_relays_rank_last_for_a_while() {
+    // Off any round hour: the dates are rounded down to it.
+    let at = NOW + 1234;
+    let known = |core: &mut Core| {
+        edit_state(core, |s| {
+            for n in [0, 3, 5, 6, 7] {
+                s.view.insert(record(n, NOW), NOW);
+                s.view.confirm(&id_of(n), NOW);
+            }
+            s.note_down_failures([id_of(6)], NOW);
+            // About to lapse.
+            s.note_down_failures([id_of(7)], NOW - 23 * 3600);
+        });
+    };
+    let last = |core: &mut Core, now: u64| -> Vec<usize> {
+        let s = NetState::load(core, now, true).unwrap();
+        (0..11)
+            .filter(|n| s.down_failed.contains_key(&id_of(*n)))
+            .collect()
+    };
+    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
+    known(&mut core);
+    let mut net = Net::live(&[0]);
+    net.knows = vec![3];
+    let input = prepare(&mut core, at, true, true).unwrap().unwrap();
+    let (out, _) = run_with(input, &net, &Sites::default(), &[1]);
+    assert_eq!(apply(&mut core, out, at).unwrap(), reached(1));
+    // Neither the relay reached nor the one it named.
+    assert_eq!(last(&mut core, at), [5, 6, 7]);
+    assert_eq!(last(&mut core, at + 3600), [5, 6, 7]);
+    // The failure a sync noted keeps its day.
+    assert_eq!(last(&mut core, at + 2 * 3600), [6]);
+
+    // No usable relay: nothing is ranked.
+    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
+    known(&mut core);
+    let input = prepare(&mut core, at, true, true).unwrap().unwrap();
+    let (out, _) = run_with(input, &net, &Sites::default(), &[1]);
+    nodes::block_node_in_core(&mut core, id_of(0), at, true).unwrap();
+    assert_eq!(apply(&mut core, out, at).unwrap(), reached(0));
+    assert_eq!(last(&mut core, at), [6, 7]);
 }
 
 #[test]
