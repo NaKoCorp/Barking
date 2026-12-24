@@ -7,6 +7,9 @@ import SwiftUI
 /// (§7.4); what the core really did is said by a banner (§6.7).
 struct PendingView: View {
     let core: CoreService
+    /// The page this one opens from: its relays and its last sync, which it
+    /// keeps up to date under this one.
+    let network: NetworkModel
     @State private var model: PendingModel
     /// The message whose sheet is open.
     @State private var sheetOf: SheetTarget?
@@ -51,13 +54,14 @@ struct PendingView: View {
         }
     }
 
-    init(core: CoreService) {
+    init(core: CoreService, network: NetworkModel) {
         self.core = core
+        self.network = network
         _model = State(initialValue: PendingModel(core: core))
     }
 
     var body: some View {
-        PendingContent(model: model, open: { sheetOf = SheetTarget(id: $0) }, delete: ask,
+        PendingContent(model: model, network: network, open: { sheetOf = SheetTarget(id: $0) }, delete: ask,
                        cancelAll: { dialog = .all(model.cancelAllConfirmation()) },
                        deleteSelected: { dialog = .selection(model.selectionConfirmation()) })
             .background(Color.surface)
@@ -96,6 +100,7 @@ struct PendingView: View {
                 await model.load()
                 for await change in changes { await model.apply(change) }
             }
+            .task(id: model.nextExpiry) { await model.followExpiries() }
     }
 
     private var dialogShown: Binding<Bool> {
@@ -119,6 +124,7 @@ struct PendingView: View {
 /// The list itself, without the screen around it (previews and renders).
 struct PendingContent: View {
     let model: PendingModel
+    let network: NetworkModel
     /// False where a `List` cannot draw: inside another scroll view
     /// (previews and renders).
     var listed = true
@@ -156,16 +162,15 @@ struct PendingContent: View {
     // MARK: Sections
 
     @ViewBuilder private var sections: some View {
+        // The list may have changed here first: its packets, not the page's.
+        NetworkSkyView(sky: network.sky(waiting: model.packets))
+            .plain(listed)
         if let notice = model.notice {
             noticeBanner(notice).plain(listed).padding(.bottom, Space.s3)
         }
         if model.readFailed {
             Banner(kind: .warning, title: "Couldn’t read the list. Your messages are unchanged.",
                    action: .init(label: "Retry", hint: "Reads the list again.") { Task { await model.load() } })
-                .plain(listed).padding(.bottom, Space.s3)
-        }
-        if model.unreachable {
-            StatusDot(.waiting, label: "Unreachable · nothing is lost")
                 .plain(listed).padding(.bottom, Space.s3)
         }
         switch model.phase {
@@ -220,7 +225,7 @@ struct PendingContent: View {
         let selecting = model.selecting
         let selected = model.selection.contains(row.id)
         let busy = model.deleting.contains(row.id)
-        return TimelineView(.periodic(from: .now, by: 60)) { context in
+        return TimelineView(.everyMinute) { context in
             Button {
                 if selecting { model.toggle(row.id) } else { open(row.id) }
             } label: {
@@ -268,7 +273,7 @@ struct PendingContent: View {
     private var emptyState: some View {
         VStack(spacing: Space.s3) {
             PixelIcon("check").foregroundStyle(Color.ok)
-            Text("Nothing pending. Everything has gone out.")
+            Text("Nothing pending.")
                 .font(.bBodySmall).foregroundStyle(Color.fgMuted).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -310,7 +315,8 @@ struct PendingContent: View {
 }
 
 /// A message of "Your messages": the clock, the recipient, the excerpt, how
-/// long ago and how long left, and where a part of it already went.
+/// long ago and how long left, in words and in dots, and where a part of it
+/// already went.
 private struct PendingRowView: View {
     let row: PendingModel.Row
     let now: Date
@@ -340,11 +346,11 @@ private struct PendingRowView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: row.name).font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold)).foregroundStyle(Color.fg)
+                WaitingName(name: Text(verbatim: row.name).font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold))
+                    .foregroundStyle(Color.fg), left: row.dotsLeft(now: now), warn: meta.warn)
                 Text(verbatim: DeliveryRow.oneLine(row.body)).font(.bBodySmall).foregroundStyle(Color.fgMuted)
                     .lineLimit(accessible ? 2 : 1)
-                metaText(meta).font(.bMeta).foregroundStyle(Color.fgSoft)
-                    .fixedSize(horizontal: false, vertical: true)
+                ExpiryText(since: meta.ago, expires: meta.expires, warn: meta.warn)
                 if let left = meta.left {
                     Text(verbatim: left).font(.bMeta).foregroundStyle(Color.fgSoft)
                         .fixedSize(horizontal: false, vertical: true)
@@ -360,14 +366,28 @@ private struct PendingRowView: View {
         .opacity(busy ? 0.5 : 1)
         .contentShape(.rect)
     }
+}
 
-    /// "2 h ago · expires in 22 h"; under two hours the expiry takes the
-    /// warning colour and the warning icon (the colour is never alone).
-    private func metaText(_ meta: PendingModel.Meta) -> Text {
-        let ago = Text(verbatim: meta.ago + " · ")
-        guard meta.warn else { return ago + Text(verbatim: meta.expires) }
-        return ago + (Text(Image.pixel("warning", size: .small)).baselineOffset(-1) + Text(verbatim: " " + meta.expires))
-            .foregroundStyle(Color.warnFg)
+/// "2 h ago · expires in 22 h"; under a day the expiry takes the warning
+/// colour and the warning icon (the colour is never alone).
+struct ExpiryText: View {
+    let since: String
+    let expires: String
+    let warn: Bool
+
+    var body: some View {
+        let since = Text(verbatim: since + " · ")
+        Group {
+            if warn {
+                // A no-break space: the triangle stays with its words.
+                since + (Text(Image.pixel("warning", size: .small)).baselineOffset(-1) + Text(verbatim: "\u{00A0}" + expires))
+                    .foregroundStyle(Color.warnFg)
+            } else {
+                since + Text(verbatim: expires)
+            }
+        }
+        .font(.bMeta).foregroundStyle(Color.fgMuted)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -427,10 +447,15 @@ enum PendingSamples {
         messages: [], sync: [PendingSync(kind: .ack, packets: 1, names: ["Sam"]), PendingSync(kind: .ownCopy, packets: 1, names: [])],
         packets: 2)
 
-    @MainActor static func model(_ packets: PendingPackets, unreachable: Bool = false) -> PendingModel {
+    @MainActor static func model(_ packets: PendingPackets) -> PendingModel {
         let model = PendingModel(core: CoreService(device: PreviewSheetDevice(), runner: PreviewSheetRunner()))
-        model.preload(packets, unreachable: unreachable)
+        model.preload(packets)
         return model
+    }
+
+    /// Its relays not read: the sky without them.
+    @MainActor static func network() -> NetworkModel {
+        NetworkModel(core: CoreService(device: PreviewSheetDevice(), runner: PreviewSheetRunner()))
     }
 
     @MainActor static func selecting() -> PendingModel {
@@ -440,7 +465,7 @@ enum PendingSamples {
     }
 
     @MainActor static func withBanner() -> PendingModel {
-        let m = model(everything, unreachable: true)
+        let m = model(everything)
         m.preloadNotice(.deleted(.several(count: 2, names: ["Alice", "Sam"])))
         return m
     }
@@ -448,25 +473,25 @@ enum PendingSamples {
 
 #Preview("Pending") {
     PreviewMatrix {
-        PendingContent(model: PendingSamples.model(PendingSamples.everything), listed: false,
+        PendingContent(model: PendingSamples.model(PendingSamples.everything), network: PendingSamples.network(), listed: false,
                        open: { _ in }, delete: { _ in }, cancelAll: {}, deleteSelected: {})
     }
 }
 
 #Preview("Pending, selecting") {
     PreviewMatrix {
-        PendingContent(model: PendingSamples.selecting(), listed: false,
+        PendingContent(model: PendingSamples.selecting(), network: PendingSamples.network(), listed: false,
                        open: { _ in }, delete: { _ in }, cancelAll: {}, deleteSelected: {})
     }
 }
 
 #Preview("Pending, empty, sync only and banner") {
     PreviewMatrix {
-        PendingContent(model: PendingSamples.model(PendingPackets(messages: [], sync: [], packets: 0)), listed: false,
+        PendingContent(model: PendingSamples.model(PendingPackets(messages: [], sync: [], packets: 0)), network: PendingSamples.network(), listed: false,
                        open: { _ in }, delete: { _ in }, cancelAll: {}, deleteSelected: {})
-        PendingContent(model: PendingSamples.model(PendingSamples.syncOnly), listed: false,
+        PendingContent(model: PendingSamples.model(PendingSamples.syncOnly), network: PendingSamples.network(), listed: false,
                        open: { _ in }, delete: { _ in }, cancelAll: {}, deleteSelected: {})
-        PendingContent(model: PendingSamples.withBanner(), listed: false,
+        PendingContent(model: PendingSamples.withBanner(), network: PendingSamples.network(), listed: false,
                        open: { _ in }, delete: { _ in }, cancelAll: {}, deleteSelected: {})
     }
 }

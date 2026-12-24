@@ -1,13 +1,16 @@
 import BarkingKit
 import SwiftUI
 
-/// A node's detail (node transparency spec §7.2): where it runs (declared
+/// A node's detail (node transparency spec §7.2): the sky with it alone, how
+/// reliable it has been, then where it runs (declared
 /// against observed), what it does, how it behaves with this iPhone, its
 /// addresses, then "Remove" and "Block" in a danger zone. Every value has
 /// its plain sentence, under it or behind an ⓘ (§7.3); pull to refresh asks
 /// the node again (the only way to ask a node this device never reached).
 struct NodeDetailView: View {
     let core: CoreService
+    /// The page this one opens from: its last sync.
+    let network: NetworkModel
     @State private var model: NodeDetailModel
     @State private var explaining: ExplainTopic?
     @State private var confirmingBlock = false
@@ -18,8 +21,9 @@ struct NodeDetailView: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var scheme
 
-    init(core: CoreService, id: String) {
+    init(core: CoreService, id: String, network: NetworkModel) {
         self.core = core
+        self.network = network
         _model = State(initialValue: NodeDetailModel(core: core, id: id))
     }
 
@@ -31,7 +35,13 @@ struct NodeDetailView: View {
 
     var body: some View {
         Group {
-            header
+            VStack(alignment: .leading, spacing: 0) {
+                if let node = model.node {
+                    NetworkSkyView(sky: network.sky(of: node, unreachable: model.unreachable), gap: Space.s3)
+                    reliability(node)
+                }
+                header
+            }
             if let node = model.node {
                 whereItRuns(node)
                 whatItDoes
@@ -45,8 +55,8 @@ struct NodeDetailView: View {
         // The tab bar stays visible over this pushed screen: room for it.
         .barkingScreen(tabRoot: true)
         .refreshable { await model.refresh() }
-        // The host is the screen's title already: the bar says what it is.
-        .navigationTitle(Text("Node"))
+        // The title is how it behaves: the bar says which one it is.
+        .navigationTitle(Text(verbatim: name))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let node = model.node, !node.addr.isEmpty {
@@ -83,13 +93,30 @@ struct NodeDetailView: View {
 
     // MARK: Header
 
+    private var name: String { model.node.map(NodeLabels.name) ?? NodeLabels.shortId(model.id) }
+
+    private func reliability(_ node: NodeInfo) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            ScreenTitle(verbatim: NodeLabels.reliabilityTitle(node.reliability, lang: lang), size: 22)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("node.reliability.title")
+            Text(verbatim: NodeLabels.reliabilitySentence(node.reliability, lang: lang))
+                .font(.bBody).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("node.reliability.sentence")
+        }
+        .padding(.bottom, Space.section)
+    }
+
     /// The host (or short id) and the whole identifier in groups of four,
     /// with a copy button; "unreachable" when the node didn't answer.
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            ScreenTitle(verbatim: model.node.map(NodeLabels.name) ?? NodeLabels.shortId(model.id), size: 22)
+            Text(verbatim: name).font(BarkingFont.mono(.headline, size: 17, weight: .semibold)).foregroundStyle(Color.fg)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             if let node = model.node, NodeLabels.statedName(node) != nil {
-                // The title is the node's own free text: only its network
+                // The name is the node's own free text: only its network
                 // and country are checked.
                 Text(verbatim: NodeLabels.statedNameNote(lang: lang))
                     .font(.bBodySmall).foregroundStyle(Color.fgMuted)
@@ -308,7 +335,6 @@ struct NodeDetailView: View {
 
     private func withThisIPhone(_ node: NodeInfo) -> some View {
         let word = NodeLabels.reliabilityWord(node.reliability, lang: lang)
-        let sentence = NodeLabels.reliabilitySentence(node.reliability, lang: lang)
         let latency = node.latencyMs.map { NodeLabels.latency(ms: $0, lang: lang) } ?? s("not measured yet")
         let lastSeen = NodeLabels.lastSeen(node.lastSeen, now: .now, lang: lang)
         let origin = NodeLabels.originKind(node.kind, lang: lang)
@@ -316,7 +342,7 @@ struct NodeDetailView: View {
         return VStack(alignment: .leading, spacing: Space.s2) {
             SectionLabel("With this iPhone")
             FormCard {
-                InfoRow(label: s("Reliability"), value: word, sentence: sentence,
+                InfoRow(label: s("Reliability"), value: word,
                         explain: { explaining = .reliability }, identifier: "node.reliability") {
                     StatusDot(NodeLabels.reliabilityState(node.reliability), verbatim: word)
                 }

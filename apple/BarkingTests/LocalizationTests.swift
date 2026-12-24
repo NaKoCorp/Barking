@@ -366,7 +366,7 @@ final class LocalizationTests: XCTestCase {
     func testPluralsInBothLanguages() throws {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
-            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
+            for key in ["%lld messages waiting", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
                         "downloaded (%lld)", "sent (%lld)", "downloaded items (%lld)", "sent items (%lld)",
                         "expired items (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
@@ -610,8 +610,7 @@ final class LocalizationTests: XCTestCase {
         for key in ["Pick one word per row.", "See the 24 words again", "Word %lld", "Recover (%lld/24)",
                     "Word %lld is not in the word list.", "Check now",
                     "Opens the 3-word check.", "Check three words while you still have your copy.",
-                    "Opens the safety code.", "verified", "not verified", "Unreachable · nothing is lost",
-                    "Checking…", "Up to date", "Still unreachable · nothing waits", "%lld KB", "expires %@"] where fr[key] == nil {
+                    "Opens the safety code.", "verified", "not verified", "Up to date", "Still unreachable · nothing waits", "%lld KB", "expires %@"] where fr[key] == nil {
             XCTFail("missing French for \(key)")
         }
         for key in ["Still unreachable · %lld packets wait", "Sent %lld packets", "%lld messages received"] {
@@ -1037,11 +1036,11 @@ final class LocalizationTests: XCTestCase {
     func testPendingStrings() throws {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
-            "Nothing pending": "Rien en attente", "Select": "Sélectionner", "Done": "OK",
+            "Nothing waits on this iPhone": "Rien n’attend sur cet iPhone", "Select": "Sélectionner", "Done": "OK",
             "Couldn’t read the list. Your messages are unchanged.": "Impossible de lire la liste. Tes messages n’ont pas changé.",
             "Select all": "Tout sélectionner", "Cancel all · %lld": "Tout annuler · %lld",
             "Select messages to delete.": "Sélectionne des messages à supprimer.",
-            "Nothing pending. Everything has gone out.": "Rien en attente. Tout est parti.",
+            "Nothing pending.": "Rien en attente.",
             "None of your messages are waiting.": "Aucun de tes messages n’attend.",
             "Only your messages. Sync packets stay.": "Seulement tes messages. Les paquets de synchronisation restent.",
         ]

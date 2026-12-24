@@ -47,6 +47,15 @@ import Foundation
 ///   unreachable (the launch sync is still running when a test opens the
 ///   Network tab).
 ///
+/// - `-BarkingUITestNetwork relays=4,messages=1,sync=3,up`: the Network page
+///   in a state asked for: so many relays in use, so many messages (the
+///   first expires in five hours) and packets of the sync that wait, and
+///   syncs that reach the network (`up`) or not, at once or with
+///   `-BarkingUITestSlowSync`. `unreadable`: neither the relays nor what
+///   waits can be read. `stale`: the moderation bulletin is out of date.
+///   `known=1`: so many relays only heard of, not in use. `fails=8`: what
+///   waits can no longer be read eight seconds after the launch.
+///
 /// - `-BarkingUITestRequests`: three contact requests, kept in memory:
 ///   “Alice” in the list (invited 2 h ago, 2 messages waiting), “Bob”,
 ///   hidden and not seen yet (3 invitations), whose name is said to clash
@@ -198,6 +207,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private var fakeRemoved: Set<String> = []
     /// `-BarkingUITestSlowSync`: how long each sync takes, nil for the core's.
     private let slowSync: TimeInterval?
+    /// `-BarkingUITestNetwork`.
+    private let network: Network?
     /// The core's lock under the slow sync: held for its whole run.
     private let coreGate = NSLock()
     /// `-BarkingUITestRequests`: the faked requests, nil without the flag.
@@ -238,7 +249,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
          ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
-         albumSent: Bool = false, removed: Bool = false, leaving: String? = nil) {
+         albumSent: Bool = false, removed: Bool = false, leaving: String? = nil, network: Network? = nil) {
+        self.network = network
         self.leaving = leaving
         self.device = device
         self.readsAsRemoved = removed
@@ -328,13 +340,16 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let leaving = arguments.firstIndex(of: "-BarkingUITestLeaving").flatMap { i -> String? in
             i + 1 < arguments.count ? arguments[i + 1] : nil
         }
+        let network = arguments.firstIndex(of: "-BarkingUITestNetwork").map { i in
+            Network(i + 1 < arguments.count ? arguments[i + 1] : "")
+        }
         // What the app kept when the handover began.
         if leaving == "handover", let me = try? device.myDevices().first(where: \.thisDevice) {
             DevicesModel.keepHandover(by: me.id, to: "iPad", in: .standard)
         }
         guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
-            || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
+            || gifResults || fakeGifs || gifUsage || albumSent || network != nil || moderationFlags else {
             return device
         }
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
@@ -343,7 +358,70 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
-                                albumSent: albumSent, removed: removed, leaving: leaving)
+                                albumSent: albumSent, removed: removed, leaving: leaving, network: network)
+    }
+
+    // MARK: The network (`-BarkingUITestNetwork`)
+
+    struct Network {
+        var relays = 4, known = 0, messages = 0, sync = 0
+        /// Seconds after the launch from which what waits cannot be read.
+        var fails: UInt64?
+        var up = false, unreadable = false, stale = false
+        let start = UInt64(Date().timeIntervalSince1970)
+        static let body = "Bring the blue bag, please."
+
+        init(_ words: String) {
+            for word in words.split(separator: ",") {
+                let parts = word.split(separator: "="), n = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
+                switch parts.first {
+                case "relays": relays = n
+                case "known": known = n
+                case "fails": fails = UInt64(n)
+                case "messages": messages = n
+                case "sync": sync = n
+                case "up": up = true
+                case "unreadable": unreadable = true
+                case "stale": stale = true
+                default: break
+                }
+            }
+        }
+
+        var nodes: [NodeInfo] {
+            let hosts = [("OVH SAS", "FR"), ("Hetzner Online GmbH", "DE"), ("netcup GmbH", "DE"), ("", ""),
+                         ("Scaleway", "FR"), ("Infomaniak Network SA", "CH")]
+            let kinds: [Reliability] = [.good, .fair, .new, .weak, .good, .avoided(until: start + 7 * 86_400, reason: .unreachable)]
+            return (0..<relays + known).map { i in
+                let (host, country) = hosts[i % hosts.count]
+                // One only heard of was never asked anything.
+                let inUse = i < relays, kind = inUse ? kinds[i % kinds.count] : .new
+                let letter = Character(UnicodeScalar(UInt8(65 + i % 26)))
+                return NodeInfo(id: String(repeating: letter, count: 6) + String(repeating: "A", count: 43) + "X4Q",
+                                addr: "203.0.113.\(i + 1):7700", reliability: kind, score: 0, manual: false, fromCard: false,
+                                lastSeen: inUse ? start - 3_600 : 0, latencyMs: kind == .new ? nil : UInt32(38 + 40 * i), inUse: inUse,
+                                origin: host.isEmpty ? nil : OriginView(asn: 64500, asName: host, country: country, verdict: .matches),
+                                mySubscriptions: 0, kind: .discovered)
+            }
+        }
+
+        var pending: PendingPackets {
+            let names = ["Sam", "Maximilienne-Alexandrine de La Tour d’Auvergne", "Alice"]
+            let waiting: [PendingMessage] = (0..<messages).map { i in
+                let expires = i == 0 ? start + 5 * 3_600 + 60 : start + UInt64(min(i, 13)) * 86_400 + 60
+                return PendingMessage(messageId: Int64(i + 1), contact: "sam", name: names[i % names.count], body: Self.body,
+                                      sealedAt: expires - 14 * 86_400, expiresAt: expires, packets: 1, devices: 1, devicesLeft: 0)
+            }
+            return PendingPackets(messages: waiting, sync: sync > 0 ? [PendingSync(kind: .ownCopy, packets: UInt32(sync), names: [])] : [],
+                                  packets: UInt32(messages + sync))
+        }
+
+        var summary: SyncSummary { SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: up, error: nil) }
+
+        func read<T>(_ value: T) throws -> T {
+            if unreadable { throw BarkingError.Storage(detail: "locked") }
+            return value
+        }
     }
 
     // MARK: The relays (`-BarkingUITestNodes`)
@@ -402,6 +480,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
 
     private func fakeNodeList() -> [NodeInfo] {
+        if let network { return network.nodes }
         let gone = lock.withLock { Set(fakeBlocked.keys).union(fakeRemoved) }
         return Self.nodeFixture().filter { !gone.contains($0.id) }
     }
@@ -618,6 +697,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// its two devices), and the sync section has one card update for Sam,
     /// so that "Pending" has both sections. The total follows.
     func pendingPackets() throws -> PendingPackets {
+        if let network {
+            if let fails = network.fails, UInt64(Date().timeIntervalSince1970) >= network.start + fails {
+                throw BarkingError.Storage(detail: "locked")
+            }
+            return try network.read(network.pending)
+        }
         var p = try device.pendingPackets()
         guard seed != nil else { return p }
         var packets = Int(p.packets)
@@ -645,7 +730,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
 
     func pendingCount() throws -> UInt32 {
-        seed == nil ? try device.pendingCount() : try pendingPackets().packets
+        seed == nil && network == nil ? try device.pendingCount() : try pendingPackets().packets
     }
 
     // MARK: Sync: offline
@@ -768,8 +853,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             coreGate.lock()
             defer { coreGate.unlock() }
             Thread.sleep(forTimeInterval: slowSync)
-            return Self.offline
+            return network?.summary ?? Self.offline
         }
+        if let network { return network.summary }
         return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
@@ -795,14 +881,20 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return StampProgress(ready: false, found: false, evaluated: 30, expected: 100)
     }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
-        seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
+        if let network { return network.summary }
+        return seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
-    func nodes() throws -> [NodeInfo] { fakeNodes ? fakeNodeList() : try device.nodes() }
+    func nodes() throws -> [NodeInfo] {
+        if let network { return try network.read(network.nodes) }
+        return fakeNodes ? fakeNodeList() : try device.nodes()
+    }
     func addNode(id: String, addr: String) throws { try device.addNode(id: id, addr: addr) }
-    func nodeDetail(id: String) throws -> NodeDetail { fakeNodes ? try fakeDetail(id) : try device.nodeDetail(id: id) }
+    func nodeDetail(id: String) throws -> NodeDetail {
+        fakeNodes || network != nil ? try fakeDetail(id) : try device.nodeDetail(id: id)
+    }
     /// The node that doesn't match never answers: the screen keeps its cache.
     func refreshNodeInfo(id: String) throws -> NodeDetail {
-        guard fakeNodes else { return try device.refreshNodeInfo(id: id) }
+        guard fakeNodes || network != nil else { return try device.refreshNodeInfo(id: id) }
         if id == Self.nodeIds[1] { throw BarkingError.Network(detail: "unreachable") }
         return try fakeDetail(id)
     }
@@ -943,6 +1035,11 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     func moderationStatus() throws -> ModerationStatus {
         var status = try device.moderationStatus()
+        if network?.stale == true {
+            let issued = UInt64(Date().timeIntervalSince1970) - 9 * 86_400
+            return ModerationStatus(issuedAt: issued, expiresAt: issued + 72 * 3_600, exclusions: 3, stale: true,
+                                    identityExcluded: false, identityExcludedSince: nil)
+        }
         if Self.bulletin || Self.identityExcluded {
             let issued = UInt64(Date().timeIntervalSince1970) - 2 * 3_600
             status = ModerationStatus(issuedAt: issued, expiresAt: issued + 72 * 3_600, exclusions: 3,

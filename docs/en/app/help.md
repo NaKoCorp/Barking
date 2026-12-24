@@ -21,11 +21,11 @@ Not yet. Until it is, the app is built from source on a Mac with Xcode: see [Ins
 
 ### Chats says “No relay reachable.”
 
-No relay answered at the last sync. Your messages are not lost: they wait on your iPhone and leave as soon as a relay answers. Check your connection, then open the Network tab and tap **Sync now**. See [Network](network.md).
+No relay answered at the last sync. Your messages wait on your iPhone and leave when a relay answers. One that no relay accepts within about 7 days expires: see [Not delivered](#my-message-says-not-delivered). Check your connection, then open the Network tab and tap **Sync now**. See [Network](network.md).
 
-### The Network tab says “No relay yet.”
+### The Network tab says “No relay”
 
-The app knows no relay. A build can come with relays already listed; this one did not. Add one by hand with **+ Add a relay**, or open a relay link someone shared with you. See [Add a relay](network.md#add-a-relay).
+The app knows no relay. A build can come with relays already listed; this one did not. Add one by hand with **Add a relay**, or open a relay link someone shared with you. See [Add a relay](network.md#add-a-relay).
 
 ### My message stays Pending
 

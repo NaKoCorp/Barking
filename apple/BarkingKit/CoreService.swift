@@ -754,7 +754,7 @@ public actor CoreService {
                 return SyncOutcome.from(summary)
             } catch {
                 return SyncOutcome(networkUp: false, received: 0, sent: 0,
-                                   lines: ["$ barking sync", "internet: network unreachable, nothing is lost"])
+                                   lines: ["$ barking sync", "internet: network unreachable"])
             }
         }
         inFlight = task

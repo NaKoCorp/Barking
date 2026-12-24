@@ -9,40 +9,42 @@ final class NetworkModelTests: XCTestCase {
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await m.syncNow()
-        XCTAssertEqual(m.terminal, ["$ barking sync", "internet: network unreachable, nothing is lost"])
+        XCTAssertEqual(m.terminal, ["$ barking sync", "internet: network unreachable"])
         XCTAssertEqual(m.internetReachable, false)
     }
 
-    /// UI review U-19: unreachable is amber and says nothing is lost; the
-    /// sync result uses the counts the model has.
-    func testStatusAndSyncResult() async {
+    private let relay = NodeInfo(id: "R1", addr: "", reliability: .good, score: 0, manual: false, fromCard: false,
+                                 lastSeen: 0, latencyMs: nil, inUse: true, origin: nil, mySubscriptions: 0, kind: .discovered)
+
+    /// What the last sync said of the network; the sync result uses the
+    /// counts the model has.
+    func testStateAndSyncResult() async {
         let d = FakeDevice()
+        d.nodeList = [relay]
         d.pendingCountValue = 3
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await m.load()
-        XCTAssertEqual(m.status, .notSynced)
+        XCTAssertEqual(m.state, .notSynced)
         XCTAssertNil(m.result)
         await m.syncNow()
-        XCTAssertEqual(m.status, .unreachable)
-        XCTAssertEqual(NetworkStatus.unreachable.dot, .waiting)
-        XCTAssertEqual(NetworkStatus.reachable.dot, .ok)
-        XCTAssertEqual(NetworkStatus.notSynced.dot, .checking)
+        XCTAssertEqual(m.state, .silent)
         XCTAssertEqual(m.result, .unreachable(waiting: 3))
         d.summary = SyncSummary(itemsReceived: 0, sent: 3, newMessages: [], networkUp: true, error: nil)
         d.pendingCountValue = 0
         await m.syncNow()
-        XCTAssertEqual(m.status, .reachable)
+        XCTAssertEqual(m.state, .answered)
         XCTAssertEqual(m.result, .done(sent: 3, received: 0))
-        XCTAssertEqual(NetworkModel.SyncResult.done(sent: 3, received: 0).text, "Sent 3 packets")
-        XCTAssertEqual(NetworkModel.SyncResult.done(sent: 0, received: 0).text, "Up to date")
-        XCTAssertEqual(NetworkModel.SyncResult.unreachable(waiting: 3).text, "Still unreachable · 3 packets wait")
+        XCTAssertEqual(NetworkModel.SyncResult.done(sent: 3, received: 0).text(), "Sent 3 packets")
+        XCTAssertEqual(NetworkModel.SyncResult.done(sent: 0, received: 0).text(), "Up to date")
+        XCTAssertEqual(NetworkModel.SyncResult.unreachable(waiting: 3).text(), "Still unreachable · 3 packets wait")
     }
 
     /// Review B4 #7: a later sync (in the background) retires the line of
     /// the last "Sync now"; the change that sync itself sends does not.
     func testSyncResultGoesWithItsSync() async throws {
         let d = FakeDevice()
+        d.nodeList = [relay]
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let core = CoreService(device: d, runner: DirectRunner())
         let m = NetworkModel(core: core)
@@ -54,7 +56,7 @@ final class NetworkModelTests: XCTestCase {
         _ = await core.sync(reason: .pull)
         await m.load()
         XCTAssertNil(m.result)
-        XCTAssertEqual(m.status, .reachable)
+        XCTAssertEqual(m.state, .answered)
     }
 
     func testAddRelayLinkParsing() {

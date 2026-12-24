@@ -9,33 +9,28 @@ enum NetworkRoute: Hashable {
     case blocked
 }
 
-/// One node of the "Internet relays" list (spec §7.1): country code, host,
-/// reliability and latency; short id and address; verdict · wakes ·
-/// subscriptions. No percentage. Opens the node (44 pt minimum, chevron),
-/// reads as one VoiceOver element, keeps the share / QR menu.
+/// One relay of a list (spec §7.1): its star, its host and how reliable it
+/// has been in a word; country and latency; verdict · wakes · subscriptions.
+/// No percentage. Opens the relay (44 pt minimum, chevron), reads as one
+/// VoiceOver element, keeps the share / QR menu.
 struct NodeRow: View {
     let node: NodeInfo
     var showCode: (AppRouter.RelayLink) -> Void
     @Environment(\.locale) private var locale
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .footnote) private var countryWidth: CGFloat = 24
 
     var body: some View {
         let row = NodeLabels.Row(node, lang: .of(locale))
         NavigationLink(value: NetworkRoute.node(node.id)) {
             HStack(alignment: .center, spacing: Space.s3) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                    if !typeSize.isAccessibilitySize {
-                        country(row).frame(width: countryWidth, alignment: .leading)
-                    }
+                HStack(alignment: .top, spacing: Space.s3) {
+                    RelayStar.Sample(reliability: node.reliability)
                     VStack(alignment: .leading, spacing: Space.s1) {
                         top(row)
-                        if !row.idLine.isEmpty {
-                            Text(verbatim: row.idLine).font(BarkingFont.mono(.caption2, size: 11))
-                                .foregroundStyle(Color.fgSoft)
-                        }
+                        Text(verbatim: row.place).font(.bMeta).foregroundStyle(Color.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                         if row.verdict != nil || row.extras != nil { meta(row) }
                     }
+                    .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 RowGlyph()
@@ -59,28 +54,21 @@ struct NodeRow: View {
         }
     }
 
-    private func country(_ row: NodeLabels.Row) -> some View {
-        Text(verbatim: row.country).font(BarkingFont.mono(.footnote, size: 13, weight: .semibold))
-            .foregroundStyle(Color.fgMuted)
-    }
-
-    /// Host and state side by side when they fit, else one under the other
-    /// (large text): nothing is cut.
+    /// Host and reliability side by side when they fit, else one under the
+    /// other (large text): nothing is cut.
     private func top(_ row: NodeLabels.Row) -> some View {
         let name = Text(verbatim: row.name).font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
             .foregroundStyle(Color.fg)
-        let status = StatusDot(row.status.state, verbatim: row.status.text)
+        let word = Text(verbatim: row.reliability).font(.bMeta).foregroundStyle(Color.fg)
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                if typeSize.isAccessibilitySize { country(row) }
                 name.lineLimit(1)
                 Spacer(minLength: Space.s2)
-                status.fixedSize()
+                word.fixedSize()
             }
             VStack(alignment: .leading, spacing: Space.s1) {
-                if typeSize.isAccessibilitySize { country(row) }
                 name.fixedSize(horizontal: false, vertical: true)
-                status.fixedSize(horizontal: false, vertical: true)
+                word.fixedSize(horizontal: false, vertical: true)
             }
         }
     }

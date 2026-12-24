@@ -286,7 +286,7 @@ private struct PathStory {
     /// together. The time at which it goes in.
     mutating func travel(from start: Place, _ first: [(Int, Int)], to end: Place, _ last: [(Int, Int)]) -> Int {
         let (leaving, reached) = (Self.cells(first, at: start), Self.cells(last, at: end))
-        let line = Self.line(from: start, to: end).filter { !leaving.contains($0) && !reached.contains($0) }
+        let line = SkyDrawing.line(from: start, to: end).filter { !leaving.contains($0) && !reached.contains($0) }
         var time = Self.start
         var arrival: Int?
         var steps: [SkyDrawing.Block.Step] = []
@@ -320,21 +320,5 @@ private struct PathStory {
 
     private static func cells(_ shape: [(Int, Int)], at centre: Place) -> Set<Place> {
         Set(shape.map { Place(x: centre.x + $0.0, y: centre.y + $0.1) })
-    }
-
-    /// The cells between two others, both included (Bresenham), as the paths
-    /// of the scene files are drawn.
-    private static func line(from start: Place, to end: Place) -> [Place] {
-        let (dx, dy) = (abs(end.x - start.x), -abs(end.y - start.y))
-        let (sx, sy) = (start.x < end.x ? 1 : -1, start.y < end.y ? 1 : -1)
-        var (x, y, error) = (start.x, start.y, dx + dy)
-        var line: [Place] = []
-        while true {
-            line.append(Place(x: x, y: y))
-            if x == end.x, y == end.y { return line }
-            let twice = 2 * error
-            if twice >= dy { error += dy; x += sx }
-            if twice <= dx { error += dx; y += sy }
-        }
     }
 }

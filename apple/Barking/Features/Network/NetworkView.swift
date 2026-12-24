@@ -1,7 +1,9 @@
 import BarkingKit
 import SwiftUI
 
-/// Screen 7 of the mockup, Internet only.
+/// The Network tab: does the network answer, what waits on this iPhone,
+/// through which relays, in that order and on the first screen. Then all the
+/// rest: the relays one by one and the details of the last sync.
 struct NetworkView: View {
     let core: CoreService
     @State private var model: NetworkModel
@@ -16,9 +18,11 @@ struct NetworkView: View {
     /// A relay shown as a QR code, for another phone to scan.
     @State private var sharing: AppRouter.RelayLink?
     @State private var confirmingReset = false
+    @State private var showsDetails = false
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var scheme
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(core: CoreService) {
         self.core = core
@@ -28,20 +32,26 @@ struct NetworkView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    internetCard
-                    syncCard.padding(.top, Space.s3)
-                    // 24 pt above a section label, 8 below (U-14).
-                    SectionLabel("Internet relays").padding(.top, Space.section - Space.s2)
-                    relaysCard
+                VStack(alignment: .leading, spacing: 0) {
+                    // A message whose lifetime ends goes from both, on the minute.
+                    TimelineView(.everyMinute) { context in
+                        NetworkSkyView(sky: model.sky(waiting: model.queue?.alive(at: context.date)), gap: Space.s3)
+                    }
+                    stateBlock
+                    queueCard.padding(.top, Space.s4)
+                    if showsRelays { relaysCard.padding(.top, Space.s3) }
                     // A quiet line under the card (§7.1).
-                    Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
-                        .font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, Space.s1)
+                    if !model.inUse.isEmpty {
+                        Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
+                            .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, Space.s3)
+                    }
+                    WhoSeesWhatLink(core: core, point: .relays, identifier: "network.who")
+                    if hasDetails { detailsCard.padding(.top, Space.s2) }
                 }
                 .padding(.horizontal, Space.gutter)
-                .padding(.vertical, Space.s4)
+                .padding(.vertical, Space.s2)
             }
             .contentMargins(.bottom, 96, for: .scrollContent)
             .background(Color.surface)
@@ -51,7 +61,7 @@ struct NetworkView: View {
             .sheet(item: $sharing) { r in RelayCodeSheet(relay: r) { sharing = nil } }
             .navigationDestination(for: NetworkRoute.self) { route in
                 switch route {
-                case .node(let id): NodeDetailView(core: core, id: id)
+                case .node(let id): NodeDetailView(core: core, id: id, network: model)
                 case .others: OtherNodesView(model: model)
                 case .blocked: BlockedNodesView(core: core)
                 }
@@ -90,8 +100,8 @@ struct NetworkView: View {
                     for await change in changes {
                         switch change {
                         case .syncStarted: await model.syncStarted()
-                        // Anything but a delivery state can move the queue or the relays.
-                        case .delivery: continue
+                        // A part of a message left for a device: said under its name.
+                        case .delivery: await model.loadQueue()
                         default: await model.load()
                         }
                     }
@@ -100,85 +110,192 @@ struct NetworkView: View {
         }
     }
 
-    /// The transport, then its state as a glyph and a word (U-19). The ≋
-    /// names the transport; the status dot is the only colour of state.
-    private var internetCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(verbatim: "≋").font(.bSymbol(13, relativeTo: .subheadline, weight: .bold))
-                    .foregroundStyle(Color.transportNet).accessibilityHidden(true)
-                Text(verbatim: "Internet").font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
-                    .foregroundStyle(Color.fg)
+    // MARK: The state
+
+    /// The state in a sentence and "Sync now" beside it, one under the other
+    /// where the longest word of the sentence would be cut. Without a relay,
+    /// what to do about it.
+    private var stateBlock: some View {
+        let state = model.state
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            if !state.canSync {
+                sentence(state)
+            } else if typeSize.isAccessibilitySize {
+                sentence(state)
+                syncButton
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s3) {
+                        sentence(state).modifier(WholeWords(text: title(of: state), font: Self.stateFont))
+                        syncButton.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        sentence(state)
+                        syncButton
+                    }
+                }
             }
-            StatusDot(model.status.dot, label: model.status.label)
-            if let at = model.lastSync {
-                Text("last sync \(at.formatted(date: .omitted, time: .shortened))")
-                    .font(.bMeta).foregroundStyle(Color.fgSoft)
+            if let note = state.note {
+                Text(verbatim: String(localized: note, bundle: .strings(for: locale), locale: locale))
+                    .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("network.note")
             }
-            // Redrawn each minute, so the age keeps up.
-            TimelineView(.everyMinute) { context in
-                Text(verbatim: NetworkModel.bulletinLine(model.moderation, now: context.date,
-                                                         bundle: .strings(for: locale), locale: locale))
-                    .font(.bMeta)
-                    .foregroundStyle(model.moderation?.stale == true ? Color.warnFg : Color.fgSoft)
+            // Out of date, it still applies: said here, not in the details.
+            if model.moderation?.stale == true { bulletin(Color.warnFg) }
+            if state == .noRelay {
+                VStack(spacing: Space.s3) {
+                    PrimaryButton("Add a relay", identifier: "network.add") { adding = true }
+                    if model.showsReset {
+                        SecondaryButton("Restore the default nodes") { confirmingReset = true }
+                            .accessibilityIdentifier("network.reset")
+                    }
+                    resetFailure
+                }
+                .padding(.top, Space.s2)
             }
-            .accessibilityIdentifier("network.bulletin")
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceCard, in: .rect(cornerRadius: Radius.card))
-        .overlay(alignment: .top) { Rectangle().fill(Color.transportNet).frame(height: 3) }
-        .clipShape(.rect(cornerRadius: Radius.card))
-        .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Color.border, lineWidth: 1))
-        // One VoiceOver element (U-36): "Internet, Reachable, last sync 11:58".
-        .accessibilityElement(children: .combine)
     }
 
-    /// Pending packets, "Sync now" (loading while it runs), then what the
-    /// sync did, and the CLI lines in the terminal block.
-    private var syncCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                // Opens "Pending" (§6.6): a 44 pt row with a chevron, also at zero.
-                NavigationLink {
-                    PendingView(core: core)
-                } label: {
-                    HStack(spacing: Space.s2) {
-                        Text(verbatim: NetworkModel.pendingLine(model.pending, bundle: .strings(for: locale), locale: locale))
-                            .font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold)).foregroundStyle(Color.fg)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        RowGlyph()
+    private static var stateFont: Font { BarkingFont.mono(.title3, size: 18, weight: .semibold) }
+
+    private func title(of state: NetworkState) -> String {
+        String(localized: state.title, bundle: .strings(for: locale), locale: locale)
+    }
+
+    private func sentence(_ state: NetworkState) -> some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(verbatim: title(of: state)).font(Self.stateFont).foregroundStyle(Color.fg)
+                // Its longest word stays whole at the largest text.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("network.state")
+            if state.canSync, let line = model.lastSyncLine(bundle: .strings(for: locale), locale: locale) {
+                Text(verbatim: line).font(.bMeta).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(model.result == nil ? "network.lastSync" : "network.result")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Of one width, whether it waits or runs: the sentence beside it stays.
+    private var syncButton: some View {
+        let state = ButtonState(enabled: true, isLoading: model.syncing)
+        return Button { Task { await model.syncAndSay(locale: locale) } } label: {
+            Text("Sync now").lineLimit(1).minimumScaleFactor(0.6).opacity(model.syncing ? 0 : 1)
+                .overlay { if model.syncing { ProgressView().tint(.onMedia) } }
+        }
+        .buttonStyle(BarkingButtonStyle(kind: .primary, state: state))
+        .disabled(!state.isInteractive)
+        .accessibilityLabel(Text("Sync now"))
+        .accessibilityValue(model.syncing ? Text("In progress") : Text(verbatim: ""))
+    }
+
+    /// Redrawn each minute, so the age keeps up.
+    private func bulletin(_ color: Color) -> some View {
+        TimelineView(.everyMinute) { context in
+            Text(verbatim: NetworkModel.bulletinLine(model.moderation, now: context.date,
+                                                     bundle: .strings(for: locale), locale: locale))
+                .font(.bMeta).foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("network.bulletin")
+    }
+
+    // MARK: What waits
+
+    /// How many messages wait, which opens "Pending", also at zero (§6.6),
+    /// the three that expire first, and the sync's packets in a line.
+    private var queueCard: some View {
+        TimelineView(.everyMinute) { context in
+            let queue = model.queue.map { NetworkQueue($0, now: context.date, locale: locale) }
+            Card {
+                VStack(alignment: .leading, spacing: 0) {
+                    NavigationLink {
+                        PendingView(core: core, network: model)
+                    } label: {
+                        queueTitle(queue).contentShape(.rect)
                     }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("network.pending")
-                PrimaryButton("Sync now", isLoading: model.syncing) { Task { await model.syncNow() } }
-                if let result = model.result, !model.syncing {
-                    StatusDot(result.dot, verbatim: result.text)
-                        .accessibilityIdentifier("network.result")
-                }
-                if !model.terminal.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.terminal, id: \.self) { Text(verbatim: $0) }
-                    }
-                    .font(.bMeta)
-                    .foregroundStyle(Color.terminalFg)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.terminalBg, in: .rect(cornerRadius: Radius.card))
-                    .overlay {
-                        // On Ink the block keeps an edge of its own.
-                        if scheme == .dark {
-                            RoundedRectangle(cornerRadius: Radius.card)
-                                .strokeBorder(Color.accent.opacity(0.3), lineWidth: 1)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: model.title(of: queue, locale: locale)))
+                    .accessibilityHint(Text("Opens what waits."))
+                    .accessibilityIdentifier("network.pending")
+                    if let queue {
+                        ForEach(queue.lines) { line in
+                            separator
+                            WaitingLine(line: line).padding(.vertical, Space.s3)
+                        }
+                        if queue.syncPackets > 0 {
+                            separator
+                            Text("\(queue.syncPackets) sync packets, sent on their own").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, Space.s3)
+                                .accessibilityIdentifier("network.pending.sync")
                         }
                     }
-                    .accessibilityElement(children: .combine)
+                    if model.queueFailed {
+                        if let queue {
+                            separator.padding(.top, queue.syncPackets > 0 ? Space.s3 : 0)
+                            Text("Not up to date: the last read failed.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, Space.s3)
+                                .accessibilityIdentifier("network.pending.failed")
+                        }
+                        TextLink("Try again") { Task { await model.load() } }
+                            .accessibilityIdentifier("network.pending.retry")
+                    }
                 }
+                // The title is 44 pt high, the last line has room of its own.
+                .padding(.top, -Space.s2)
+                .padding(.bottom, bottomTrim(queue))
             }
         }
     }
+
+    /// What the last thing on the card has under it already: the title alone
+    /// as above it, a message or "Try again" a little more.
+    private func bottomTrim(_ queue: NetworkQueue?) -> CGFloat {
+        if model.queueFailed { return -Space.s3 }
+        guard let queue, !queue.isEmpty else { return -Space.s2 }
+        return queue.syncPackets == 0 ? -Space.s3 : 0
+    }
+
+    private func queueTitle(_ queue: NetworkQueue?) -> some View {
+        let name = Text(verbatim: model.title(of: queue, locale: locale)).font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
+            .foregroundStyle(Color.fg).multilineTextAlignment(.leading)
+        let all = Text("See all ›").font(BarkingFont.mono(.footnote, size: 13, weight: .medium)).foregroundStyle(Color.accent)
+        return Group {
+            if queue?.isEmpty == false {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        name.lineLimit(1)
+                        Spacer(minLength: 0)
+                        all.lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        name.fixedSize(horizontal: false, vertical: true)
+                        all
+                    }
+                    .padding(.vertical, Space.s2)
+                }
+            } else {
+                HStack(spacing: Space.s2) {
+                    name.fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    RowGlyph()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    }
+
+    // MARK: The relays
+
+    /// Without a relay, the buttons are above: the card is left with what
+    /// else there is to open.
+    private var showsRelays: Bool { model.state != .noRelay || model.blockedCount > 0 || model.loadFailed }
 
     /// The nodes in use (§7.1), then the rest and the blocked ones behind
     /// a row each, "+ Add a relay" and, once a default node was removed,
@@ -186,6 +303,13 @@ struct NetworkView: View {
     private var relaysCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
+                if !model.inUse.isEmpty {
+                    Text("Relays in use · \(model.inUse.count)")
+                        .font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold)).foregroundStyle(Color.fg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, Space.s3)
+                }
                 if model.loadFailed {
                     Banner(kind: .danger, title: "Couldn't load the relays. Try again.",
                            action: Banner.Action(label: "Try again", hint: "Reads the relays again") {
@@ -203,46 +327,104 @@ struct NetworkView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("network.loading")
                     .padding(.bottom, Space.s2)
-                } else if model.inUse.isEmpty {
-                    Text(model.others.isEmpty ? "No relay yet. Until public relays exist, add one by hand."
-                                              : "No relay in use yet.")
+                } else if model.state == .noneInUse {
+                    Text("No relay in use yet.")
                         .font(.bBody).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, Space.s2)
                 }
-                ForEach(Array(model.inUse.enumerated()), id: \.element.id) { i, node in
-                    if i > 0 { separator }
+                ForEach(model.inUse, id: \.id) { node in
+                    separator
                     NodeRow(node: node) { sharing = $0 }
                 }
                 if !model.others.isEmpty || model.blockedCount > 0 {
-                    if !model.inUse.isEmpty { separator }
                     if !model.others.isEmpty {
+                        if !model.inUse.isEmpty { separator }
                         NodeListLink(route: .others, title: String(localized: "Other known nodes (\(model.others.count))",
                                                                    bundle: .strings(for: locale), locale: locale),
                                      identifier: "network.others")
                     }
                     if model.blockedCount > 0 {
+                        if !model.inUse.isEmpty || !model.others.isEmpty { separator }
                         NodeListLink(route: .blocked, title: String(localized: "Blocked nodes (\(model.blockedCount))",
                                                                     bundle: .strings(for: locale), locale: locale),
                                      identifier: "network.blocked")
                     }
                 }
-                VStack(alignment: .leading, spacing: Space.s1) {
+                if model.state != .noRelay {
+                    separator
                     TextLink("+ Add a relay") { adding = true }
                     if model.showsReset {
                         TextLink("Restore the default nodes") { confirmingReset = true }
                             .accessibilityIdentifier("network.reset")
                     }
-                    if let e = model.resetError {
-                        Text(verbatim: e).font(.bBodySmall).foregroundStyle(Color.danger)
-                    }
+                    resetFailure
                 }
-                .padding(.top, Space.s1)
             }
+            // The links are 44 pt high.
+            .padding(.bottom, model.resetError == nil ? -Space.s3 : 0)
+        }
+    }
+
+    @ViewBuilder private var resetFailure: some View {
+        if let e = model.resetError {
+            Text(verbatim: e).font(.bBodySmall).foregroundStyle(Color.danger)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var separator: some View { Rectangle().fill(Color.border).frame(height: 1) }
+
+    // MARK: Technical details
+
+    /// A bulletin not read yet is not said to be missing, and one out of date
+    /// is above, under the state.
+    private var showsBulletin: Bool { model.moderation != nil && model.moderation?.stale != true }
+    private var hasDetails: Bool { showsBulletin || !model.terminal.isEmpty }
+
+    /// Folded: the lines of the last sync and the date of the bulletin.
+    private var detailsCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Button { showsDetails.toggle() } label: {
+                    HStack(spacing: Space.s2) {
+                        Text("Technical details").font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
+                            .foregroundStyle(Color.fg).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        RowGlyph(icon: showsDetails ? "chevron-up" : "chevron")
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsDetails ? Text("Expanded") : Text("Collapsed"))
+                .accessibilityIdentifier("network.details")
+                if showsDetails {
+                    if !model.terminal.isEmpty { terminal }
+                    if showsBulletin { bulletin(Color.fgMuted) }
+                }
+            }
+            .padding(.vertical, -Space.s2)
+            .padding(.bottom, showsDetails ? Space.s2 : 0)
+        }
+    }
+
+    private var terminal: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(model.terminal, id: \.self) { Text(verbatim: $0) }
+        }
+        .font(.bMeta)
+        .foregroundStyle(Color.terminalFg)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.terminalBg, in: .rect(cornerRadius: Radius.card))
+        .overlay {
+            // On Ink the block keeps an edge of its own.
+            if scheme == .dark {
+                RoundedRectangle(cornerRadius: Radius.card).strokeBorder(Color.accent.opacity(0.3), lineWidth: 1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     /// A relay from a link, once confirmed. If it fails, the add sheet opens
     /// with the relay filled in and the error under it.
@@ -303,5 +485,43 @@ struct NetworkView: View {
             }
         }
         .presentationBackground(Color.surface)
+    }
+}
+
+/// A message that waits: who it is for, how long it has waited and has left,
+/// where a part of it went. Never what it says.
+private struct WaitingLine: View {
+    let line: NetworkQueue.Line
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            WaitingName(name: Text(verbatim: line.name).font(BarkingFont.sans(.subheadline, size: 15, weight: .semibold))
+                .foregroundStyle(Color.fg), left: line.dots, warn: line.warn)
+            ExpiryText(since: line.waited, expires: line.expires, warn: line.warn)
+            if let left = line.left {
+                Text(verbatim: left).font(.bMeta).foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: line.spoken))
+        .accessibilityIdentifier("network.waiting")
+    }
+}
+
+/// Asks at least for the width of the longest word of `text`: beside another
+/// view, a sentence then wraps between its words, never inside one.
+private struct WholeWords: ViewModifier {
+    let text: String
+    let font: Font
+
+    func body(content: Content) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Array(Set(text.split(separator: " "))), id: \.self) { word in
+                Text(verbatim: String(word)).font(font).fixedSize().frame(height: 0).hidden()
+            }
+            content.frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

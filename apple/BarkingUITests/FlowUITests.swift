@@ -1195,7 +1195,11 @@ final class SafetyCodeUITests: XCTestCase {
             let app = XCUIApplication.seeded(extra: ["-BarkingUITestBulletin"] + look)
             app.launch()
             app.tabBars.buttons["Network"].tap()
-            // The Internet card is one VoiceOver element: its label holds the line.
+            // With the technical details, which are folded.
+            let details = app.buttons["network.details"]
+            XCTAssertTrue(details.waitForExistence(timeout: 10), "no details with \(look)")
+            for _ in 0..<10 where !details.isHittable { app.swipeUp(velocity: .slow) }
+            details.tap()
             let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
                                                                             "Moderation list updated ")).firstMatch
             XCTAssertTrue(line.waitForExistence(timeout: 10), "no bulletin age with \(look)")

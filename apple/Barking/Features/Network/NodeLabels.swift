@@ -2,7 +2,7 @@ import BarkingKit
 import Foundation
 
 /// Every word and sentence a node is shown with (node transparency spec
-/// §7.1 to §7.3), shared by the "Internet relays" list and the node's
+/// §7.1 to §7.3), shared by the relays of the Network page and the node's
 /// detail screen. A state is always a glyph and a word, never a colour
 /// alone, and never a percentage.
 enum NodeLabels {
@@ -97,6 +97,20 @@ enum NodeLabels {
             }
             let day = end.formatted(Date.FormatStyle(locale: lang.locale, timeZone: lang.timeZone).day().month())
             return lang.text("avoided until \(day) (date)")
+        }
+    }
+
+    /// The title of the relay's own page.
+    static func reliabilityTitle(_ r: Reliability, now: Date = .now, lang: Lang = .current) -> String {
+        switch r {
+        case .new: lang.text("New relay")
+        case .good: lang.text("Good reliability")
+        case .fair: lang.text("Fair reliability")
+        case .weak: lang.text("Weak reliability")
+        case .avoided:
+            // "Avoided until 14:00".
+            reliabilityWord(r, now: now, lang: lang).prefix(1).uppercased(with: lang.locale)
+                + reliabilityWord(r, now: now, lang: lang).dropFirst()
         }
     }
 
@@ -336,35 +350,31 @@ enum NodeLabels {
     /// The texts of one row of the list, and the one sentence VoiceOver
     /// reads for it.
     struct Row {
-        let country: String
         let name: String
-        let status: Line
-        /// Short id and address; empty when the name is the short id and
-        /// the address is unknown.
-        let idLine: String
+        /// How reliable it is, in a word.
+        let reliability: String
+        /// "FR · 38 ms · fast": its country and its latency, or a dash and
+        /// "latency not measured yet".
+        let place: String
         let verdict: Line?
         /// "wakes · 3 subscriptions" when it holds wake-ups of mine.
         let extras: String?
         let accessibilityLabel: String
 
         init(_ node: NodeInfo, now: Date = .now, lang: Lang = .current) {
-            country = NodeLabels.country(node)
             name = NodeLabels.name(node)
             let word = NodeLabels.reliabilityWord(node.reliability, now: now, lang: lang)
+            reliability = word
             let ms = node.latencyMs.map { NodeLabels.milliseconds($0, lang: lang) }
-            status = Line(state: NodeLabels.reliabilityState(node.reliability),
-                          text: [word, ms].compactMap { $0 }.joined(separator: " · "))
-            // The short id once: as the name when no host is declared.
-            let short = NodeLabels.shortId(node.id)
-            idLine = [name == short ? nil : short, node.addr.isEmpty ? nil : node.addr]
-                .compactMap { $0 }.joined(separator: " · ")
+            place = [NodeLabels.country(node), node.latencyMs.map { NodeLabels.latency(ms: $0, lang: lang) }
+                ?? lang.text("latency not measured yet")].joined(separator: " · ")
             verdict = node.origin.map { NodeLabels.verdictWord($0.verdict, lang: lang) }
             let subs = node.mySubscriptions > 0
                 ? NodeLabels.subscriptions(Int(node.mySubscriptions), lang: lang) : nil
             extras = subs.map { "\(lang.text("wakes")) · \($0)" }
-            let place = node.origin.map { NodeLabels.countryName($0.country, lang: lang) }
+            let country = node.origin.map { NodeLabels.countryName($0.country, lang: lang) }
                 ?? lang.text("origin unknown")
-            accessibilityLabel = [place, name, lang.text("reliability \(word)"), ms, verdict?.text,
+            accessibilityLabel = [country, name, lang.text("reliability \(word)"), ms, verdict?.text,
                                   subs.map { "\(lang.text("wakes")), \($0)" }]
                 .compactMap { $0 }.joined(separator: ", ")
         }
