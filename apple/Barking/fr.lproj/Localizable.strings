@@ -641,6 +641,8 @@
 "The service that rings your iPhone when a message is waiting for you. “Reached” means this relay manages to alert it." = "Le service qui fait sonner ton iPhone quand un message t’attend. « Joint » veut dire que ce relais arrive à le prévenir.";
 "This relay checks that service by itself every few minutes and has not been able to tell yet." = "Ce relais vérifie lui-même ce service toutes les quelques minutes et n’a pas encore pu le dire.";
 "This relay will alert you as soon as a message reaches you there." = "Ce relais te préviendra dès qu’un message t’arrive chez lui.";
+"It has not confirmed yet that it dropped some older subscriptions. They stay counted here until it does, or until they expire." = "Il n’a pas encore confirmé avoir retiré d’anciens abonnements. Ils restent comptés ici jusque-là, ou jusqu’à leur expiration.";
+"Barking no longer relies on this relay to alert you. It has not confirmed yet that it dropped your subscriptions: Barking asks it again at each sync, and they expire by themselves within 9 days." = "Barking ne compte plus sur ce relais pour te prévenir. Il n’a pas encore confirmé avoir retiré tes abonnements : Barking le lui redemande à chaque synchronisation, et ils expirent d’eux-mêmes en 9 jours au plus.";
 "This node is no longer in the list." = "Ce nœud n’est plus dans la liste.";
 "Block this node?" = "Bloquer ce nœud ?";
 "Remove this node?" = "Retirer ce nœud ?";

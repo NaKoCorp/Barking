@@ -16,11 +16,11 @@ final class NodeListTests: XCTestCase {
     // MARK: Fixtures
 
     private func node(_ id: String, inUse: Bool = true, reliability: Reliability = .good, latency: UInt32? = 38,
-                      origin: OriginView? = nil, subs: UInt32 = 0, lastSeen: UInt64 = 0,
+                      origin: OriginView? = nil, subs: UInt32 = 0, leaving: UInt32 = 0, lastSeen: UInt64 = 0,
                       kind: NodeOriginKind = .discovered) -> NodeInfo {
         NodeInfo(id: id, addr: "51.38.12.4:7700", reliability: reliability, score: 0.73, manual: kind == .manual,
                  fromCard: kind == .fromCard, lastSeen: lastSeen, latencyMs: latency, inUse: inUse, origin: origin,
-                 mySubscriptions: subs, kind: kind)
+                 mySubscriptions: subs, kind: kind, myLeaving: leaving)
     }
 
     private func ovh(_ verdict: OriginVerdictView = .matches) -> OriginView {
@@ -89,6 +89,20 @@ final class NodeListTests: XCTestCase {
         for part in ["France", "OVH SAS", "fiabilité bonne", "38 ms", "réseau et pays vérifiés", "3 abonnements"] {
             XCTAssertTrue(label.contains(part), "\(part) in \(label)")
         }
+    }
+
+    /// "wakes" counts the subscriptions relied on, not those being withdrawn.
+    func testRowLeavesOutWithdrawnSubscriptions() throws {
+        let en = try lang("en")
+        let mixed = node(Self.idA, subs: 3, leaving: 1)
+        XCTAssertEqual(NodeLabels.Row(mixed, now: now, lang: en).extras, "wakes · 2 subscriptions")
+        XCTAssertEqual(NodeLabels.Withdrawn(mixed), .some)
+        let gone = node(Self.idA, subs: 3, leaving: 3)
+        XCTAssertNil(NodeLabels.Row(gone, now: now, lang: en).extras)
+        XCTAssertFalse(NodeLabels.Row(gone, now: now, lang: en).accessibilityLabel.contains("wakes"))
+        XCTAssertEqual(NodeLabels.Withdrawn(gone), .all)
+        XCTAssertEqual(NodeLabels.Withdrawn(node(Self.idA, subs: 3)), .none)
+        XCTAssertEqual(NodeLabels.Withdrawn(node(Self.idA)), .none)
     }
 
     /// Without an origin: the short id as the name, `—` as the country,

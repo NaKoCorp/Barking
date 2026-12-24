@@ -71,7 +71,8 @@ struct NodeDetailView: View {
         .task { await model.load() }
         .sheet(item: $explaining) { topic in
             NodeExplainSheet(topic: topic, mismatch: model.isMismatch,
-                             unknownPushLink: model.detail?.report?.pushLink == .unknown)
+                             unknownPushLink: model.detail?.report?.pushLink == .unknown,
+                             withdrawn: model.node.map(NodeLabels.Withdrawn.init) ?? .none)
         }
         .sheet(item: $sharing) { r in RelayCodeSheet(relay: r) { sharing = nil } }
         .confirmationDialog(Text("Block this node?"), isPresented: $confirmingBlock, titleVisibility: .visible) {

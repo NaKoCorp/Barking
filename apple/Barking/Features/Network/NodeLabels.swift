@@ -318,10 +318,20 @@ enum NodeLabels {
         }
     }
 
+    /// How many of the subscriptions a relay holds this iPhone is
+    /// withdrawing: counted until the relay confirms, but not relied on.
+    enum Withdrawn: Equatable {
+        case none, some, all
+
+        init(_ node: NodeInfo) {
+            self = node.myLeaving == 0 ? .none : node.myLeaving < node.mySubscriptions ? .some : .all
+        }
+    }
+
     /// The paragraphs of an ⓘ sheet, in plain words: what it means for the
     /// user's messages, never the mechanism.
     static func explainText(_ topic: ExplainTopic, mismatch: Bool = false, unknownPushLink: Bool = false,
-                            lang: Lang = .current) -> [String] {
+                            withdrawn: Withdrawn = .none, lang: Lang = .current) -> [String] {
         switch topic {
         case .reliability:
             return [lang.text("Each time your iPhone leaves or picks up a message, it notes whether the relay answered and whether it kept what it was given. This judgement is made by your iPhone alone: it is sent to no one, and another phone may see the same relay differently."),
@@ -341,7 +351,14 @@ enum NodeLabels {
                 ? [text, lang.text("This relay checks that service by itself every few minutes and has not been able to tell yet.")]
                 : [text]
         case .mySubscriptions:
-            return [lang.text("This relay will alert you as soon as a message reaches you there.")]
+            let alert = lang.text("This relay will alert you as soon as a message reaches you there.")
+            switch withdrawn {
+            case .none: return [alert]
+            case .some:
+                return [alert, lang.text("It has not confirmed yet that it dropped some older subscriptions. They stay counted here until it does, or until they expire.")]
+            case .all:
+                return [lang.text("Barking no longer relies on this relay to alert you. It has not confirmed yet that it dropped your subscriptions: Barking asks it again at each sync, and they expire by themselves within 9 days.")]
+            }
         }
     }
 
@@ -369,8 +386,9 @@ enum NodeLabels {
             place = [NodeLabels.country(node), node.latencyMs.map { NodeLabels.latency(ms: $0, lang: lang) }
                 ?? lang.text("latency not measured yet")].joined(separator: " · ")
             verdict = node.origin.map { NodeLabels.verdictWord($0.verdict, lang: lang) }
-            let subs = node.mySubscriptions > 0
-                ? NodeLabels.subscriptions(Int(node.mySubscriptions), lang: lang) : nil
+            // Those this iPhone relies on, not those being withdrawn.
+            let current = Int(node.mySubscriptions) - Int(node.myLeaving)
+            let subs = current > 0 ? NodeLabels.subscriptions(current, lang: lang) : nil
             extras = subs.map { "\(lang.text("wakes")) · \($0)" }
             let country = node.origin.map { NodeLabels.countryName($0.country, lang: lang) }
                 ?? lang.text("origin unknown")

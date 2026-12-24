@@ -218,6 +218,10 @@ pub struct WakeNode {
     pub acks: bool,
     /// Last day any of these subscriptions is valid.
     pub expires_day: u32,
+    /// How many of `mailboxes` this device is withdrawing: the node may
+    /// still hold them, but they are not to be counted on for a wake.
+    #[uniffi(default = 0)]
+    pub leaving: u32,
 }
 
 /// The wake subscriptions as the settings screen shows them.
@@ -229,11 +233,13 @@ pub struct WakeStatus {
     pub nodes: Vec<WakeNode>,
 }
 
-/// The subscriptions a node holds or may still hold (`PushState::held`),
-/// grouped by node and sorted by node.
+/// The subscriptions a node holds or may still hold (the current ones and
+/// those being withdrawn), grouped by node and sorted by node.
 fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
     let mut by_node: BTreeMap<String, WakeNode> = BTreeMap::new();
-    for ((_, kind), subs) in state.held() {
+    let current = state.subs.iter().map(|e| (e, false));
+    let leaving = state.leaving.iter().map(|e| (e, true));
+    for (((_, kind), subs), leaving) in current.chain(leaving) {
         let expires = expires_day(subs.day, *kind);
         for (id, _) in &subs.nodes {
             let name: String = id.0[..4].iter().map(|b| format!("{b:02x}")).collect();
@@ -243,8 +249,10 @@ fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
                 messages: false,
                 acks: false,
                 expires_day: 0,
+                leaving: 0,
             });
             n.mailboxes += 1;
+            n.leaving += u32::from(leaving);
             match kind {
                 SubKind::Messages => n.messages = true,
                 SubKind::Acks => n.acks = true,
@@ -342,15 +350,24 @@ mod tests {
         assert_eq!(nodes[1].node, "bbbbbbbb");
         assert_eq!(nodes[1].mailboxes, 1);
         assert!(!nodes[1].messages && nodes[1].acks);
-        // A subscription whose cancel was not acknowledged counts too.
-        state
-            .leaving
-            .insert((MailboxId([3; 16]), SubKind::Messages), held(day, &[0xcc]));
-        let nodes = wake_nodes(&state);
-        assert_eq!(nodes.len(), 3);
+        assert!(nodes.iter().all(|n| n.leaving == 0));
+        // A subscription whose cancel was not acknowledged counts too, and
+        // is told apart.
+        state.leaving.insert(
+            (MailboxId([3; 16]), SubKind::Messages),
+            held(day, &[0xbb, 0xcc]),
+        );
+        let counts: Vec<(String, u32, u32)> = wake_nodes(&state)
+            .into_iter()
+            .map(|n| (n.node, n.mailboxes, n.leaving))
+            .collect();
         assert_eq!(
-            (nodes[2].node.as_str(), nodes[2].mailboxes),
-            ("cccccccc", 1)
+            counts,
+            [
+                ("aaaaaaaa".into(), 3, 0),
+                ("bbbbbbbb".into(), 2, 1),
+                ("cccccccc".into(), 1, 1),
+            ]
         );
     }
 }
