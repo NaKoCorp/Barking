@@ -367,40 +367,58 @@ fn load_save_roundtrip_and_unreadable_state() {
     assert!(PushState::decode(&bytes).is_none());
 }
 
-/// A cancel not acknowledged is asked again by every plan, before anything
-/// else, until its subscription expires; the node it is owed to is then
-/// free of it.
+/// A subscription set aside is nobody's current one, and is kept until its
+/// node acknowledges the cancel, is blocked, or it expires. A node that owes
+/// one is chosen last.
 #[test]
-fn leaving_is_cancelled_until_it_expires() {
+fn leaving_is_kept_until_it_expires() {
     let (old, new) = (cfg(1), cfg(2));
     let mut s = state_for(&old);
     subbed(&mut s, mb(1), today(), &[0]);
-    s.apply_config(Some(&new), today());
-    subbed(&mut s, mb(1), today(), &[1, 2, 3]);
     let wanted = [(mb(1), today(), M)];
-    let owed = vec![(mb(1), M, id_of(0), [0; 32])];
     let plan = plan_push(&s, Some(&new), &wanted, ranked, NOW);
-    assert_eq!(plan.unsubscribe, owed);
-    assert!(plan.subscribe.is_empty() && plan.forget.is_empty());
-    assert_eq!(
-        plan_push(&s, None, &[], ranked, NOW).unsubscribe[0],
-        owed[0]
-    );
+    s.apply_plan(&plan, Some(&new), today());
+    assert_eq!(s.config_hash, Some(PushState::config_hash_of(&new)));
+    assert!(s.subs.is_empty());
+    assert_eq!(s.owing_nodes(), HashSet::from([id_of(0)]));
+    let plan = plan_push(&s, Some(&new), &wanted, ranked, NOW);
+    assert!(plan.unsubscribe.is_empty() && plan.forget.is_empty());
+    let chosen: Vec<NodeId> = plan.subscribe.iter().map(|t| t.2).collect();
+    assert_eq!(chosen, [id_of(1), id_of(2), id_of(3)]);
+    subbed(&mut s, mb(1), today(), &[1, 2, 3]);
     // Its last day, then the day after.
-    let plan = plan_push(&s, Some(&new), &[], ranked, NOW + 86_400);
-    assert_eq!(plan.unsubscribe, owed);
-    let plan = plan_push(&s, Some(&new), &[], ranked, NOW + 2 * 86_400);
-    assert!(plan.unsubscribe.is_empty());
+    let mut later = s.clone();
+    later.apply_plan(&PushPlan::default(), Some(&new), today() + 1);
+    assert_eq!(later.leaving, s.leaving);
+    later.apply_plan(&PushPlan::default(), Some(&new), today() + 2);
+    assert!(later.leaving.is_empty());
     // Acknowledged: only that one goes.
     s.note_unsubscribed(&mb(1), M, &id_of(0), &[0; 32]);
     assert!(s.leaving.is_empty());
     assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 3);
-    // A blocked node is forgotten there too.
-    s.apply_config(Some(&old), today());
+    // Push off, and a blocked node, forgotten there too.
+    let plan = plan_push(&s, None, &[], ranked, NOW);
+    s.apply_plan(&plan, None, today());
+    assert_eq!(s.config_hash, None);
     s.forget_node(&id_of(1));
     assert_eq!(s.leaving[&(mb(1), M)].nodes.len(), 2);
     assert_eq!(s.held().count(), 1);
     assert!(s.subscribed_nodes().is_empty());
+}
+
+/// Of an entry still wanted, only the node to cancel is set aside.
+#[test]
+fn apply_plan_sets_one_node_aside() {
+    let c = cfg(1);
+    let mut s = state_for(&c);
+    subbed(&mut s, mb(1), today(), &[0, 1, 2]);
+    s.note_no_wake(id_of(1), NOW);
+    let wanted = [(mb(1), today(), M)];
+    let plan = plan_push(&s, Some(&c), &wanted, ranked, NOW);
+    s.apply_plan(&plan, Some(&c), today());
+    let nodes = |b: &BoxSubs| b.nodes.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+    assert_eq!(nodes(&s.subs[&(mb(1), M)]), [id_of(0), id_of(2)]);
+    assert_eq!(nodes(&s.leaving[&(mb(1), M)]), [id_of(1)]);
 }
 
 fn hex(b: &[u8]) -> String {

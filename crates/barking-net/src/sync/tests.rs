@@ -128,6 +128,12 @@ struct Net {
     no_wake: HashSet<NodeId>,
     /// Subscriptions on that node are refused with this reason.
     refuse_subscribe: HashMap<NodeId, ErrorReason>,
+    /// Cancels on that node are refused with this reason.
+    refuse_unsubscribe: HashMap<NodeId, ErrorReason>,
+    /// Cancels on these nodes fail: the session dies.
+    fail_unsubscribe: HashSet<NodeId>,
+    /// Cancels on these nodes never get an answer.
+    hang_unsubscribe: HashSet<NodeId>,
     /// Nodes that refuse a subscription with `MailboxFull` unless its owner
     /// proves it (`subscribe_owned`).
     full_unless_owned: HashSet<NodeId>,
@@ -614,8 +620,14 @@ impl Subscriber for Net {
     ) -> Result<(), DialError> {
         self.log(Call::Unsubscribe(conn.id, mailbox));
         self.log_on(conn.n, Call::Unsubscribe(conn.id, mailbox));
-        if self.dead(conn) {
+        if self.hang_unsubscribe.contains(&conn.id) {
+            std::future::pending::<()>().await;
+        }
+        if self.dead(conn) || self.fail_unsubscribe.contains(&conn.id) {
             return Err(DialError::Unreachable);
+        }
+        if let Some(reason) = self.refuse_unsubscribe.get(&conn.id) {
+            return Err(DialError::Refused(*reason));
         }
         Ok(())
     }
@@ -3139,13 +3151,7 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     let first = sync(&mut core, &net, push_opts()).await;
     let before = push_state(&core);
     let holder = before.subs.values().next().unwrap().nodes[0].0;
-    let held = |st: &PushState| -> usize {
-        st.subs
-            .values()
-            .filter(|b| b.nodes.iter().any(|(n, _)| *n == holder))
-            .count()
-    };
-    let holder_subs = held(&before);
+    let holder_subs = held_on(&core, holder).len();
     assert!(holder_subs > 0);
     // An expired subscription on the same node: never worth keeping.
     let mut st = before.clone();
@@ -3166,14 +3172,15 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     assert_eq!(report.unsubscribed, first.subscribed - holder_subs);
     let st = push_state(&core);
     assert_eq!(st.config_hash, None);
-    assert_eq!(held(&st), holder_subs);
+    assert!(st.subs.is_empty());
+    assert_eq!(held_on(&core, holder).len(), holder_subs);
     assert!(
-        st.subs
+        st.leaving
             .values()
             .all(|b| b.nodes == vec![(holder, b.nodes[0].1)])
     );
     assert!(
-        !st.subs
+        !st.leaving
             .contains_key(&(MailboxId([0xEE; 16]), SubKind::Messages))
     );
     let kept = core
@@ -3187,7 +3194,7 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     let report = sync(&mut core, &net, opts()).await;
     assert_eq!(report.unsubscribed, holder_subs);
     assert!(unsubscribes(&net.calls()).iter().all(|(n, _)| *n == holder));
-    assert!(push_state(&core).subs.is_empty());
+    assert_eq!(push_state(&core).held().count(), 0);
 
     // Or push comes back on: they are cancelled first, then the mailboxes
     // subscribed afresh.
@@ -3304,6 +3311,116 @@ async fn unreached_cancel_after_a_new_token_is_kept_and_retried() {
     let all = now_held.len();
     now_held.dedup();
     assert_eq!((now_held.len(), all), (again.len(), again.len()));
+}
+
+/// The nodes holding each current subscription of `core`: three distinct
+/// ones per mailbox and kind wanted, none of them `except`.
+fn assert_all_subscribed(core: &Core, except: &[NodeId]) {
+    let st = push_state(core);
+    let mut wanted: Vec<(MailboxId, SubKind)> = horizon(core)
+        .into_iter()
+        .map(|(m, _)| (m, SubKind::Messages))
+        .collect();
+    let awaited = core.awaited_ack_mailboxes(NOW).unwrap();
+    wanted.extend(awaited.into_iter().map(|(m, _)| (m, SubKind::Acks)));
+    for key in wanted {
+        let b = st.subs.get(&key).expect("subscribed");
+        let nodes: HashSet<NodeId> = b.nodes.iter().map(|(n, _)| *n).collect();
+        assert_eq!(nodes.len(), crate::push::WAKE_NODES, "{key:?}");
+        assert!(except.iter().all(|n| !nodes.contains(n)), "{key:?}");
+    }
+}
+
+/// Nodes that owe a cancel and no longer answer, in the time an app's sync
+/// gets (8 s) and a background one (25 s): everything is subscribed, the
+/// bulletin is asked, and they cost one bounded wait together.
+#[tokio::test(start_paused = true)]
+async fn silent_nodes_owing_a_cancel_never_block_the_sync() {
+    for secs in [8, 25] {
+        let (_dir, mut core, mut net) = setup();
+        let mut state = load(&mut core);
+        let mut st = PushState::default();
+        st.apply_config(Some(&push_config()), barking_core::mailbox::day_of(NOW));
+        let silent: Vec<NodeId> = (0..5).map(|i| NodeId([0xF0 + i; 32])).collect();
+        for (i, id) in silent.iter().enumerate() {
+            let addr = crate::test_support::addr(9, 9, i as u8).into();
+            state.view.add_manual(*id, addr, NOW);
+            state.view.confirm(id, NOW);
+            net.hang_connect.insert(*id);
+            st.leaving.insert(
+                (MailboxId([0xE0 + i as u8; 16]), SubKind::Messages),
+                crate::push::BoxSubs {
+                    day: barking_core::mailbox::day_of(NOW),
+                    nodes: vec![(*id, [3; 32])],
+                },
+            );
+        }
+        state.save(&mut core).unwrap();
+        st.save(&mut core).unwrap();
+        let start = Instant::now();
+        let options = SyncOptions {
+            deadline: Duration::from_secs(secs),
+            ..push_opts()
+        };
+        sync(&mut core, &net, options).await;
+        assert_all_subscribed(&core, &silent);
+        assert_eq!(push_state(&core).leaving.len(), silent.len(), "still owed");
+        let calls = net.calls();
+        assert!(calls.iter().any(|c| matches!(c, Call::Bulletin(_))));
+        // Their cancels were still tried, once each.
+        for id in &silent {
+            let dials = calls.iter().filter(|c| **c == Call::Connect(*id)).count();
+            assert_eq!(dials, 1);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+}
+
+/// A new token, and a node that holds subscriptions of the old one but
+/// never lets them be cancelled: silent, rate-limiting, failing or not
+/// answering the request. In the same sync, another responsible takes its
+/// place for every mailbox.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_never_acknowledges_a_cancel_is_replaced() {
+    for case in 0..4 {
+        let (_dir, mut core, mut net) = setup();
+        sync(&mut core, &net, push_opts()).await;
+        let holder = push_state(&core).subs.values().next().unwrap().nodes[0].0;
+        let old = held_on(&core, holder);
+        match case {
+            0 => drop(net.hang_connect.insert(holder)),
+            1 => drop(
+                net.refuse_unsubscribe
+                    .insert(holder, ErrorReason::RateLimited),
+            ),
+            2 => drop(net.fail_unsubscribe.insert(holder)),
+            _ => drop(net.hang_unsubscribe.insert(holder)),
+        }
+        let new = PushConfig {
+            apns_token: vec![0xCD; 32],
+            ..push_config()
+        };
+        let state = load(&mut core);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+        run.push_stage(Some(&new)).await;
+        assert!(!run.over(), "case {case}: time left for the other stages");
+        run.cancel_stage().await;
+        assert!(!run.over(), "case {case}");
+        drop(run);
+        let st = push_state(&core);
+        assert_eq!(st.config_hash, Some(PushState::config_hash_of(&new)));
+        assert_all_subscribed(&core, &[holder]);
+        assert_eq!(held_on(&core, holder), old, "case {case}: still counted");
+        assert_eq!(
+            st.leaving.values().map(|b| b.nodes.len()).sum::<usize>(),
+            old.len()
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
