@@ -648,7 +648,7 @@ impl Device {
             }
             state.save(core).map_err(BarkingError::storage)?;
             if let Some(proven) = proven {
-                self.proven().extend(proven);
+                self.after_silence().add(proven);
             }
             let mut detail = Context::load(core, self, Some(state), t)?.detail(&id)?;
             detail.peer_version = Some(got.peer_version);

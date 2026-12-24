@@ -103,7 +103,7 @@ pub struct RescueOutput {
 }
 
 impl RescueOutput {
-    /// The relays that answered: the next sync's `SyncOptions::proven`.
+    /// The relays that answered: the next sync's `SyncOptions::after_silence`.
     pub fn proven(&self) -> HashSet<NodeId> {
         answered(&self.learned)
     }

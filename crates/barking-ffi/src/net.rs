@@ -13,7 +13,7 @@ use barking_core::{Core, CoreError, ReceiveOutcome, SyncKind};
 use barking_dht::builtin_bootstrap_for;
 use barking_net::push::{PushConfig, PushPrefs};
 use barking_net::slots::{self, SlotLookup, SlotOptions};
-use barking_net::{NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
+use barking_net::{AfterSilence, NetState, QuicDialer, QuickOptions, SyncOptions, SyncReport};
 use tokio::runtime::Runtime;
 
 use crate::attachments::AttachmentPreview;
@@ -259,6 +259,20 @@ const BACKUP_MAX_TIME: Duration = Duration::from_secs(15);
 fn backup_time(deadline: Duration) -> Option<Duration> {
     let time = (deadline / 2).min(BACKUP_MAX_TIME);
     (time >= BACKUP_MIN_TIME).then_some(time)
+}
+
+/// The time a sync of `deadline` keeps for a backup write `due` that comes
+/// after its own stages, relays being proven alive after a silence (`after`).
+/// Nothing on the first of these syncs: the messages come first, and the
+/// write takes what is left. Its share on the next ones, so that it is late
+/// by one sync at most (ruling R34); the least one, as the relays dialled
+/// at once take the most of a short sync.
+fn backup_kept(after: &AfterSilence, due: bool, deadline: Duration) -> Duration {
+    if due && !after.is_over() && !after.is_first() && backup_time(deadline).is_some() {
+        BACKUP_MIN_TIME
+    } else {
+        Duration::ZERO
+    }
 }
 
 /// What a full sync queues once its deposits are done (spec §7.2, §7.5,
@@ -743,9 +757,9 @@ impl Device {
     /// deadline (`backup_time`, ruling R34): left to the end, the stages
     /// before it took the whole deadline. After a silent network, relays
     /// being proven alive (`rescue_entry`, `check_added_node`), it starts
-    /// with those, and the backup is written last. After the deposits, it queues the
-    /// rescue certificates, rescue copies and restore invitations due (they
-    /// leave with the next sync).
+    /// with those, and the backup is written last (`backup_kept`). After the
+    /// deposits, it queues the rescue certificates, rescue copies and
+    /// restore invitations due (they leave with the next sync).
     pub fn sync(&self, deadline_ms: u64) -> Result<SyncSummary, BarkingError> {
         guard(|| {
             let opts_private = self.allow_private();
@@ -754,7 +768,7 @@ impl Device {
             self.with_core_sync(|core| {
                 self.tracking_requests(core, |core| {
                     let expired = core.expire_ephemeral(now())?;
-                    let proven = self.proven().clone();
+                    let after_silence = self.after_silence().clone();
                     let backup = |core: &mut Core, time| {
                         if let Err(e) = write_backup_if_due(core, time, opts_private) {
                             tracing::warn!("contacts backup not written: {e}");
@@ -762,25 +776,24 @@ impl Device {
                     };
                     // Its nodes may be the silent ones: not before a sync
                     // that has little time to get the messages through.
-                    let last = !proven.is_empty();
+                    let last = !after_silence.is_over();
+                    let due = last && !matches!(core.backup_due(now()), Ok(None));
+                    let kept = backup_kept(&after_silence, due, deadline);
                     if !last && let Some(time) = backup_time(deadline) {
                         backup(core, time);
                     }
                     let opts = SyncOptions {
-                        deadline: deadline.saturating_sub(started.elapsed()),
+                        deadline: deadline.saturating_sub(started.elapsed() + kept),
                         allow_private: opts_private,
                         builtin: builtin_bootstrap_for(opts_private),
                         push: PushConfig::effective(core)?,
-                        proven,
+                        after_silence,
                         ..SyncOptions::default()
                     };
                     let report = block_on(barking_net::sync(core, &QuicDialer, opts))?;
-                    // Nobody answered: they may still, once the connection
-                    // is back.
-                    if report.network_up {
-                        self.proven().clone_from(&report.proven);
-                    }
-                    let left = deadline.saturating_sub(started.elapsed());
+                    self.after_silence().clone_from(&report.after_silence);
+                    // The sync may end a little past its time.
+                    let left = deadline.saturating_sub(started.elapsed()).max(kept);
                     if last && report.network_up && left >= BACKUP_MIN_TIME {
                         backup(core, left.min(BACKUP_MAX_TIME));
                     }
@@ -1510,6 +1523,23 @@ mod tests {
 
     /// A due backup write gets half a sync, at most 15 s, and none from a
     /// sync too short to give it 3 s (ruling R34).
+    /// N4: a sync that uses all its time does not starve the backup for as
+    /// long as relays are silent.
+    #[test]
+    fn a_due_backup_keeps_its_time_from_the_second_sync_after_a_silence() {
+        let app = Duration::from_secs(8);
+        let mut after = AfterSilence::default();
+        assert_eq!(backup_kept(&after, true, app), Duration::ZERO);
+        after.add([barking_proto::NodeId([1; 32])].into());
+        assert_eq!(backup_kept(&after, true, app), Duration::ZERO);
+        let after = after.next([].into());
+        assert_eq!(backup_kept(&after, true, app), BACKUP_MIN_TIME);
+        assert_eq!(backup_kept(&after, false, app), Duration::ZERO);
+        // Too short a sync writes none, silence or not.
+        let short = Duration::from_secs(5);
+        assert_eq!(backup_kept(&after, true, short), Duration::ZERO);
+    }
+
     #[test]
     fn backup_time_is_half_the_sync_within_bounds() {
         let ms = Duration::from_millis;

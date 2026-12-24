@@ -152,7 +152,7 @@ impl Device {
         let outcome = self.with_core(|core| {
             let outcome = rescue::apply(core, out, now()).map_err(BarkingError::storage)?;
             if matches!(outcome, RescueOutcome::Reached { relays } if relays > 0) {
-                self.proven().clone_from(&proven);
+                *self.after_silence() = proven.into();
             }
             Ok(outcome)
         })?;
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(site.asked(), 1);
         assert_eq!(d.nodes().unwrap().len(), 1);
         // The next sync starts with it.
-        assert_eq!(*d.proven(), [id_of(&key(0))].into());
+        assert_eq!(*d.after_silence().proven(), [id_of(&key(0))].into());
     }
 
     #[test]

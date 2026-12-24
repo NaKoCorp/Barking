@@ -2,7 +2,6 @@
 //! core, works, closes the core and releases the lock (spec iOS foundations
 //! §3.3): the app never holds the database while suspended.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,9 +12,9 @@ use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::identity::Fingerprint;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
+use barking_net::AfterSilence;
 use barking_net::geo::IpDb;
 use barking_net::media::{HttpsTransport, MediaKeys};
-use barking_proto::NodeId;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::attachments::{AttachmentInfo, Transfers, message_attachments};
@@ -207,9 +206,9 @@ pub struct Device {
     /// The rescue entry of this process, and whether it was stopped (in
     /// memory only).
     pub(crate) rescue: Rescues,
-    /// The relays just proven alive after a silence, for the next sync to
-    /// start with (`SyncOptions::proven`). In memory only.
-    pub(crate) proven: Mutex<HashSet<NodeId>>,
+    /// The relays just proven alive after a silence, for the next syncs to
+    /// start with (`SyncOptions::after_silence`). In memory only.
+    pub(crate) after_silence: Mutex<AfterSilence>,
 }
 
 /// The network the phone uses, as the app sees it (plan, "network kind"):
@@ -319,9 +318,11 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Device {
-    /// `proven`, to read or to replace.
-    pub(crate) fn proven(&self) -> MutexGuard<'_, HashSet<NodeId>> {
-        self.proven.lock().unwrap_or_else(PoisonError::into_inner)
+    /// `after_silence`, to read or to replace.
+    pub(crate) fn after_silence(&self) -> MutexGuard<'_, AfterSilence> {
+        self.after_silence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes the key out of `config` (spec §7.1): it lives once, in
@@ -344,7 +345,7 @@ impl Device {
             network: Mutex::new(NetworkKind::Constrained),
             transfers: Transfers::default(),
             rescue: Rescues::default(),
-            proven: Mutex::default(),
+            after_silence: Mutex::default(),
         })
     }
 

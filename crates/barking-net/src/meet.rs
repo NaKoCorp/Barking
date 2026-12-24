@@ -52,7 +52,7 @@ pub async fn meet<D: Dialer>(
 
 impl Met {
     /// Merges what was learned into `state`. The relays that answered: the
-    /// next sync's `SyncOptions::proven`.
+    /// next sync's `SyncOptions::after_silence`.
     pub fn keep(&self, state: &mut NetState, now: u64) -> HashSet<NodeId> {
         merge(state, &self.learned, now);
         answered(&self.learned)

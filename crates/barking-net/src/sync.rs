@@ -160,19 +160,26 @@
 //!
 //! **Silent relays.** Nodes are dialled one after the other, for up to
 //! `DIAL_TIMEOUT` each: a few silent ones take the whole of a short sync. A
-//! full sync therefore dials up to `AT_ONCE` of them at once, right after
-//! the view and before the bootstrap, when `SyncOptions::proven` names
-//! relays just proven alive (reached by a rescue, or added by hand and
-//! answering), those first; and, after the bootstrap, when a mailbox has at
-//! most one responsible not noted as silent (`NetState::down_failed`). As
-//! soon as one answered, those that have not by `SILENT_AFTER` are left out
-//! of this sync: the next closest take their places among the responsibles
-//! of a mailbox, for the fetches, the deposits and the wake subscriptions.
-//! When most are silent, so are taken those there was no room to dial. The
-//! nodes left out stay in the view, noted as silent, and are dialled again
-//! at once by the next sync (`SyncReport::proven` tells it to), which uses
-//! those that answer. One silence that short is no failure; one noted at an
-//! earlier hour already, while others answered, is. Verdicts still need
+//! full sync told of relays just proven alive after a network that did not
+//! answer (`SyncOptions::after_silence`: reached by a rescue, or added by
+//! hand and answering) therefore dials up to `AT_ONCE` of them at once,
+//! those first, right after the view and before the bootstrap. As soon as
+//! one answered, those that have not by `SILENT_AFTER` are left out of this
+//! sync: the next closest take their places among the responsibles of a
+//! mailbox, for the fetches, the deposits and the wake subscriptions, after
+//! the responsibles that remain. While some are silent and time remains,
+//! another round dials the responsibles there was no room for. Only a
+//! relay dialled and silent is left out, never one merely not dialled; a
+//! mailbox read on a stand-in while a responsible was not dialled does not
+//! count as polled.
+//!
+//! This lasts while relays are silent, for `AFTER_SILENCE_SYNCS` syncs at
+//! most (`SyncReport::after_silence` tells the next one), each dialling the
+//! silent ones again, with the others, and using those that answer. The
+//! relays proven alive are the same throughout: what a sync sees does not
+//! prolong it. One silence that short is no failure; one more within `DOWN_FAILED_SECS`,
+//! while others answer, is: a relay silent all along ends up avoided. Any
+//! other sync is an ordinary one, whatever is noted as silent. Verdicts need
 //! every responsible, those left out included.
 //!
 //! **Quick sync** (`quick_sync`, spec §6.2): the short fetch of the iOS
@@ -245,7 +252,7 @@ pub use io::{
     IssueReply, LinkPage, SubscribeReply, Subscriber,
 };
 use io::{Observation, Observed};
-pub use silent::{AT_ONCE, SILENT_AFTER};
+pub use silent::{AFTER_SILENCE_SYNCS, AT_ONCE, AfterSilence, SILENT_AFTER};
 
 /// A subscription to send: mailbox, kind, node.
 type SubTask = (MailboxId, SubKind, NodeId);
@@ -421,9 +428,10 @@ pub struct SyncOptions {
     /// Keys a signed relay list is checked against
     /// (`relay_list::signer_keys()`); none: no relay is asked for a list.
     pub signer_keys: Vec<VerifyingKey>,
-    /// Relays just proven alive, after a network that did not answer: see
-    /// the module documentation, "Silent relays". Empty: none.
-    pub proven: HashSet<NodeId>,
+    /// The relays just proven alive after a network that did not answer, and
+    /// for how many syncs that counts: see the module documentation, "Silent
+    /// relays". The default: an ordinary sync.
+    pub after_silence: AfterSilence,
 }
 
 impl Default for SyncOptions {
@@ -437,7 +445,7 @@ impl Default for SyncOptions {
             now: None,
             push: None,
             signer_keys: signer_keys(),
-            proven: HashSet::new(),
+            after_silence: AfterSilence::default(),
         }
     }
 }
@@ -539,10 +547,9 @@ pub struct SyncReport {
     /// `Core::take_failed_notices`, taken from the same core before the
     /// sync returns (the automatic pass, run after it, notes its own).
     pub failed: Vec<(Fingerprint, i64)>,
-    /// The relays that answered, when silent ones were left out
-    /// ("Silent relays" in the module documentation): the next sync's
-    /// `SyncOptions::proven`, as long as this process lives.
-    pub proven: HashSet<NodeId>,
+    /// The next sync's `SyncOptions::after_silence`, as long as this
+    /// process lives ("Silent relays" in the module documentation).
+    pub after_silence: AfterSilence,
 }
 
 /// Synchronizes with the network (see the module documentation).
@@ -557,6 +564,7 @@ where
         Err(e) => {
             return SyncReport {
                 error: Some(e.to_string()),
+                after_silence: opts.after_silence,
                 ..SyncReport::default()
             };
         }
@@ -565,7 +573,14 @@ where
     run.report.state_reset = state_reset;
     run.message_cutoff = deadline - INTRO_RESERVE.min(opts.deadline / 4);
     run.run(&opts).await;
-    let report = run.finish().await;
+    let silent = run.left_out.clone();
+    let mut report = run.finish().await;
+    report.after_silence = match opts.after_silence {
+        // Nobody answered: they may still, once the connection is back.
+        after if !report.network_up => after,
+        after if !silent.is_empty() => after.next(silent),
+        _ => AfterSilence::default(),
+    };
     // Once the sync's state is saved: the slot call keeps its own.
     let left = deadline.saturating_duration_since(Instant::now());
     if report.network_up && left >= COVER_READ_MIN_TIME {
@@ -1398,9 +1413,6 @@ where
         // The FFI reopens the core on every call: the notices are taken
         // from this core, now.
         self.report.failed = self.core.take_failed_notices();
-        if !self.left_out.is_empty() {
-            self.report.proven = std::mem::take(&mut self.answerers);
-        }
         self.report
     }
 
@@ -2399,16 +2411,13 @@ where
             let packets = outbox.iter().filter_map(|b| Packet::decode(b).ok());
             boxes.extend(packets.map(|p| p.mailbox));
         }
-        if !opts.proven.is_empty() {
-            self.dial_at_once(&opts.proven, &boxes).await;
+        if !opts.after_silence.is_over() {
+            self.dial_at_once(&opts.after_silence, &boxes).await;
         }
         if self.network_up() || self.over() {
             return;
         }
         self.bootstrap(&opts.builtin).await;
-        if opts.proven.is_empty() && !self.over() && self.mostly_silent(&boxes) {
-            self.dial_at_once(&opts.proven, &boxes).await;
-        }
     }
 
     /// Wake subscriptions (stage 6 of the module documentation).

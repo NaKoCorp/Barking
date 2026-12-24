@@ -740,7 +740,7 @@ fn sync_once(
     let opts = barking_net::SyncOptions {
         allow_private,
         builtin: barking_dht::builtin_bootstrap_for(allow_private),
-        proven,
+        after_silence: proven.into(),
         ..barking_net::SyncOptions::default()
     };
     let report = block_on(barking_net::sync(core, &barking_net::QuicDialer, opts))?;

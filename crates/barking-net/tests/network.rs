@@ -1899,7 +1899,10 @@ async fn a_client_with_dead_builtins_receives_a_message() {
     assert!(!before.network_up, "{before:?}");
 
     let proven = rescue_through(&mut bob, &nodes).await;
-    let opts = SyncOptions { proven, ..opts };
+    let opts = SyncOptions {
+        after_silence: proven.into(),
+        ..opts
+    };
     let after = sync(&mut bob.core, &QuicDialer, opts).await;
     assert_eq!(texts(&after), ["still there?"], "{after:?}");
     stop_all(nodes).await;
@@ -1943,7 +1946,10 @@ async fn a_returning_client_with_silent_relays_receives_a_message() {
     let before = sync(&mut bob.core, &QuicDialer, opts.clone()).await;
     assert!(!before.network_up, "{before:?}");
     let proven = rescue_through(&mut bob, &nodes).await;
-    let opts = SyncOptions { proven, ..opts };
+    let opts = SyncOptions {
+        after_silence: proven.into(),
+        ..opts
+    };
     let after = sync(&mut bob.core, &QuicDialer, opts).await;
     assert_eq!(texts(&after), ["still there?"], "{after:?}");
     stop_all(nodes).await;
@@ -2031,8 +2037,7 @@ async fn silent_network(
 }
 
 /// Bob's next app sync, `proven` having just answered, brings Alice's
-/// message and takes his; so does the one after it, and the one that
-/// follows a restart of the app, which knows only what is stored.
+/// message and takes his; so do the five that follow it.
 async fn back_in_touch(live: usize, silent: usize, by_hand: bool) {
     let _timing = TIMING.lock().await;
     let _clock = clock_kept().await;
@@ -2050,7 +2055,7 @@ async fn back_in_touch(live: usize, silent: usize, by_hand: bool) {
     bob.core.send_text(&fa, "here again", now(), rng).unwrap();
     let start = tokio::time::Instant::now();
     let opts_proven = SyncOptions {
-        proven,
+        after_silence: proven.into(),
         ..opts.clone()
     };
     let after = sync(&mut bob.core, &QuicDialer, opts_proven).await;
@@ -2063,16 +2068,14 @@ async fn back_in_touch(live: usize, silent: usize, by_hand: bool) {
     let got = sync_on(&mut alice, seed(&nodes[0])).await;
     assert_eq!(texts(&got), ["here again"], "{got:?}");
 
-    for (round, proven) in [
-        ("next", after.proven.clone()),
-        ("restarted", HashSet::new()),
-    ] {
+    let mut after = after.after_silence;
+    for round in ["one", "two", "three", "four", "five"] {
         alice.core.send_text(&fb, round, now(), rng).unwrap();
         sync_on(&mut alice, seed(&nodes[0])).await;
         bob.core.send_text(&fa, round, now(), rng).unwrap();
         let start = tokio::time::Instant::now();
         let opts = SyncOptions {
-            proven,
+            after_silence: after,
             ..opts.clone()
         };
         let later = sync(&mut bob.core, &QuicDialer, opts).await;
@@ -2081,6 +2084,7 @@ async fn back_in_touch(live: usize, silent: usize, by_hand: bool) {
         assert!(later.first_copies > 0, "{later:?}");
         let got = sync_on(&mut alice, seed(&nodes[0])).await;
         assert_eq!(texts(&got), [round], "{got:?}");
+        after = later.after_silence;
     }
     stop_all(nodes).await;
 }

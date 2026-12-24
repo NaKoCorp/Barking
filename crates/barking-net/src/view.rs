@@ -452,7 +452,8 @@ impl View {
     }
 
     /// `responsibles_by_score` as if the nodes of `left_out` were not in the
-    /// view: the next closest take their places.
+    /// view: the next closest take their places, ranked after the
+    /// responsibles that remain.
     pub(crate) fn responsibles_by_score_without(
         &self,
         mailbox: &MailboxId,
@@ -461,9 +462,16 @@ impl View {
     ) -> Vec<NodeId> {
         let keep = |id: &NodeId, _: &NodeRecord| !left_out.contains(id);
         let mut ids = self.closest_where(mailbox, RESPONSIBLES, now, keep);
-        let rank = |id: &NodeId| self.entries.get(id).map(|e| (e.avoided(now), e.score.0));
+        let own = match left_out.is_empty() {
+            true => ids.clone(),
+            false => self.responsibles(mailbox, now),
+        };
+        let rank = |id: &NodeId| {
+            let entry = self.entries.get(id);
+            entry.map(|e| ((e.avoided(now), !own.contains(id)), e.score.0))
+        };
         ids.sort_by(|a, b| match (rank(a), rank(b)) {
-            (Some((av_a, sa)), Some((av_b, sb))) => av_a.cmp(&av_b).then(sb.total_cmp(&sa)),
+            (Some((late_a, sa)), Some((late_b, sb))) => late_a.cmp(&late_b).then(sb.total_cmp(&sa)),
             _ => {
                 debug_assert!(false, "responsibles come from the view");
                 Ordering::Equal
@@ -768,6 +776,27 @@ mod tests {
         assert_eq!(v.responsibles(&mb, NOW), expected);
         // Once the avoidance is over they count normally again.
         assert_eq!(v.responsibles(&mb, NOW + DAY), ids[..5].to_vec());
+    }
+
+    #[test]
+    fn stand_ins_come_after_the_responsibles_left() {
+        let mb = mailbox(9);
+        let mut ids: Vec<NodeId> = (0..7).map(id_of).collect();
+        sorted_by_distance(&mut ids, &mb);
+        let mut v = view();
+        for n in 0..7 {
+            v.insert(record(n, NOW), NOW);
+            v.confirm(&id_of(n), NOW);
+        }
+        // The two standing in have the best scores.
+        for id in &ids[5..] {
+            v.apply_score(id, ScoreEvent::Success, NOW, true);
+        }
+        let left_out = HashSet::from([ids[0], ids[1]]);
+        assert_eq!(
+            v.responsibles_by_score_without(&mb, &left_out, NOW),
+            ids[2..].to_vec()
+        );
     }
 
     #[test]

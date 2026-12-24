@@ -11,6 +11,7 @@ use barking_proto::{FillTier, NodeInfoReport};
 use barking_core::Core;
 use tempfile::TempDir;
 
+use super::silent::AT_ONCE_IN_TESTS;
 use super::*;
 use crate::push::{PushConfig, PushPrefs, PushState};
 use crate::score::Score;
@@ -693,7 +694,7 @@ fn opts() -> SyncOptions {
         now: Some(NOW),
         push: None,
         signer_keys: Vec::new(),
-        proven: HashSet::new(),
+        after_silence: AfterSilence::default(),
     }
 }
 
@@ -5854,7 +5855,11 @@ const APP_SYNC: Duration = Duration::from_secs(8);
 fn app_sync(proven: &[usize]) -> SyncOptions {
     SyncOptions {
         deadline: APP_SYNC,
-        proven: proven.iter().map(|n| id_of(*n)).collect(),
+        after_silence: proven
+            .iter()
+            .map(|n| id_of(*n))
+            .collect::<HashSet<_>>()
+            .into(),
         ..opts()
     }
 }
@@ -5885,7 +5890,7 @@ async fn a_relay_proven_alive_is_used_past_ten_silent_ones() {
     assert!(report.polled_all_sessions && !report.intro_partial);
     assert!(report.acks_deposited > 0 && report.first_copies > 0);
     // Nobody is failed for one short silence, and nobody is forgotten.
-    assert_eq!(report.proven, HashSet::from([id_of(10)]));
+    assert_eq!(report.after_silence.proven(), &HashSet::from([id_of(10)]));
     let state = load(&mut core);
     assert_eq!((state.view.len(), state.down_failed.len()), (NODES, 10));
     for n in 0..10 {
@@ -5902,41 +5907,192 @@ async fn a_relay_left_out_comes_back_when_it_answers() {
     net.hang_connect.clear();
     net.hang.clear();
     let opts = SyncOptions {
-        proven: first.proven,
+        after_silence: first.after_silence,
         ..app_sync(&[])
     };
     let start = Instant::now();
     let second = sync(&mut core, &net, opts).await;
     assert_eq!(start.elapsed(), Duration::ZERO);
-    assert!(second.proven.is_empty(), "nobody left out any more");
+    assert!(second.after_silence.is_over(), "nobody left out any more");
     assert!(load(&mut core).down_failed.is_empty());
 }
 
-/// The app restarted: what is stored is enough to dial at once.
+/// Silent once proves little. Silent again while others answer is a failure,
+/// so that a relay gone for good is avoided when the mode ends: the ordinary
+/// syncs that follow do without it, in the same time.
 #[tokio::test(start_paused = true)]
-async fn what_is_stored_takes_over_after_a_restart() {
-    let (_dir, mut core, net) = setup_silent(0..10);
-    sync(&mut core, &net, app_sync(&[10])).await;
-    let report = sync(&mut core, &net, app_sync(&[])).await;
-    assert!(report.polled_all_sessions && !report.intro_partial);
+async fn what_is_learned_outlives_the_syncs_after_a_silence() {
+    let (_dir, mut core, net) = setup_silent(0..7);
+    let mut after = app_sync(&[10]).after_silence;
+    let mut n = 0;
+    while !after.is_over() {
+        assert!(n < AFTER_SILENCE_SYNCS);
+        assert_eq!(after.is_first(), n == 0);
+        let opts = SyncOptions {
+            after_silence: after,
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        assert!(report.polled_all_sessions, "sync {n}: {report:?}");
+        let expected = (1.0 - 0.1 * f32::from(n)).max(0.1);
+        let score = score_of(&mut core, &id_of(0));
+        assert!((score - expected).abs() < 0.001, "sync {n}: {score}");
+        after = report.after_silence;
+        // Never fed by the answers of a sync: the same relay throughout.
+        assert!(after.is_over() || *after.proven() == HashSet::from([id_of(10)]));
+        n += 1;
+    }
+    // Every silent relay is avoided by then.
+    let view = load(&mut core).view;
+    assert!((0..7).all(|n| view.get(&id_of(n)).unwrap().avoided(NOW)));
+    for late in [0, 60, 120, 180, 3 * 3600, 86_400, 3 * 86_400] {
+        let opts = SyncOptions {
+            now: Some(NOW + late),
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        assert!(report.polled_all_sessions, "{late}: {report:?}");
+    }
 }
 
-/// A relay silent at one hour, then at another while others answer, fails.
-#[tokio::test(start_paused = true)]
-async fn silence_at_several_hours_is_a_failure() {
-    let (_dir, mut core, net) = setup_silent(0..10);
-    let score = |core: &mut Core| score_of(core, &id_of(0));
-    let at = |now| SyncOptions {
-        now: Some(now),
-        ..app_sync(&[10])
-    };
-    for _ in 0..3 {
-        sync(&mut core, &net, at(NOW)).await;
+/// How many session mailboxes `core` watches at `now`, how many of them a
+/// live real responsible was asked for, going by `calls`, and the live real
+/// responsibles never dialled.
+fn reach(core: &mut Core, net: &Net, now: u64) -> (usize, usize, HashSet<NodeId>) {
+    let calls = net.calls();
+    let dialled: HashSet<NodeId> = connects(&calls).into_iter().collect();
+    let view = load(core).view;
+    let boxes = core.watched_mailbox_groups(now).unwrap().sessions;
+    let mut undialled = HashSet::new();
+    let read = boxes.iter().filter(|m| {
+        let ids = view.responsibles(m, now).into_iter();
+        let live: Vec<NodeId> = ids.filter(|id| !net.hang_connect.contains(id)).collect();
+        undialled.extend(live.iter().filter(|id| !dialled.contains(id)));
+        let asked =
+            |c: &Call| matches!(c, Call::Fetch(n, ms, _) if ms.contains(m) && live.contains(n));
+        live.is_empty() || calls.iter().any(asked)
+    });
+    (boxes.len(), read.count(), undialled)
+}
+
+/// N1: a view larger than what is dialled at once, `silent` relays silent
+/// and one proven alive. Over four hours of syncs, no live responsible is
+/// left out for not having been dialled: each mailbox is read on one of its
+/// own live responsibles, at every sync, the first one included.
+async fn no_live_relay_is_shut_out(
+    at_once: usize,
+    silent: std::ops::Range<usize>,
+    proven: &[usize],
+) {
+    AT_ONCE_IN_TESTS.set(at_once);
+    let (_dir, mut core, net) = setup_silent(silent.clone());
+    let mut after = app_sync(proven).after_silence;
+    for n in 0..9 {
+        let now = NOW + n * 1800;
+        net.calls.lock().unwrap().clear();
+        let opts = SyncOptions {
+            after_silence: after,
+            now: Some(now),
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        let (boxes, read, undialled) = reach(&mut core, &net, now);
+        assert_eq!(read, boxes, "sync {n}, not dialled: {undialled:?}");
+        assert!(report.polled_all_sessions, "sync {n}: {report:?}");
+        after = report.after_silence;
     }
-    assert_eq!(score(&mut core), 1.0);
-    let report = sync(&mut core, &net, at(NOW + 3600)).await;
-    assert!(report.network_up);
-    assert!((score(&mut core) - 0.9).abs() < 0.001);
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_silent_relays_do_not_shut_the_live_ones_out() {
+    no_live_relay_is_shut_out(4, 1..3, &[0]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_silent_relays_do_not_shut_the_live_ones_out_after_many_proven() {
+    no_live_relay_is_shut_out(5, 0..2, &[6, 7, 8]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn most_relays_silent_do_not_shut_the_live_ones_out() {
+    no_live_relay_is_shut_out(4, 0..6, &[10]).await;
+}
+
+/// Every relay dialled in the first round but the proven one is silent: the
+/// responsibles there was no room for are dialled in a second one, not
+/// taken as silent, and the silent ones among them cost no more than that.
+#[tokio::test(start_paused = true)]
+async fn relays_beyond_the_first_round_are_dialled_in_a_second_one() {
+    AT_ONCE_IN_TESTS.set(6);
+    let (_dir, mut core, net) = setup_silent(0..9);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(report.polled_all_sessions, "{report:?}");
+    assert!(start.elapsed() <= 2 * SILENT_AFTER, "{:?}", start.elapsed());
+    let dialled: HashSet<NodeId> = connects(&net.calls()).into_iter().collect();
+    assert_eq!(dialled.len(), NODES);
+}
+
+/// The syncs that follow wait for the silent relays once: these are dialled
+/// again, all of them, with those that may not be silent.
+#[tokio::test(start_paused = true)]
+async fn the_next_syncs_wait_once_for_the_silent_relays() {
+    AT_ONCE_IN_TESTS.set(6);
+    let (_dir, mut core, net) = setup_silent(0..6);
+    let mut after = sync(&mut core, &net, app_sync(&[10])).await.after_silence;
+    for n in 0..5 {
+        net.calls.lock().unwrap().clear();
+        let opts = SyncOptions {
+            after_silence: after,
+            ..app_sync(&[])
+        };
+        let start = Instant::now();
+        let report = sync(&mut core, &net, opts).await;
+        assert_eq!(start.elapsed(), SILENT_AFTER, "sync {n}");
+        assert!(report.polled_all_sessions, "{report:?}");
+        let dialled: HashSet<NodeId> = connects(&net.calls()).into_iter().collect();
+        assert_eq!(dialled.len(), NODES);
+        after = report.after_silence;
+    }
+}
+
+/// Mailboxes read only on relays standing in for responsibles that were not
+/// even dialled are not read: the window must not move past them.
+#[tokio::test(start_paused = true)]
+async fn a_stand_in_is_not_enough_while_a_responsible_was_not_dialled() {
+    let (_dir, mut core, net) = setup();
+    let boxes = core.watched_mailbox_groups(NOW).unwrap().sessions;
+    let m = boxes[0];
+    let real = load(&mut core).view.responsibles(&m, NOW);
+    let read = async |core: &mut Core, dialled: &[NodeId]| {
+        let state = load(core);
+        let until = Instant::now() + APP_SYNC;
+        let mut run = Run::new(core, &net, state, NOW, until, 0);
+        run.left_out.extend(&real);
+        run.dialed.extend(dialled);
+        run.fetch_stage(&[m], fetch::FetchKind::Sessions).await
+    };
+    assert!(!read(&mut core, &real[1..]).await);
+    assert!(read(&mut core, &real).await);
+}
+
+/// N3: told of no relay just proven alive, a sync does what it did before
+/// there was such a thing, whatever an outage left in the state: one relay
+/// at a time, those that failed lately last, and nobody left out.
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_sync_dials_one_relay_at_a_time() {
+    let (_dir, mut core, net) = setup_silent(0..4);
+    let mut state = load(&mut core);
+    state.note_down_failures((0..10).map(id_of), NOW);
+    state.save(&mut core).unwrap();
+    let report = sync(&mut core, &net, app_sync(&[])).await;
+    // The relay the mailboxes start with is the live one not noted, or the
+    // one the order of the state gives; a silent one takes all the time.
+    let calls = net.calls();
+    let first_answer = calls.iter().position(|c| !matches!(c, Call::Connect(_)));
+    let dialled = connects(&calls[..first_answer.unwrap_or(calls.len())]);
+    assert_eq!(dialled.len(), 1, "dialled at once: {dialled:?}");
+    assert!(report.after_silence.is_over());
 }
 
 /// Nobody answers: the connection is at fault, not the relays.
@@ -5944,7 +6100,9 @@ async fn silence_at_several_hours_is_a_failure() {
 async fn nothing_is_held_against_relays_when_none_answers() {
     let (_dir, mut core, net) = setup_silent(0..NODES);
     let report = sync(&mut core, &net, app_sync(&[10])).await;
-    assert!(!report.network_up && report.proven.is_empty());
+    assert!(!report.network_up);
+    // The next sync starts as this one did.
+    assert_eq!(report.after_silence, app_sync(&[10]).after_silence);
     assert!(load(&mut core).down_failed.is_empty());
 }
 
@@ -5958,7 +6116,7 @@ async fn slow_relays_are_not_silent_ones() {
             .insert(id_of(n), Duration::from_secs(secs));
     }
     let report = sync(&mut core, &net, app_sync(&[0])).await;
-    assert!(report.network_up && report.proven.is_empty());
+    assert!(report.network_up && report.after_silence.is_over());
     assert!(load(&mut core).down_failed.is_empty());
 }
 
@@ -5969,7 +6127,7 @@ async fn a_healthy_network_loses_no_relay_to_a_proven_one() {
     let mut other = setup();
     let report = sync(&mut core, &net, app_sync(&[10])).await;
     let usual = sync(&mut other.1, &other.2, app_sync(&[])).await;
-    assert!(report.proven.is_empty());
+    assert!(report.after_silence.is_over());
     assert_eq!(report.mailboxes_polled, usual.mailboxes_polled);
     // The same relays serve the same mailboxes.
     let served = |net: &Net| -> HashSet<NodeId> {
@@ -5983,21 +6141,21 @@ async fn a_healthy_network_loses_no_relay_to_a_proven_one() {
     assert_eq!(served(&net), served(&other.2));
 }
 
-/// Told nothing, short syncs that each end on a silent relay do not all
-/// start with the same one: they reach a live one in the end.
+/// Told nothing, short syncs that each end on a silent relay do not all end
+/// on the same one: every mailbox having a live responsible, they are all
+/// read in the end.
 #[tokio::test(start_paused = true)]
 async fn syncs_cut_by_a_silent_relay_converge() {
-    let (_dir, mut core, net) = setup_silent(0..9);
-    let first = |net: &Net| connects(&std::mem::take(&mut *net.calls.lock().unwrap()))[0];
-    let mut started = Vec::new();
-    for _ in 0..9 {
+    let (_dir, mut core, net) = setup_silent(0..4);
+    let mut ended_on = HashSet::new();
+    for _ in 0..5 {
         let report = sync(&mut core, &net, app_sync(&[])).await;
         if report.polled_all_sessions {
             return;
         }
-        started.push(first(&net));
-        let distinct: HashSet<_> = started.iter().collect();
-        assert_eq!(distinct.len(), started.len(), "the same relay again");
+        let calls = std::mem::take(&mut *net.calls.lock().unwrap());
+        let last = connects(&calls).pop().unwrap();
+        assert!(ended_on.insert(last), "the same relay again");
     }
-    panic!("never reached a live relay");
+    panic!("never read every mailbox");
 }
