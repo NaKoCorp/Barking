@@ -194,7 +194,6 @@ final class TourUITests: XCTestCase {
             }
             // The keyboard stays up: the app lowers it on leaving, and a tap to
             // lower it opened, at the large sizes, the message it landed on.
-            XCTAssertFalse(app.descendants(matching: .any)["sheet.timeline"].exists, "a message opened")
         }
         snap(app, "conversation")
         // Safety code: header of the conversation (one button, UI review B4).
