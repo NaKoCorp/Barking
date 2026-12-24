@@ -21,7 +21,7 @@ Pas encore. En attendant, l'app se compile depuis les sources sur un Mac avec Xc
 
 ### Discussions affiche « Aucun relais joignable. »
 
-Aucun relais n'a répondu lors de la dernière synchronisation. Vos messages ne sont pas perdus : ils attendent sur votre iPhone et partent dès qu'un relais répond. Vérifiez votre connexion, puis ouvrez l'onglet Réseau et touchez **Synchroniser**. Voir [Réseau](network.md).
+Aucun relais n'a répondu lors de la dernière synchronisation. Vos messages attendent sur votre iPhone et partent quand un relais répond. Celui qu'aucun relais n'accepte sous 7 jours environ expire : voir [Non distribué](#mon-message-indique-non-distribué). Vérifiez votre connexion, puis ouvrez l'onglet Réseau et touchez **Synchroniser**. Voir [Réseau](network.md).
 
 ### L'onglet Réseau affiche « Aucun relais »
 

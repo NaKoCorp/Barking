@@ -52,6 +52,31 @@ final class PendingModelTests: XCTestCase {
         XCTAssertEqual(m.messages.map(\.id), [2, 1, 3, 4], "nearest expiry first, the id breaks a tie")
     }
 
+    /// A message goes from the sky, the rows and the counts at once when its
+    /// lifetime ends, each in its turn, with nothing else to say so.
+    func testAnExpiryReadsAgain() async {
+        let d = FakeDevice()
+        d.pendingInfo = info([msg(1, expiresIn: 0), msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)])
+        let m = make(d)
+        let start = Date()
+        m.now = { [now] in now.addingTimeInterval(Date().timeIntervalSince(start)) }
+        await m.load()
+        XCTAssertEqual(m.nextExpiry, now)
+        let following = Task { await m.followExpiries() }
+        d.pendingInfo = info([msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)])
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(m.messages.count, 3, "never early")
+        try? await Task.sleep(for: .milliseconds(1_000))
+        XCTAssertEqual(m.messages.map(\.id), [2, 3])
+        d.pendingInfo = info([msg(3, expiresIn: 90_000)])
+        try? await Task.sleep(for: .milliseconds(1_000))
+        XCTAssertEqual(m.messages.map(\.id), [3])
+        XCTAssertEqual(m.packets?.messages.count, 1, "the sky's")
+        XCTAssertEqual(m.messagePackets, 1)
+        following.cancel()
+        await following.value
+    }
+
     func testWarnUnderADay() throws {
         let fr = try lang("fr"), en = try lang("en")
         func meta(_ expiresIn: UInt64, _ l: (bundle: Bundle, locale: Locale)) -> PendingModel.Meta {

@@ -85,6 +85,35 @@ final class NetworkSkyTests: XCTestCase {
         XCTAssertEqual(kinds(avoided)[.relayDown], 5)
     }
 
+    /// The page of one relay. A lit path says that this relay answers: none
+    /// to a relay the phone does not use, which it may never have asked.
+    func testTheSkyOfARelay() async {
+        let d = FakeDevice()
+        d.nodeList = nodes(1)
+        let m = model(d)
+        await m.syncNow()
+        XCTAssertEqual(m.state, .answered)
+
+        let used = m.sky(of: node(0, .new), unreachable: false)
+        XCTAssertEqual([kinds(used)[.relay], kinds(used)[.relayDown], kinds(used)[.ahead]], [4, nil, nil])
+        XCTAssertNotNil(kinds(used)[.route])
+        XCTAssertEqual(used.description(locale: en), "Your iPhone and 1 relay. The network answered at the last sync.")
+
+        let heardOf = m.sky(of: node(0, .new, inUse: false), unreachable: false)
+        XCTAssertEqual([kinds(heardOf)[.relay], kinds(heardOf)[.relayDown], kinds(heardOf)[.route], kinds(heardOf)[.ahead]],
+                       [nil, 4, nil, nil], "dim, and no path at all")
+        XCTAssertEqual(heardOf.description(locale: en),
+                       "Your iPhone and a relay it does not use. The network answered at the last sync.")
+        XCTAssertEqual(heardOf.description(locale: fr),
+                       "Ton iPhone et un relais qu’il n’utilise pas. Le réseau a répondu à la dernière synchro.")
+
+        let silent = m.sky(of: node(0, .new), unreachable: true)
+        XCTAssertEqual([kinds(silent)[.relay], kinds(silent)[.relayDown], kinds(silent)[.route]], [nil, 4, nil])
+        XCTAssertNotNil(kinds(silent)[.ahead])
+        XCTAssertEqual(silent.description(locale: en), "Your iPhone and 1 relay. This relay did not answer just now.")
+        XCTAssertEqual(silent.description(locale: fr), "Ton iPhone et 1 relais. Ce relais n’a pas répondu à l’instant.")
+    }
+
     /// The form alone tells how reliable a relay has been.
     func testEachReliabilityHasItsOwnStar() {
         let forms = nodes(5).map { Set(RelayStar.cells($0.reliability).map { SkyDrawing.Place(x: $0.x, y: $0.y) }) }
@@ -158,6 +187,8 @@ final class NetworkSkyTests: XCTestCase {
         XCTAssertEqual(NetworkSkyView.light(sky(4, syncing: true))?.paths.count, 4)
         let five = NetworkSky.make(nodes: [node(0, .avoided(until: t0, reason: .unreachable)), node(1)], pending: nil, up: true, syncing: true)
         XCTAssertEqual(NetworkSkyView.light(five)?.paths.count, 1, "not to an avoided relay")
+        XCTAssertNil(NetworkSkyView.light(.make(nodes: [node(0, inUse: false)], pending: nil, up: true, syncing: true)),
+                     "nor to one not in use")
     }
 
     func testTheLightMovesOneCellAStepOnThePath() throws {
@@ -273,6 +304,22 @@ final class NetworkSkyTests: XCTestCase {
         XCTAssertEqual(NetworkQueue(list, now: now.addingTimeInterval(120), locale: en).messages, 0)
     }
 
+    /// The last one expired and never left: the page says that nothing
+    /// waits, not that it went out.
+    func testTheCardAfterAnExpiryClaimsNoDeparture() {
+        for (locale, title) in [(en, "Nothing waits on this iPhone"), (fr, "Rien n’attend sur cet iPhone")] {
+            let queue = NetworkQueue(pending([msg(1, left: 60)]), now: now.addingTimeInterval(60), locale: locale)
+            XCTAssertTrue(queue.isEmpty)
+            XCTAssertEqual(queue.title(locale: locale), title)
+            XCTAssertTrue(queue.lines.isEmpty)
+        }
+        for language in ["en", "fr"] {
+            for gone in ["Everything has gone out.", "Nothing pending. Everything has gone out."] {
+                XCTAssertEqual(Bundle.strings(for: Locale(identifier: language)).localizedString(forKey: gone, value: "none", table: nil), "none")
+            }
+        }
+    }
+
     func testDurationsInDaysFromTwo() {
         func expires(_ left: UInt64, _ l: Locale) -> String {
             PendingModel.meta(for: PendingModel.Row(msg(1, left: left)), now: now, bundle: .strings(for: l), locale: l).expires
@@ -361,6 +408,39 @@ final class NetworkSkyTests: XCTestCase {
         await m.load()
         XCTAssertFalse(m.queueFailed)
         XCTAssertEqual(m.queue?.messages.count, 1)
+    }
+
+    /// What is still shown keeps its title when a later read fails.
+    func testAFailedReadKeepsTheCount() async {
+        let d = FakeDevice()
+        d.nodeList = nodes(1)
+        let m = model(d)
+        func title() -> String { m.title(of: m.queue.map { NetworkQueue($0, now: now, locale: en) }, locale: en) }
+        XCTAssertEqual(title(), "Reading what waits…")
+        d.deliveryError = BarkingError.Storage(detail: "locked")
+        await m.load()
+        XCTAssertEqual(title(), "What waits could not be read")
+        d.deliveryError = nil
+        d.pendingInfo = pending([msg(1), msg(2)])
+        await m.load()
+        XCTAssertEqual(title(), "2 messages waiting")
+        d.deliveryError = BarkingError.Storage(detail: "locked")
+        await m.load()
+        XCTAssertTrue(m.queueFailed)
+        XCTAssertEqual(title(), "2 messages waiting")
+    }
+
+    /// A delivery that moved reads what waits, and only that.
+    func testADeliveryReadsTheQueueAlone() async {
+        let d = FakeDevice()
+        d.nodeList = nodes(1)
+        let m = model(d)
+        await m.load()
+        d.nodeList = nodes(3)
+        d.pendingInfo = pending([msg(1)])
+        await m.loadQueue()
+        XCTAssertEqual(m.queue?.messages.count, 1)
+        XCTAssertEqual(m.inUse.count, 1)
     }
 
     /// The first read of a load ends after the whole of the next one.

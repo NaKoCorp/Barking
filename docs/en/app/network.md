@@ -18,10 +18,11 @@ Under it, a sentence says how the network is, with the time of the last sync:
 
 - **The network answers**, **Not synced yet** or **Syncing…**.
 - **No relay answers**: your messages wait on this iPhone, and Barking tries again on its own while the app is open.
+- **No relay in use**: the app knows some relays, but uses none of them yet. A sync may find one it can use.
 - **No relay**: add one, or restore those that came with the app. Until then, nothing can leave.
 - **Relays unavailable**: the app could not read its list of relays. Try again.
 
-**Sync now** runs a sync at once: it deposits what waits to leave, fetches what waits for you and sends the receipts. The app also syncs on its own while it is open. **Technical details**, at the bottom of the page, has the lines of the last sync you asked for and the date of the moderation list.
+**Sync now** runs a sync at once: it deposits what waits to leave, fetches what waits for you and sends the receipts. The app also syncs on its own while it is open. **Technical details**, at the bottom of the page, has the lines of the last sync run from this page, on opening it or with **Sync now**, and the date of the moderation list.
 
 ## Pending
 

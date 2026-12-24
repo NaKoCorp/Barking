@@ -155,7 +155,7 @@ struct FlowLayout: Layout {
 }
 
 /// A status as a glyph plus a word, never colour alone: reachable or
-/// verified ● `ok`; waiting or offline ○ `warnFg` (nothing is lost, so not
+/// verified ● `ok`; waiting or offline ○ `warnFg` (not a failure, so not
 /// red); checking ○ `fgSoft`; a threat or a wrong answer ✗ `danger`.
 struct StatusDot: View {
     enum State {

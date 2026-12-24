@@ -12,10 +12,12 @@ struct NetworkSky: Equatable {
     struct Star: Equatable {
         let name: String
         let reliability: Reliability
+        let inUse: Bool
 
-        /// The phone keeps away from it for now: no path to it.
-        var isAvoided: Bool {
-            if case .avoided = reliability { true } else { false }
+        /// None to a relay the phone does not use, nor to one it keeps away
+        /// from for now: a path would say that messages go through it.
+        var hasPath: Bool {
+            if case .avoided = reliability { false } else { inUse }
         }
     }
 
@@ -50,7 +52,7 @@ struct NetworkSky: Equatable {
     /// `pending`. `up`: whether the last sync reached the network, nil before
     /// the first. `lights`: false keeps the paths dim all the same.
     static func make(nodes: [NodeInfo]?, pending: PendingPackets?, up: Bool?, syncing: Bool, lights: Bool = true) -> NetworkSky {
-        let nodes = nodes.map { $0.map { Star(name: NodeLabels.name($0), reliability: $0.reliability) } }
+        let nodes = nodes.map { $0.map { Star(name: NodeLabels.name($0), reliability: $0.reliability, inUse: $0.inUse) } }
         let stars = Array((nodes ?? []).prefix(maxStars))
         let packets = pending.map { pending in
             Packets(own: pending.messages.reduce(0) { $0 + Int($1.packets) },
@@ -81,10 +83,14 @@ struct NetworkSky: Equatable {
             sentences.append(text("Your iPhone. Its relays could not be read yet."))
         } else if relays == 0 {
             sentences.append(text("Your iPhone, without a relay."))
+        } else if relays == 1, stars.first?.inUse == false {
+            sentences.append(text("Your iPhone and a relay it does not use."))
         } else {
             sentences.append(text("Your iPhone and \(relays) relays."))
         }
         switch reach {
+        // Alone and dark, though the network answered: this one did not.
+        case .answered where !lit: sentences.append(text("This relay did not answer just now."))
         case .answered: sentences.append(text("The network answered at the last sync."))
         case .silent: sentences.append(text("The network did not answer at the last sync."))
         case .unknown: sentences.append(text("Not synced yet."))

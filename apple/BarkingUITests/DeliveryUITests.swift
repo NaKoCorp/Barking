@@ -398,9 +398,10 @@ final class DeliveryUITests: XCTestCase {
         let row = app.buttons["network.pending"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(row.waitUntil({ $0.label == "Nothing waits on this iPhone" }), row.label)
-        XCTAssertTrue(app.staticTexts["Everything has gone out."].exists)
+        XCTAssertFalse(any(app, containing: "gone out").exists, "it may have expired or been cancelled")
         row.tap()
-        XCTAssertTrue(any(app, containing: "Nothing pending. Everything has gone out.").waitForExistence(timeout: 5))
+        XCTAssertTrue(any(app, containing: "Nothing pending.").waitForExistence(timeout: 5))
+        XCTAssertFalse(any(app, containing: "gone out").exists)
         XCTAssertFalse(app.buttons["pending.select"].exists)
         XCTAssertFalse(app.buttons["pending.cancelAll"].exists)
     }

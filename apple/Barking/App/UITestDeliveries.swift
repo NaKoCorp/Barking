@@ -53,6 +53,8 @@ import Foundation
 ///   syncs that reach the network (`up`) or not, at once or with
 ///   `-BarkingUITestSlowSync`. `unreadable`: neither the relays nor what
 ///   waits can be read. `stale`: the moderation bulletin is out of date.
+///   `known=1`: so many relays only heard of, not in use. `fails=8`: what
+///   waits can no longer be read eight seconds after the launch.
 ///
 /// - `-BarkingUITestRequests`: three contact requests, kept in memory:
 ///   “Alice” in the list (invited 2 h ago, 2 messages waiting), “Bob”,
@@ -362,9 +364,11 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     // MARK: The network (`-BarkingUITestNetwork`)
 
     struct Network {
-        var relays = 4, messages = 0, sync = 0
+        var relays = 4, known = 0, messages = 0, sync = 0
+        /// Seconds after the launch from which what waits cannot be read.
+        var fails: UInt64?
         var up = false, unreadable = false, stale = false
-        private let start = UInt64(Date().timeIntervalSince1970)
+        let start = UInt64(Date().timeIntervalSince1970)
         static let body = "Bring the blue bag, please."
 
         init(_ words: String) {
@@ -372,6 +376,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
                 let parts = word.split(separator: "="), n = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
                 switch parts.first {
                 case "relays": relays = n
+                case "known": known = n
+                case "fails": fails = UInt64(n)
                 case "messages": messages = n
                 case "sync": sync = n
                 case "up": up = true
@@ -386,13 +392,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             let hosts = [("OVH SAS", "FR"), ("Hetzner Online GmbH", "DE"), ("netcup GmbH", "DE"), ("", ""),
                          ("Scaleway", "FR"), ("Infomaniak Network SA", "CH")]
             let kinds: [Reliability] = [.good, .fair, .new, .weak, .good, .avoided(until: start + 7 * 86_400, reason: .unreachable)]
-            return (0..<relays).map { i in
+            return (0..<relays + known).map { i in
                 let (host, country) = hosts[i % hosts.count]
-                let kind = kinds[i % kinds.count]
+                // One only heard of was never asked anything.
+                let inUse = i < relays, kind = inUse ? kinds[i % kinds.count] : .new
                 let letter = Character(UnicodeScalar(UInt8(65 + i % 26)))
                 return NodeInfo(id: String(repeating: letter, count: 6) + String(repeating: "A", count: 43) + "X4Q",
                                 addr: "203.0.113.\(i + 1):7700", reliability: kind, score: 0, manual: false, fromCard: false,
-                                lastSeen: start - 3_600, latencyMs: kind == .new ? nil : UInt32(38 + 40 * i), inUse: true,
+                                lastSeen: inUse ? start - 3_600 : 0, latencyMs: kind == .new ? nil : UInt32(38 + 40 * i), inUse: inUse,
                                 origin: host.isEmpty ? nil : OriginView(asn: 64500, asName: host, country: country, verdict: .matches),
                                 mySubscriptions: 0, kind: .discovered)
             }
@@ -690,7 +697,12 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// its two devices), and the sync section has one card update for Sam,
     /// so that "Pending" has both sections. The total follows.
     func pendingPackets() throws -> PendingPackets {
-        if let network { return try network.read(network.pending) }
+        if let network {
+            if let fails = network.fails, UInt64(Date().timeIntervalSince1970) >= network.start + fails {
+                throw BarkingError.Storage(detail: "locked")
+            }
+            return try network.read(network.pending)
+        }
         var p = try device.pendingPackets()
         guard seed != nil else { return p }
         var packets = Int(p.packets)

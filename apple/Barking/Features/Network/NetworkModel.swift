@@ -136,7 +136,9 @@ final class NetworkModel {
     }
 
     /// One relay alone, without what waits. Its path is dim when it did not
-    /// answer just now, whatever the last sync said of the network.
+    /// answer just now, whatever the last sync said of the network, and
+    /// there is none to a relay not in use: this iPhone may never have asked
+    /// it anything.
     func sky(of node: NodeInfo, unreachable: Bool) -> NetworkSky {
         .make(nodes: [node], pending: nil, up: internetReachable, syncing: isSyncing, lights: !unreachable)
     }
@@ -190,12 +192,7 @@ final class NetworkModel {
                 if isNewest(what, turn) { keep(value) }
             } catch { failed = true }
         }
-        do {
-            let packets = try await core.pendingPackets()
-            if isNewest(.queue, turn) { (queue, queueFailed) = (packets, false) }
-        } catch {
-            if isNewest(.queue, turn) { queueFailed = true }
-        }
+        await readQueue(turn)
         await read(.count) { try await core.pendingCount() } _: { pending = $0 }
         await read(.nodes) { try await core.nodes() } _: { nodes in
             inUse = Self.sorted(nodes.filter(\.inUse))
@@ -206,6 +203,29 @@ final class NetworkModel {
         await read(.dismissed) { try await core.dismissedDefaultsCount() } _: { dismissedDefaults = $0 }
         await read(.moderation) { try await core.moderationStatus() } _: { moderation = $0 }
         if isNewest(.outcome, turn) { loadFailed = failed }
+    }
+
+    /// What waits alone: a delivery that moved does not touch the relays.
+    func loadQueue() async {
+        loads += 1
+        await readQueue(loads)
+    }
+
+    private func readQueue(_ turn: Int) async {
+        do {
+            let packets = try await core.pendingPackets()
+            if isNewest(.queue, turn) { (queue, queueFailed) = (packets, false) }
+        } catch {
+            if isNewest(.queue, turn) { queueFailed = true }
+        }
+    }
+
+    /// The title over `queue`. Never "nothing" before what waits was read,
+    /// and a later read that fails does not hide what is still shown.
+    func title(of queue: NetworkQueue?, locale: Locale) -> String {
+        if let queue { return queue.title(locale: locale) }
+        let key: String.LocalizationValue = queueFailed ? "What waits could not be read" : "Reading what waits…"
+        return String(localized: key, bundle: .strings(for: locale), locale: locale)
     }
 
     private func isNewest(_ what: Read, _ turn: Int) -> Bool {

@@ -164,7 +164,7 @@ private struct NetworkPlaces {
 
     /// The row of each relay.
     let rows: [Int]
-    /// Of each relay, nil for one avoided.
+    /// Of each relay, nil for one avoided or not in use.
     let paths: [[SkyDrawing.Place]?]
     /// The packets, by their top left cell: mine first, the closest to the
     /// iPhone.
@@ -174,7 +174,7 @@ private struct NetworkPlaces {
         let top = Self.middle - (max(0, sky.stars.count - 1) * Self.step + 1) / 2
         rows = sky.stars.indices.map { top + $0 * Self.step }
         paths = zip(sky.stars, rows).map { star, row in
-            guard !star.isAvoided else { return nil }
+            guard star.hasPath else { return nil }
             // A cell of air around each shape.
             return SkyDrawing.line(from: .init(x: Self.phone, y: Self.middle), to: .init(x: Self.star, y: row))
                 .filter { $0.x > Self.phone + 2 && $0.x < Self.star - 3 }
@@ -198,7 +198,7 @@ extension SkyDrawing {
         for path in places.paths { put(path ?? [], sky.lit ? .route : .ahead) }
         for (star, row) in zip(sky.stars, places.rows) {
             put(RelayStar.cells(star.reliability).map { .init(x: NetworkPlaces.star + $0.x, y: row + $0.y) },
-                sky.lit && !star.isAvoided ? .relay : .relayDown)
+                sky.lit && star.hasPath ? .relay : .relayDown)
         }
         let square = (-1...1).flatMap { y in (-1...1).map { Place(x: NetworkPlaces.phone + $0, y: NetworkPlaces.middle + y) } }
         put(square, .phone)

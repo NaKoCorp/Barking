@@ -336,7 +336,7 @@ public struct SyncOutcome: Sendable, Equatable {
         let sent = Int(s.sent)
         let result = s.networkUp
             ? "internet: \(received) messages received, \(sent) sent"
-            : "internet: network unreachable, nothing is lost"
+            : "internet: network unreachable"
         return SyncOutcome(networkUp: s.networkUp, received: received, sent: sent,
                            lines: ["$ barking sync", result], items: Int(s.itemsReceived),
                            deliveryChanges: s.deliveryChanges,

@@ -228,8 +228,8 @@
 "See all ›" = "See all ›";
 "Opens what waits." = "Opens what waits.";
 "Nothing waits on this iPhone" = "Nothing waits on this iPhone";
-"Everything has gone out." = "Everything has gone out.";
 "What waits could not be read" = "What waits could not be read";
+"Not up to date: the last read failed." = "Not up to date: the last read failed.";
 "Reading what waits…" = "Reading what waits…";
 "waiting for %@" = "waiting for %@";
 "expired" = "expired";
@@ -239,6 +239,8 @@
 "Collapsed" = "Collapsed";
 "waiting" = "waiting";
 "Your iPhone, without a relay." = "Your iPhone, without a relay.";
+"Your iPhone and a relay it does not use." = "Your iPhone and a relay it does not use.";
+"This relay did not answer just now." = "This relay did not answer just now.";
 "Your iPhone. Its relays could not be read yet." = "Your iPhone. Its relays could not be read yet.";
 "The network answered at the last sync." = "The network answered at the last sync.";
 "The network did not answer at the last sync." = "The network did not answer at the last sync.";

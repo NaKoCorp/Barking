@@ -100,6 +100,7 @@ struct PendingView: View {
                 await model.load()
                 for await change in changes { await model.apply(change) }
             }
+            .task(id: model.nextExpiry) { await model.followExpiries() }
     }
 
     private var dialogShown: Binding<Bool> {
@@ -162,10 +163,8 @@ struct PendingContent: View {
 
     @ViewBuilder private var sections: some View {
         // The list may have changed here first: its packets, not the page's.
-        TimelineView(.everyMinute) { context in
-            NetworkSkyView(sky: network.sky(waiting: model.packets?.alive(at: context.date)))
-        }
-        .plain(listed)
+        NetworkSkyView(sky: network.sky(waiting: model.packets))
+            .plain(listed)
         if let notice = model.notice {
             noticeBanner(notice).plain(listed).padding(.bottom, Space.s3)
         }
@@ -274,7 +273,7 @@ struct PendingContent: View {
     private var emptyState: some View {
         VStack(spacing: Space.s3) {
             PixelIcon("check").foregroundStyle(Color.ok)
-            Text("Nothing pending. Everything has gone out.")
+            Text("Nothing pending.")
                 .font(.bBodySmall).foregroundStyle(Color.fgMuted).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -380,7 +379,8 @@ struct ExpiryText: View {
         let since = Text(verbatim: since + " · ")
         Group {
             if warn {
-                since + (Text(Image.pixel("warning", size: .small)).baselineOffset(-1) + Text(verbatim: " " + expires))
+                // A no-break space: the triangle stays with its words.
+                since + (Text(Image.pixel("warning", size: .small)).baselineOffset(-1) + Text(verbatim: "\u{00A0}" + expires))
                     .foregroundStyle(Color.warnFg)
             } else {
                 since + Text(verbatim: expires)

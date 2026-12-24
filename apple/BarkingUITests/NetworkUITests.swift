@@ -66,6 +66,26 @@ final class NetworkUITests: XCTestCase {
         XCTAssertTrue(app.textFields["relay.id"].waitForExistence(timeout: 5))
     }
 
+    /// Some are known and none is in use: a sync is still offered, and the
+    /// page of such a relay does not show it as one that answers.
+    func testNoRelayInUse() throws {
+        let app = open("relays=0,known=2,up")
+        XCTAssertTrue(app.staticTexts["network.state"].waitUntil({ $0.exists && $0.label == "No relay in use" }))
+        XCTAssertTrue(app.buttons["Sync now"].exists)
+        openKnownRelay(app)
+        let sky = app.images["network.sky"]
+        XCTAssertTrue(sky.waitUntil({ $0.exists && ($0.value as? String ?? "").contains("a relay it does not use") }))
+    }
+
+    private func openKnownRelay(_ app: XCUIApplication) {
+        let others = app.buttons["network.others"]
+        for _ in 0..<8 where !(others.exists && others.isHittable) { app.swipeUp(velocity: .slow) }
+        others.tap()
+        let relay = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'node.'")).firstMatch
+        XCTAssertTrue(relay.waitForExistence(timeout: 5))
+        relay.tap()
+    }
+
     /// Nothing read: neither "No relay" nor "nothing waits".
     func testUnreadable() throws {
         let app = open("unreadable,up")
@@ -110,13 +130,20 @@ final class NetworkUITests: XCTestCase {
             ("syncing", "relays=4,messages=1,up", ["-BarkingUITestSlowSync", "60", "-BarkingUITestKeepAnimations"]),
             ("no-relay", "relays=0,messages=1", []), ("unreadable", "unreadable,up", []),
             ("30-packets", "relays=4,messages=27,sync=3,up", []), ("1-relay", "relays=1,up", []),
-            ("12-relays-stale", "relays=12,messages=3,up,stale", []),
+            ("12-relays-stale", "relays=12,messages=3,up,stale", []), ("empty", "relays=4,up", []),
+            ("none-in-use", "relays=0,known=2,up", []), ("known", "relays=2,known=1,up", []),
+            ("read-failed", "relays=4,messages=2,sync=1,up,fails=8", []),
         ]
         let asked = env["BARKING_NETWORK_SHOTS_STATES"]?.split(separator: ",").map(String.init)
         for (state, network, extra) in states where asked?.contains(state) ?? true {
             let app = open(network, language: language, extra: size + dark + extra)
             XCTAssertTrue(app.staticTexts["network.state"].waitForExistence(timeout: 10))
             RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            if ["read-failed", "unreachable"].contains(state) {
+                if state == "read-failed" { RunLoop.current.run(until: Date().addingTimeInterval(8)) }
+                app.buttons[language == "fr" ? "Synchroniser" : "Sync now"].tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
             var n = 0
             func save(_ label: String) throws {
                 try app.screenshot().pngRepresentation
@@ -125,18 +152,23 @@ final class NetworkUITests: XCTestCase {
             try save("1")
             let pages = size.isEmpty ? 3 : 7
             let details = app.buttons["network.details"]
-            while n < pages, ["reachable", "12-relays-stale", "unreadable", "no-relay"].contains(state) {
-                if details.exists, details.isHittable { details.tap() }
+            while n < pages, ["reachable", "unreachable", "12-relays-stale", "unreadable", "no-relay", "none-in-use", "read-failed"].contains(state) {
+                if details.exists, details.isHittable, ["Collapsed", "Replié"].contains(details.value as? String) { details.tap() }
                 app.swipeUp(velocity: .slow)
                 n += 1
                 try save("\(n + 1)")
             }
-            if state == "reachable" || state == "30-packets" {
+            if ["reachable", "30-packets", "empty"].contains(state) {
                 for _ in 0..<(pages + 1) { app.swipeDown(velocity: .fast) }
                 app.buttons["network.pending"].tap()
                 RunLoop.current.run(until: Date().addingTimeInterval(1))
                 try save("pending")
                 app.navigationBars.buttons.firstMatch.tap()
+            }
+            if state == "known" {
+                openKnownRelay(app)
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                try save("relay")
             }
             if state == "reachable" {
                 let relay = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'node.'")).firstMatch

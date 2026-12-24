@@ -3,7 +3,6 @@
 "%@ %@: peak %@ MB, %llu ms" = "%@ %@ : pic %@ Mo, %llu ms";
 "%@'s key changed." = "La clé de %@ a changé";
 "%lld of 8 devices" = "%lld appareils sur 8";
-"%lld packets pending" = "%lld paquets en attente";
 "%lld unread" = "%lld non lus";
 "+ Add a relay" = "+ Ajouter un relais";
 "24 words. They alone let you recover your identity on a new phone." = "24 mots. Eux seuls permettent de retrouver ton identité sur un nouveau téléphone.";
@@ -453,7 +452,7 @@
 "Only your messages. Sync packets stay." = "Seulement tes messages. Les paquets de synchronisation restent.";
 "Select all" = "Tout sélectionner";
 "Select messages to delete." = "Sélectionne des messages à supprimer.";
-"Nothing pending. Everything has gone out." = "Rien en attente. Tout est parti.";
+"Nothing pending." = "Rien en attente.";
 
 /* Verify after adding, and the unverified warning in a conversation. */
 "%@ is not verified." = "Le contact %@ n’est pas vérifié";
@@ -1393,8 +1392,8 @@
 "See all ›" = "Tout voir ›";
 "Opens what waits." = "Ouvre ce qui attend.";
 "Nothing waits on this iPhone" = "Rien n’attend sur cet iPhone";
-"Everything has gone out." = "Tout est parti.";
 "What waits could not be read" = "Impossible de lire ce qui attend";
+"Not up to date: the last read failed." = "Pas à jour : la dernière lecture a échoué.";
 "Reading what waits…" = "Lecture de ce qui attend…";
 "waiting for %@" = "attend depuis %@";
 "expired" = "expiré";
@@ -1404,6 +1403,8 @@
 "Collapsed" = "Replié";
 "waiting" = "en attente";
 "Your iPhone, without a relay." = "Ton iPhone, sans relais.";
+"Your iPhone and a relay it does not use." = "Ton iPhone et un relais qu’il n’utilise pas.";
+"This relay did not answer just now." = "Ce relais n’a pas répondu à l’instant.";
 "Your iPhone. Its relays could not be read yet." = "Ton iPhone. Ses relais n’ont pas encore pu être lus.";
 "The network answered at the last sync." = "Le réseau a répondu à la dernière synchro.";
 "The network did not answer at the last sync." = "Le réseau n’a pas répondu à la dernière synchro.";

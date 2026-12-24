@@ -18,10 +18,11 @@ Dessous, une phrase dit comment va le réseau, avec l'heure de la dernière sync
 
 - **Le réseau répond**, **Pas encore synchronisé** ou **Synchronisation…**.
 - **Aucun relais ne répond** : vos messages attendent sur cet iPhone, et Barking réessaie seul tant que l'app est ouverte.
+- **Aucun relais utilisé** : l'app connaît des relais, mais n'en utilise encore aucun. Une synchronisation peut en trouver un qui lui convienne.
 - **Aucun relais** : ajoutez-en un, ou rétablissez ceux fournis avec l'app. D'ici là, rien ne peut partir.
 - **Relais indisponibles** : l'app n'a pas pu lire sa liste de relais. Réessayez.
 
-**Synchroniser** lance une synchronisation tout de suite : l'app dépose ce qui attend de partir, relève ce qui vous attend et envoie les accusés de réception. Elle se synchronise aussi d'elle-même tant qu'elle est ouverte. **Détails techniques**, en bas de la page, contient les lignes de la dernière synchronisation que vous avez demandée et la date de la liste de modération.
+**Synchroniser** lance une synchronisation tout de suite : l'app dépose ce qui attend de partir, relève ce qui vous attend et envoie les accusés de réception. Elle se synchronise aussi d'elle-même tant qu'elle est ouverte. **Détails techniques**, en bas de la page, contient les lignes de la dernière synchronisation lancée depuis cette page, à son ouverture ou avec **Synchroniser**, et la date de la liste de modération.
 
 ## En attente
 

@@ -9,7 +9,7 @@ final class NetworkModelTests: XCTestCase {
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await m.syncNow()
-        XCTAssertEqual(m.terminal, ["$ barking sync", "internet: network unreachable, nothing is lost"])
+        XCTAssertEqual(m.terminal, ["$ barking sync", "internet: network unreachable"])
         XCTAssertEqual(m.internetReachable, false)
     }
 

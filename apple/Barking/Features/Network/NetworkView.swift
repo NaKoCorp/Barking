@@ -100,8 +100,8 @@ struct NetworkView: View {
                     for await change in changes {
                         switch change {
                         case .syncStarted: await model.syncStarted()
-                        // Anything but a delivery state can move the queue or the relays.
-                        case .delivery: continue
+                        // A part of a message left for a device: said under its name.
+                        case .delivery: await model.loadQueue()
                         default: await model.load()
                         }
                     }
@@ -219,14 +219,10 @@ struct NetworkView: View {
                         queueTitle(queue).contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: queueName(queue)))
+                    .accessibilityLabel(Text(verbatim: model.title(of: queue, locale: locale)))
                     .accessibilityHint(Text("Opens what waits."))
                     .accessibilityIdentifier("network.pending")
                     if let queue {
-                        if queue.isEmpty {
-                            Text("Everything has gone out.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
                         ForEach(queue.lines) { line in
                             separator
                             WaitingLine(line: line).padding(.vertical, Space.s3)
@@ -240,26 +236,34 @@ struct NetworkView: View {
                         }
                     }
                     if model.queueFailed {
+                        if let queue {
+                            separator.padding(.top, queue.syncPackets > 0 ? Space.s3 : 0)
+                            Text("Not up to date: the last read failed.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, Space.s3)
+                                .accessibilityIdentifier("network.pending.failed")
+                        }
                         TextLink("Try again") { Task { await model.load() } }
                             .accessibilityIdentifier("network.pending.retry")
                     }
                 }
                 // The title is 44 pt high, the last line has room of its own.
                 .padding(.top, -Space.s2)
-                .padding(.bottom, model.queueFailed || queue.map { $0.syncPackets == 0 && !$0.lines.isEmpty } == true ? -Space.s3 : 0)
+                .padding(.bottom, bottomTrim(queue))
             }
         }
     }
 
-    /// Never "nothing" before what waits was read.
-    private func queueName(_ queue: NetworkQueue?) -> String {
-        if let queue, !model.queueFailed { return queue.title(locale: locale) }
-        let key: String.LocalizationValue = model.queueFailed ? "What waits could not be read" : "Reading what waits…"
-        return String(localized: key, bundle: .strings(for: locale), locale: locale)
+    /// What the last thing on the card has under it already: the title alone
+    /// as above it, a message or "Try again" a little more.
+    private func bottomTrim(_ queue: NetworkQueue?) -> CGFloat {
+        if model.queueFailed { return -Space.s3 }
+        guard let queue, !queue.isEmpty else { return -Space.s2 }
+        return queue.syncPackets == 0 ? -Space.s3 : 0
     }
 
     private func queueTitle(_ queue: NetworkQueue?) -> some View {
-        let name = Text(verbatim: queueName(queue)).font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
+        let name = Text(verbatim: model.title(of: queue, locale: locale)).font(BarkingFont.mono(.subheadline, size: 14, weight: .semibold))
             .foregroundStyle(Color.fg).multilineTextAlignment(.leading)
         let all = Text("See all ›").font(BarkingFont.mono(.footnote, size: 13, weight: .medium)).foregroundStyle(Color.accent)
         return Group {

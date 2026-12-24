@@ -180,7 +180,7 @@ final class PendingModel {
     var total: Int { messagePackets + syncPackets }
     var selectionCount: Int { selection.count }
 
-    /// "Nothing pending. Everything has gone out."
+    /// "Nothing pending.": what left, expired or was cancelled is not told apart.
     var isEmpty: Bool { messages.isEmpty && sync.isEmpty }
     /// Only sync packets wait: "None of your messages are waiting."
     var syncOnly: Bool { messages.isEmpty && !sync.isEmpty }
@@ -219,6 +219,19 @@ final class PendingModel {
             // A failed refresh keeps what the screen shows, and says so.
             if phase != .loaded { phase = .failed }
             readFailed = true
+        }
+    }
+
+    /// The next lifetime to end: the screen follows it (`followExpiries`).
+    var nextExpiry: Date? { messages.first?.expiresAt }
+
+    /// Reads again each time a lifetime ends, so that the message leaves the
+    /// sky, the rows and the counts together. The core drops it the second
+    /// after its expiry.
+    func followExpiries() async {
+        while let due = messages.map({ $0.expiresAt.addingTimeInterval(1) }).filter({ $0 > now() }).min() {
+            do { try await Task.sleep(for: .seconds(due.timeIntervalSince(now()))) } catch { return }
+            await load()
         }
     }
 

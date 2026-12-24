@@ -1040,7 +1040,7 @@ final class LocalizationTests: XCTestCase {
             "Couldn’t read the list. Your messages are unchanged.": "Impossible de lire la liste. Tes messages n’ont pas changé.",
             "Select all": "Tout sélectionner", "Cancel all · %lld": "Tout annuler · %lld",
             "Select messages to delete.": "Sélectionne des messages à supprimer.",
-            "Nothing pending. Everything has gone out.": "Rien en attente. Tout est parti.",
+            "Nothing pending.": "Rien en attente.",
             "None of your messages are waiting.": "Aucun de tes messages n’attend.",
             "Only your messages. Sync packets stay.": "Seulement tes messages. Les paquets de synchronisation restent.",
         ]

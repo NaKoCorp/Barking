@@ -302,7 +302,7 @@ final class CoreServiceTests: XCTestCase {
         device.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let core = CoreService(device: device, runner: DirectRunner())
         let down = await core.sync(reason: .pull)
-        XCTAssertEqual(down.lines, ["$ barking sync", "internet: network unreachable, nothing is lost"])
+        XCTAssertEqual(down.lines, ["$ barking sync", "internet: network unreachable"])
         XCTAssertFalse(down.networkUp)
         let newMessages = (0..<3).map { NewMessage(contact: "c", name: "n", text: "t\($0)") }
         device.summary = SyncSummary(itemsReceived: 3, sent: 1, newMessages: newMessages, networkUp: true, error: nil)
