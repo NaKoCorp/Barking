@@ -41,7 +41,8 @@ pub use slot::{MAX_SLOT_BYTES, MAX_SLOT_PART, PutSlot, SlotPart, SlotRead};
 /// and the node serves the moderation bulletin (`Request::Bulletin`).
 /// 9: admission (spec §8): `Deposit` and `Store` carry an admission proof,
 /// and the node relays `Request::Issue` to a gate.
-pub const PROTOCOL_VERSION: u16 = 9;
+/// 10: the node serves the signed relay lists (`Request::RelayList`).
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Message lifetime a protocol 4 node accepts: 7 days. Fixed by the
 /// protocol, not by the client's `DEFAULT_TTL_SECS`: shortening the client

@@ -62,6 +62,7 @@ use crate::msg::{
     Request, Response,
 };
 use crate::push::{OwnerProof, Subscription, subscription_hash};
+use crate::relay_list::{MAX_LIST_BYTES, SignerId};
 use crate::slot::{self, PutSlot, SlotPart, SlotRead, part_fits};
 use crate::{NodeId, PROTOCOL_VERSION, max_expiry_secs, pow, tls};
 
@@ -851,6 +852,29 @@ impl Session {
             if part >= parts {
                 return Ok(Some(bytes));
             }
+        }
+    }
+
+    /// True if the node understands `RelayList` (protocol 10).
+    pub fn relay_list_supported(&self) -> bool {
+        self.peer_version >= 10
+    }
+
+    /// The relay list file of `signer` the node holds, if its `seq` is above
+    /// `have`; unchecked: the caller verifies it. `None` too if the node
+    /// speaks a protocol older than 10 (nothing is sent). A file over
+    /// `MAX_LIST_BYTES` is a protocol error.
+    pub async fn relay_list(&self, signer: SignerId, have: u64) -> Result<Option<Vec<u8>>> {
+        if !self.relay_list_supported() {
+            return Ok(None);
+        }
+        match self.request(&Request::RelayList { signer, have }).await? {
+            Response::RelayList(Some(bytes)) if bytes.len() > MAX_LIST_BYTES => {
+                Err(ClientError::Protocol("relay list too large"))
+            }
+            Response::RelayList(list) => Ok(list),
+            Response::Error(r) => Err(ClientError::Refused(r)),
+            _ => Err(ClientError::Protocol("unexpected response to RelayList")),
         }
     }
 

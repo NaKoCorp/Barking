@@ -8,6 +8,7 @@ use crate::{
     node_id::NodeId,
     push::{OwnerProof, Subscription},
     record::NodeRecord,
+    relay_list::SignerId,
 };
 
 /// Pickup cursors: packets first (cursor = their sequence number,
@@ -189,6 +190,12 @@ pub enum Request {
     /// The public day keys a gate holds (protocol 9), asked of the gate
     /// itself by the site's build (`barking gate-keys`).
     GateKeys,
+    /// The signed relay list of `signer` the node holds, if its `seq` is
+    /// above `have` (protocol 10). Served from memory, never logged.
+    RelayList {
+        signer: SignerId,
+        have: u64,
+    },
 }
 
 /// Largest sealed issuance request (`Request::Issue`): a full batch of
@@ -300,6 +307,10 @@ pub enum Response {
     },
     /// Answer to `Request::GateKeys` (protocol 9), sorted by day.
     GateKeys(Vec<GateDayKey>),
+    /// Answer to `Request::RelayList` (protocol 10): the list file, at most
+    /// `relay_list::MAX_LIST_BYTES`; `None` when the node holds nothing
+    /// with a `seq` above `have`.
+    RelayList(Option<Vec<u8>>),
 }
 
 /// How full a resource is, coarsely: exact figures stay private.
@@ -524,6 +535,10 @@ mod tests {
             pow: 8,
         });
         rt(Request::GateKeys);
+        rt(Request::RelayList {
+            signer: [9; 8],
+            have: 12,
+        });
         rt(Request::Fetch {
             mailboxes: vec![MailboxId([3; 16])],
             cursor: Some(7),
@@ -607,6 +622,8 @@ mod tests {
             day: 20_800,
             n: vec![2; 256],
         }]));
+        rt(Response::RelayList(None));
+        rt(Response::RelayList(Some(vec![3; 40])));
         rt(Response::Error(ErrorReason::NotAdmitted));
         rt(Response::Hello {
             version: 0,
@@ -846,6 +863,32 @@ mod tests {
         .unwrap()[0];
         let report = postcard::to_allocvec(&Response::Info(report_none())).unwrap()[0];
         assert_eq!(report, holdings + 1);
+    }
+
+    #[test]
+    fn relay_list_variants_are_last() {
+        let req = |r: &Request| postcard::to_allocvec(r).unwrap();
+        let resp = |r: &Response| postcard::to_allocvec(r).unwrap();
+        // Protocols 8 and 9: frozen.
+        assert_eq!(req(&Request::Bulletin { have: 1, part: 2 }), [18, 1, 2]);
+        let issue = Request::Issue {
+            gate: NodeId([0; 32]),
+            sealed: vec![],
+            pow: 0,
+        };
+        assert_eq!(req(&issue)[0], 19);
+        assert_eq!(req(&Request::GateKeys), [20]);
+        assert_eq!(resp(&Response::Bulletin(None)), [12, 0]);
+        assert_eq!(resp(&Response::Issued { sealed: vec![] }), [13, 0]);
+        assert_eq!(resp(&Response::GateKeys(vec![])), [14, 0]);
+        // Protocol 10: appended.
+        let list = Request::RelayList {
+            signer: [7; 8],
+            have: 5,
+        };
+        assert_eq!(req(&list), [21, 7, 7, 7, 7, 7, 7, 7, 7, 5]);
+        assert_eq!(resp(&Response::RelayList(None)), [15, 0]);
+        assert_eq!(resp(&Response::RelayList(Some(vec![4]))), [15, 1, 1, 4]);
     }
 
     #[test]

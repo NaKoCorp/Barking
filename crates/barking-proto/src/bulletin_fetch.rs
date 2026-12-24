@@ -32,15 +32,15 @@ const USER_AGENT: &str = "barking-bulletin";
 pub enum FetchError {
     #[error("not an https URL")]
     NotHttps,
-    #[error("bulletin unreachable")]
+    #[error("file unreachable")]
     Unreachable,
-    #[error("bulletin answered HTTP {0}")]
+    #[error("file answered HTTP {0}")]
     Status(u16),
-    #[error("bulletin too large")]
+    #[error("file too large")]
     TooLarge,
     /// A 200 with no body: a CDN edge can serve one for a while after a
     /// deploy.
-    #[error("bulletin empty")]
+    #[error("file empty")]
     Empty,
 }
 

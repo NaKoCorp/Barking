@@ -10,6 +10,7 @@ pub mod limits;
 pub mod logging;
 pub mod moderation;
 pub mod origin;
+pub mod relay_lists;
 pub mod rules;
 pub mod server;
 pub mod store;

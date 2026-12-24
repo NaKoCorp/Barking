@@ -3,17 +3,20 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use barking_dht::{BootstrapEntry, parse_bootstrap};
 use barking_proto::NodeId;
 use barking_proto::chunk::MAX_CHUNK_BYTES;
 use barking_proto::pow::{DEFAULT_POW_BITS, MAX_POW_BITS};
 use barking_proto::push::RelayRef;
+use barking_proto::relay_list::{SIGNERS, Signer};
 use barking_proto::routable;
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::Deserialize;
 
 use crate::limits::{ChunkLimits, LimitConfig};
+use crate::relay_lists::RelayLists;
 use crate::rules::Policy;
 use crate::server::{
     self, DEFAULT_MAX_DB_JOBS, DEFAULT_MAX_RESPONSE_BYTES_IN_FLIGHT,
@@ -223,6 +226,36 @@ impl Default for ModerationConfig {
     }
 }
 
+/// `[relay_lists]` section: the signed relay lists the node serves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayListsConfig {
+    /// Each fetched every hour; absent: the URLs of the signers this
+    /// version trusts (`relay_list::SIGNERS`); empty: no fetch, nothing
+    /// served.
+    pub urls: Option<Vec<String>>,
+}
+
+impl RelayListsConfig {
+    /// The keys to trust and the URLs to fetch. Both empty when the section
+    /// turns the lists off, or when there is no signer: no list could be
+    /// accepted.
+    fn resolve(&self, signers: &[Signer]) -> (Vec<VerifyingKey>, Vec<String>) {
+        let keys: Vec<_> = signers
+            .iter()
+            .filter_map(|s| VerifyingKey::from_bytes(&s.key).ok())
+            .collect();
+        let urls = self.urls.clone().unwrap_or_else(|| {
+            let urls = signers.iter().flat_map(|s| s.urls);
+            urls.map(|u| u.to_string()).collect()
+        });
+        if keys.is_empty() || urls.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        (keys, urls)
+    }
+}
+
 /// The address rules of a subscription's relay (`RelayRef::well_formed`):
 /// a DNS name, or a routable IP literal; a private IP literal too with
 /// `dht.allow_private_addrs`, as for wake-ups.
@@ -290,6 +323,8 @@ pub struct Config {
     pub wake: WakeConfig,
     /// Moderation bulletin served to clients.
     pub moderation: ModerationConfig,
+    /// Signed relay lists served to clients.
+    pub relay_lists: RelayListsConfig,
     /// Public self-report of the node.
     pub info: InfoConfig,
     /// `[dht]` present without `public_addr`: table disabled, to be reported
@@ -327,6 +362,7 @@ impl Default for Config {
             dht: None,
             wake: WakeConfig::default(),
             moderation: ModerationConfig::default(),
+            relay_lists: RelayListsConfig::default(),
             info: InfoConfig::default(),
             dht_without_public_addr: false,
         }
@@ -500,6 +536,9 @@ impl Config {
         cfg.probe_relays = self.info.probe_relays.clone();
         let url = self.moderation.bulletin_url.trim();
         cfg.bulletin_url = (!url.is_empty()).then(|| url.to_string());
+        let (keys, urls) = self.relay_lists.resolve(SIGNERS);
+        cfg.relay_lists = Arc::new(RelayLists::new(keys));
+        cfg.relay_list_urls = urls;
         cfg.max_response_bytes_in_flight = self.max_response_bytes_in_flight;
         cfg.max_response_bytes_per_ip = self.max_response_bytes_per_ip;
         cfg.max_db_jobs = self.max_db_jobs;
@@ -552,6 +591,42 @@ mod tests {
         );
         assert_eq!(url("[moderation]\nbulletin_url = \"\"\n"), None);
         assert!(Config::parse("[moderation]\nurl = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn relay_lists_urls_absent_and_empty() {
+        let key = SigningKey::from_bytes(&[4; 32]).verifying_key();
+        let signers = [Signer {
+            name: "test",
+            key: key.to_bytes(),
+            urls: &["https://a.example/l.json", "https://b.example/l.json"],
+        }];
+        let section = |text: &str| Config::parse(text).unwrap().relay_lists;
+        // Absent: the URLs of the signers.
+        assert_eq!(
+            section("").resolve(&signers),
+            (
+                vec![key],
+                vec![
+                    "https://a.example/l.json".to_string(),
+                    "https://b.example/l.json".to_string()
+                ]
+            )
+        );
+        // Others: the same signers, fetched elsewhere.
+        let custom = section("[relay_lists]\nurls = [\"https://example.org/l.json\"]\n");
+        assert_eq!(
+            custom.resolve(&signers),
+            (vec![key], vec!["https://example.org/l.json".to_string()])
+        );
+        // Empty: no fetch, and no key, so that a saved list is not served.
+        assert_eq!(
+            section("[relay_lists]\nurls = []\n").resolve(&signers),
+            (vec![], vec![])
+        );
+        // No signer: nothing could be accepted, nothing is fetched.
+        assert_eq!(custom.resolve(&[]), (vec![], vec![]));
+        assert!(Config::parse("[relay_lists]\nurl = \"x\"\n").is_err());
     }
 
     #[test]
