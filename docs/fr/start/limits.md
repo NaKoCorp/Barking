@@ -61,7 +61,7 @@ Un client modifié peut ignorer le bulletin. Les relais du protocole 9 appliquen
 
 - **Un audit de sécurité externe.**
 - **La protection de l'adresse IP des clients** (Tor ou un mixnet) : dans la feuille de route, pas dans le code.
-- **Les conversations de groupe et les pièces jointes.**
+- **Les conversations de groupe.**
 - **Une app Android, et l'app iPhone sur l'App Store.**
 - **La synchronisation automatique dans le client en ligne de commande.** C'est vous qui lancez `barking sync`.
 - **La preuve qu'une version App Store vient du code public.** Apple rechiffre et re-signe chaque app : sa somme de contrôle ne peut pas être comparée à celle d'une compilation depuis les sources. Voir [Vérifier une release](../security/verify.md#android-et-ios).

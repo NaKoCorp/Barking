@@ -61,7 +61,7 @@ A modified client can ignore the bulletin. Relays on protocol 9 enforce the excl
 
 - **An external security audit.**
 - **Protection of client IP addresses** (Tor or a mixnet): on the roadmap, not in the code.
-- **Group conversations and attachments.**
+- **Group conversations.**
 - **An Android app, and an iPhone app on the App Store.**
 - **Automatic synchronization in the command-line client.** You run `barking sync` yourself.
 - **Proof that an App Store build comes from the public code.** Apple re-encrypts and re-signs every app, so its checksum cannot be compared with a build from source. See [Verify a release](../security/verify.md#android-and-ios).
