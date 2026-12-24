@@ -228,10 +228,14 @@ Writes every packet still in the send queue (waiting for its receipt or to be se
 ### barking sync
 
 ```text
-barking sync
+barking sync [--no-web-list]
 ```
 
-Renews this device's keys when due (every 7 days) and destroys retired ones, then deposits the pending packets on relays, fetches your mailboxes and processes what was received, and queues the key updates due for your contacts and devices. At most 3 minutes. See [Messages](messages.md#sync-with-relays).
+Renews this device's keys when due (every 7 days) and destroys retired ones, then deposits the pending packets on relays, fetches your mailboxes and processes what was received, and queues the key updates due for your contacts and devices. At most 3 minutes. If no relay answers, tries the relays of the signed relay lists for up to 20 seconds, then syncs once more if one answered. See [Messages](messages.md#sync-with-relays).
+
+| Option | Description |
+|---|---|
+| `--no-web-list` | For this run, does not download the signed list from its website when no relay answers. A list already received is still used. |
 
 ### barking log
 

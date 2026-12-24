@@ -318,6 +318,36 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         }
         return answer
     }
+    /// Returned by `rescueEntry`.
+    var rescueResult = RescueResult.notTested
+    /// Thrown by `rescueEntry` when set.
+    var rescueError: Error?
+    var rescueDelay: TimeInterval = 0
+    /// Runs at the end of a rescue: what the relays found change.
+    var onRescue: (() -> Void)?
+    private var _rescues: [(manual: Bool, deadlineMs: UInt64)] = []
+    /// Each `rescueEntry` call, in order.
+    var rescues: [(manual: Bool, deadlineMs: UInt64)] { lock.withLock { _rescues } }
+    /// As the core: the database is free for the whole call.
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult {
+        lock.withLock { _rescues.append((manual, deadlineMs)) }
+        Thread.sleep(forTimeInterval: rescueDelay)
+        if let rescueError { throw rescueError }
+        onRescue?()
+        return rescueResult
+    }
+    var listWeb = true
+    /// Thrown by `setRelayListWeb` when set.
+    var listWebError: Error?
+    var listUsage: [RelayListUsage] = []
+    func relayListWeb() throws -> Bool { listWeb }
+    func setRelayListWeb(on: Bool) throws {
+        if let listWebError { throw listWebError }
+        listWeb = on
+    }
+    func relayListUsage() throws -> [RelayListUsage] { listUsage }
+    /// Thrown by `sync` when set.
+    var syncError: Error?
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.
         let queued = lock.withLock {
@@ -329,6 +359,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         }
         defer { lock.withLock { _syncEvents.append("sync-done") } }
         Thread.sleep(forTimeInterval: syncDelay)
+        if let syncError { throw syncError }
         if networkDelay > 0 { coreGate.lock(); Thread.sleep(forTimeInterval: networkDelay); coreGate.unlock() }
         if queued, summary.networkUp, !depositFails { lock.withLock { _leaveDeposited = true } }
         return summary

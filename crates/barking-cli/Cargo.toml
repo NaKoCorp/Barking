@@ -33,3 +33,4 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "ti
 assert_cmd.workspace = true
 predicates.workspace = true
 tempfile.workspace = true
+url.workspace = true

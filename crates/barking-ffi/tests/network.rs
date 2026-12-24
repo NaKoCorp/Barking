@@ -14,6 +14,24 @@ use barking_node::testing::{
 };
 use common::config;
 
+/// The switch of the web list is on at first; the user's choice outlives the
+/// app, and nothing was fetched for it.
+#[test]
+fn the_switch_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = Device::create(config(&dir, 1), "phone".into())
+        .unwrap()
+        .device;
+    assert!(d.relay_list_web().unwrap());
+    d.set_relay_list_web(false).unwrap();
+    drop(d);
+    let d = Device::open(config(&dir, 1)).unwrap();
+    assert!(!d.relay_list_web().unwrap());
+    d.set_relay_list_web(true).unwrap();
+    assert!(d.relay_list_web().unwrap());
+    assert!(d.relay_list_usage().unwrap().is_empty());
+}
+
 /// The nodes' clock offset (`set_clock_offset`) is process-wide, and
 /// `cargo test` runs the tests of this file in parallel in one process: a
 /// test that moves it holds `NODE_CLOCK` for writing, every other test that

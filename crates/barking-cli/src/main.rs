@@ -10,6 +10,7 @@ mod nodes;
 mod passphrase;
 mod relay_list;
 mod report;
+mod rescue;
 
 use std::fs;
 use std::io::{self, Read};
@@ -26,6 +27,9 @@ use barking_core::{
     Accepted, Core, CoreError, HistoryArchive, InviteState, LinkBundle, LinkOffer, LinkRequest,
     MAX_ARCHIVE_BYTES, MAX_LINK_BUNDLE_BYTES, MAX_LINK_FILE_BYTES, ReceiveOutcome,
 };
+use barking_net::SyncReport;
+use barking_net::list_fetch::{HttpsListTransport, ListTransport, signer_urls};
+use barking_proto::relay_list::signer_keys;
 use clap::{Parser, Subcommand};
 use zeroize::Zeroizing;
 
@@ -156,7 +160,12 @@ enum Command {
     #[command(subcommand)]
     Node(NodeCommand),
     /// Drops the pending packets on the nodes, polls my mailboxes and processes what was received.
-    Sync,
+    /// When no relay answers, tries those of the signed relay lists, then syncs once more.
+    Sync {
+        /// For this run, does not download the signed list from its website.
+        #[arg(long)]
+        no_web_list: bool,
+    },
     /// Walks the network from the seeds of `BARKING_SEEDS` and writes the
     /// public list of the nodes that answered, as JSON (no address). Needs
     /// no identity.
@@ -651,7 +660,7 @@ fn run(cli: Cli) -> CliResult<()> {
         }
         Command::Link(cmd) => link(&home, cmd)?,
         Command::Node(cmd) => nodes::run(&home, cmd)?,
-        Command::Sync => return sync(&home),
+        Command::Sync { no_web_list } => return sync(&home, !no_web_list),
         Command::Report(report::ReportCommand::New {
             contact,
             key,
@@ -683,32 +692,72 @@ fn run(cli: Cli) -> CliResult<()> {
     Ok(())
 }
 
-/// `barking sync`: one synchronization with the network (`barking_net::sync`),
-/// then what was received and a summary.
-fn sync(home: &Path) -> CliResult<()> {
+/// `barking sync`: a synchronization with the network, then what was received
+/// and a summary. `web`: a rescue may fetch the signed list from its site.
+fn sync(home: &Path, web: bool) -> CliResult<()> {
     let mut core = nodes::open(home)?;
     before_sync(&mut core, now());
-    let allow_private = nodes::allow_private();
+    let signers = signer_urls();
+    let urls = signers.iter().flat_map(|s| s.urls.clone()).collect();
+    let transport =
+        HttpsListTransport::new(urls).map_err(|e| CliError(format!("Cannot set up HTTPS: {e}")))?;
+    let lists = rescue::Lists {
+        transport: &transport,
+        signers: &signers,
+        keys: &signer_keys(),
+        web,
+    };
+    let report = sync_rounds(&mut core, nodes::allow_private(), &lists)?;
+    show_report(&core, report)
+}
+
+/// One synchronization; if no relay answered, a rescue entry through `lists`,
+/// and one more synchronization if it reached a relay. The report of the last
+/// one.
+fn sync_rounds<T: ListTransport>(
+    core: &mut Core,
+    allow_private: bool,
+    lists: &rescue::Lists<'_, T>,
+) -> CliResult<SyncReport> {
+    let report = sync_once(core, allow_private)?;
+    if report.network_up || !rescue::enter(core, allow_private, lists)? {
+        return Ok(report);
+    }
+    sync_once(core, allow_private)
+}
+
+/// One synchronization with the network (`barking_net::sync`).
+fn sync_once(core: &mut Core, allow_private: bool) -> CliResult<SyncReport> {
     let opts = barking_net::SyncOptions {
         allow_private,
         builtin: barking_dht::builtin_bootstrap_for(allow_private),
         ..barking_net::SyncOptions::default()
     };
-    // The runtime only exists for the duration of the sync.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| CliError(format!("I/O error: {e}")))?;
-    let mut report = rt.block_on(barking_net::sync(&mut core, &barking_net::QuicDialer, opts));
-    // A proof of work still being computed is not waited for.
-    rt.shutdown_timeout(Duration::from_secs(1));
+    let report = block_on(barking_net::sync(core, &barking_net::QuicDialer, opts))?;
     nodes::warn_state(report.state_reset, report.state_unsaved);
     if let Some(e) = &report.error {
         return fail(format!("Sync failed: {e}"));
     }
-    after_sync(&mut core, now());
+    after_sync(core, now());
+    Ok(report)
+}
+
+/// Runs `f` on a runtime that only exists for its duration.
+fn block_on<F: Future>(f: F) -> CliResult<F::Output> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CliError(format!("I/O error: {e}")))?;
+    let out = rt.block_on(f);
+    // A proof of work still being computed is not waited for.
+    rt.shutdown_timeout(Duration::from_secs(1));
+    Ok(out)
+}
+
+/// Prints what a synchronization received, then its summary.
+fn show_report(core: &Core, mut report: SyncReport) -> CliResult<()> {
     for outcome in std::mem::take(&mut report.received) {
-        show_outcome(&core, "network", outcome, AckSink::Queued)?;
+        show_outcome(core, "network", outcome, AckSink::Queued)?;
     }
     if report.receive_errors > 0 {
         println!(

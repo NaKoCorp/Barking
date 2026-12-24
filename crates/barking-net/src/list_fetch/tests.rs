@@ -321,3 +321,27 @@ async fn a_refused_file_moves_on_to_the_next_url() {
     }
     assert!((1..20).contains(&refused_first), "{refused_first}");
 }
+
+#[test]
+fn signer_urls_are_those_of_the_table() {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
+    let signer = Signer {
+        name: "test",
+        key: key.to_bytes(),
+        urls: &["https://a.test/list.json", "no url"],
+    };
+    // No point of the curve has this encoding.
+    let bad_key = Signer {
+        key: [2; 32],
+        ..signer
+    };
+    assert!(VerifyingKey::from_bytes(&bad_key.key).is_err());
+    let got = urls_of(&[signer, bad_key]);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, key_id(&key));
+    assert_eq!(
+        got[0].urls,
+        [Url::parse("https://a.test/list.json").unwrap()]
+    );
+    assert_eq!(signer_urls().len(), SIGNERS.len());
+}

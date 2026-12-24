@@ -1,0 +1,329 @@
+import UIKit
+import XCTest
+@testable import Barking
+@testable import BarkingKit
+
+/// The rescue entry after a sync or a restore that reached no relay.
+final class RescueTests: XCTestCase {
+    /// Whether the app is in front, as a test decides.
+    private final class Front: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _on: Bool
+        var on: Bool { get { lock.withLock { _on } } set { lock.withLock { _on = newValue } } }
+        init(_ on: Bool = true) { _on = on }
+    }
+
+    private static func summary(up: Bool, error: String? = nil) -> SyncSummary {
+        SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: up, error: error)
+    }
+
+    /// A device whose syncs reach nobody, until a rescue if `reached`.
+    private func silentDevice(rescue result: RescueResult, reached: Bool = false) -> FakeDevice {
+        let d = FakeDevice()
+        d.summary = Self.summary(up: false)
+        d.rescueResult = result
+        if reached { d.onRescue = { [unowned d] in d.summary = Self.summary(up: true) } }
+        return d
+    }
+
+    private func service(_ d: FakeDevice, _ front: Front = Front()) -> CoreService {
+        CoreService(device: d, runner: DirectRunner(), isForeground: { front.on })
+    }
+
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    func testAReachedSyncNeverStartsARescue() async {
+        let d = FakeDevice()
+        let core = service(d)
+        for reason in [SyncReason.launch, .foreground, .afterSend, .timer, .pull] { _ = await core.sync(reason: reason) }
+        XCTAssertEqual(d.syncCalls, 5)
+        XCTAssertEqual(d.rescues.count, 0)
+    }
+
+    func testUnreachableSyncRescuesThenSyncsOnce() async {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        let core = service(d)
+        let outcome = await core.sync(reason: .timer)
+        XCTAssertTrue(outcome.networkUp)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.map(\.manual), [false])
+        XCTAssertEqual(d.rescues.map(\.deadlineMs), [20_000])
+        let last = await core.lastSync
+        XCTAssertEqual(last?.networkUp, true)
+    }
+
+    /// The sync after the rescue reaches nobody either: no second rescue.
+    func testTheRetryNeverStartsAnotherRescue() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        let core = service(d)
+        let outcome = await core.sync(reason: .timer)
+        XCTAssertFalse(outcome.networkUp)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.count, 1)
+        let syncing = await core.isSyncing
+        XCTAssertFalse(syncing)
+    }
+
+    func testNoRetryWhenTheRescueFoundNoRelay() async {
+        for result in [RescueResult.reached(relays: 0), .relaysSilent, .siteUnreachable, .offline, .notTested] {
+            let d = silentDevice(rescue: result)
+            let core = service(d)
+            let outcome = await core.sync(reason: .timer)
+            XCTAssertFalse(outcome.networkUp)
+            XCTAssertEqual(d.syncCalls, 1, "\(result)")
+            XCTAssertEqual(d.rescues.count, 1, "\(result)")
+            let last = await core.lastRescue
+            XCTAssertEqual(last?.result, result)
+            let said = await core.lastSync
+            XCTAssertEqual(said?.networkUp, false, "\(result)")
+        }
+    }
+
+    /// Only a sync that ran and found nobody: not the database, a locked
+    /// keychain, or a local error in the middle of a sync.
+    func testAFailedSyncStartsNoRescue() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        let core = service(d)
+        d.syncError = BarkingError.Locked
+        _ = await core.sync(reason: .pull)
+        d.syncError = nil
+        d.summary = Self.summary(up: false, error: "state")
+        _ = await core.sync(reason: .pull)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertEqual(d.rescues.count, 0)
+        let last = await core.lastSync
+        XCTAssertEqual(last?.networkUp, false)
+    }
+
+    func testARescueThatFailsLeavesTheSyncsOutcome() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        d.rescueError = BarkingError.Locked
+        let core = service(d)
+        let outcome = await core.sync(reason: .timer)
+        XCTAssertFalse(outcome.networkUp)
+        XCTAssertEqual(d.syncCalls, 1)
+        let (last, rescuing, syncing) = await (core.lastRescue, core.rescuing, core.isSyncing)
+        XCTAssertNil(last)
+        XCTAssertFalse(rescuing || syncing)
+    }
+
+    /// "Sync now" skips the delay between two rescues, also when it joins
+    /// the timer's sync; the others do not.
+    func testOnlyAPullIsManual() async {
+        for reason in [SyncReason.launch, .foreground, .afterSend, .timer, .pull] {
+            let d = silentDevice(rescue: .notTested)
+            _ = await service(d).sync(reason: reason)
+            XCTAssertEqual(d.rescues.map(\.manual), [reason == .pull], "\(reason)")
+        }
+        let d = silentDevice(rescue: .notTested)
+        d.syncDelay = 0.3
+        let core = service(d)
+        let timer = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.syncCalls == 1 }
+        _ = await core.sync(reason: .pull)
+        _ = await timer.value
+        XCTAssertEqual(d.syncCalls, 1)
+        XCTAssertEqual(d.rescues.map(\.manual), [true])
+    }
+
+    func testNoRescueInBackgroundOrQuickOrRefresh() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        let core = service(d)
+        _ = await core.quickSync()
+        _ = await core.refreshSync()
+        _ = await core.sync(reason: .background)
+        XCTAssertEqual(d.rescues.count, 0, "in front, but not theirs to start")
+        let away = service(d, Front(false))
+        _ = await away.sync(reason: .pull)
+        let unset = CoreService(device: d, runner: DirectRunner())
+        _ = await unset.sync(reason: .pull)
+        XCTAssertEqual(d.rescues.count, 0, "not in front")
+        let last = await away.lastSync
+        XCTAssertEqual(last?.networkUp, false)
+    }
+
+    func testLeavingTheForegroundSkipsTheRetry() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        let front = Front()
+        d.onRescue = { front.on = false }
+        let core = service(d, front)
+        let outcome = await core.sync(reason: .timer)
+        XCTAssertFalse(outcome.networkUp)
+        XCTAssertEqual(d.rescues.count, 1)
+        XCTAssertEqual(d.syncCalls, 1)
+        let syncing = await core.isSyncing
+        XCTAssertFalse(syncing)
+    }
+
+    /// The app leaves mid-rescue: its last sync runs at once, and is not
+    /// taken for the one that follows the rescue.
+    func testTheLastSyncDoesNotWaitForTheRescue() async {
+        let d = silentDevice(rescue: .reached(relays: 2))
+        d.rescueDelay = 0.4
+        let core = service(d)
+        let round = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        _ = await core.sync(reason: .background)
+        XCTAssertEqual(d.syncCalls, 2)
+        let rescuing = await core.rescuing
+        XCTAssertTrue(rescuing)
+        _ = await round.value
+        XCTAssertEqual(d.syncCalls, 3)
+        XCTAssertEqual(d.rescues.count, 1)
+    }
+
+    func testRestoreUnreachableRescuesThenRetriesOnce() async throws {
+        let d = silentDevice(rescue: .reached(relays: 1))
+        d.restoreAnswers = [.unreachable, .found(contacts: 3)]
+        let found = try await service(d).restoreContacts()
+        XCTAssertEqual(found, .found(contacts: 3))
+        XCTAssertEqual(d.restoreDeadlines, [Budget.restoreMs, Budget.restoreMs])
+        XCTAssertEqual(d.rescues.map(\.manual), [false])
+
+        let still = silentDevice(rescue: .reached(relays: 1))
+        still.restoreAnswers = [.unreachable]
+        let nobody = try await service(still).restoreContacts()
+        XCTAssertEqual(nobody, .unreachable)
+        XCTAssertEqual(still.restoreDeadlines.count, 2)
+        XCTAssertEqual(still.rescues.count, 1)
+    }
+
+    func testRestoreRescuesInFrontOnlyAndOnlyWhenUnreachable() async throws {
+        let d = silentDevice(rescue: .reached(relays: 1))
+        d.restoreAnswers = [.unreachable]
+        let front = Front(false)
+        let core = service(d, front)
+        _ = try await core.restoreContacts()
+        XCTAssertEqual(d.rescues.count, 0)
+        front.on = true
+        d.onRescue = { front.on = false }
+        _ = try await core.restoreContacts()
+        XCTAssertEqual(d.rescues.count, 1)
+        XCTAssertEqual(d.restoreDeadlines.count, 2, "left during the rescue: no second read")
+
+        let none = silentDevice(rescue: .reached(relays: 1))
+        none.restoreAnswers = [.noBackup]
+        _ = try await service(none).restoreContacts()
+        XCTAssertEqual(none.rescues.count, 0)
+    }
+
+    func testTwoSyncsShareOneRescue() async {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.rescueDelay = 0.3
+        let core = service(d)
+        let first = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        let second = await core.sync(reason: .afterSend)
+        let up = await first.value.networkUp
+        XCTAssertTrue(up && second.networkUp)
+        XCTAssertEqual(d.rescues.count, 1)
+        XCTAssertEqual(d.syncCalls, 2)
+    }
+
+    /// A restore during a sync's rescue waits for that one.
+    func testASyncAndARestoreShareOneRescue() async throws {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.rescueDelay = 0.3
+        d.restoreAnswers = [.unreachable, .noBackup]
+        let core = service(d)
+        let sync = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        let summary = try await core.restoreContacts()
+        XCTAssertEqual(summary, .noBackup)
+        _ = await sync.value
+        XCTAssertEqual(d.rescues.count, 1)
+        XCTAssertEqual(d.syncCalls, 2)
+    }
+
+    func testAReachedSyncClearsTheLastRescue() async throws {
+        let d = silentDevice(rescue: .relaysSilent)
+        let core = service(d)
+        _ = await core.sync(reason: .timer)
+        let tested = await core.lastRescue
+        XCTAssertEqual(tested?.result, .relaysSilent)
+        // Too soon for another test: the last one still stands, at its date.
+        d.rescueResult = .notTested
+        _ = await core.sync(reason: .timer)
+        XCTAssertEqual(d.rescues.count, 2)
+        let kept = await core.lastRescue
+        XCTAssertEqual(kept?.result, .relaysSilent)
+        XCTAssertEqual(kept?.at, tested?.at)
+        d.summary = Self.summary(up: true)
+        _ = await core.sync(reason: .timer)
+        let cleared = await core.lastRescue
+        XCTAssertNil(cleared)
+    }
+
+    /// During the rescue the screens go on reading a sync, not "unreachable",
+    /// and a message is sent at once.
+    func testScreensAndSendsDuringTheRescue() async throws {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.rescueDelay = 0.5
+        let core = service(d)
+        let seen = Seen(await core.changes)
+        let sync = Task { await core.sync(reason: .timer) }
+        let started = await eventually { await core.rescuing }
+        XCTAssertTrue(started)
+        let told = await seen.eventually { $0.contains(.network) }
+        XCTAssertTrue(told, "the start of the rescue publishes")
+        // A receipt's wake meanwhile finds nobody either: not said.
+        _ = await core.quickSync()
+        let (syncing, last) = await (core.isSyncing, core.lastSync)
+        XCTAssertTrue(syncing)
+        XCTAssertNil(last)
+        try await core.send("hello", to: "C1")
+        let rescuing = await core.rescuing
+        XCTAssertTrue(rescuing, "the send did not wait for the rescue")
+        XCTAssertEqual(d.sent.map(\.text), ["hello"])
+        _ = await sync.value
+        let (over, after, stillRescuing) = await (core.isSyncing, core.lastSync, core.rescuing)
+        XCTAssertFalse(over || stillRescuing)
+        XCTAssertEqual(after?.networkUp, true)
+    }
+
+    /// A receipt's wake reaches a relay during the rescue: what the rescue
+    /// saw is outdated, and "reachable" stays.
+    func testAQuickSyncThatReachesARelayMeanwhileWins() async {
+        let d = silentDevice(rescue: .relaysSilent)
+        d.rescueDelay = 0.3
+        let core = service(d)
+        let round = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        d.summary = Self.summary(up: true)
+        _ = await core.quickSync()
+        _ = await round.value
+        let (last, rescue, syncing) = await (core.lastSync, core.lastRescue, core.isSyncing)
+        XCTAssertEqual(last?.networkUp, true)
+        XCTAssertNil(rescue)
+        XCTAssertFalse(syncing)
+    }
+
+    /// Settings changed during a rescue: their sync is a new one.
+    func testSyncAfterSettingsStartsAfterTheRound() async {
+        let d = silentDevice(rescue: .reached(relays: 2), reached: true)
+        d.rescueDelay = 0.2
+        let core = service(d)
+        let round = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        _ = await core.syncAfterSettings()
+        _ = await round.value
+        XCTAssertEqual(d.syncCalls, 3)
+        XCTAssertEqual(d.rescues.count, 1)
+    }
+
+    /// The app's own service rescues while the app is active.
+    @MainActor
+    func testTheAppsServiceFollowsTheForeground() async {
+        let core = CoreService.app(FakeDevice(), runner: DirectRunner())
+        XCTAssertEqual(UIApplication.shared.applicationState, .active)
+        let front = await core.isForeground()
+        XCTAssertTrue(front)
+        await core.close()
+    }
+}

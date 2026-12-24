@@ -32,12 +32,33 @@ public actor CoreService {
     /// `prepareStamp` is running.
     private var stamping = false
     public private(set) var lastSyncAt: Date?
-    /// A sync is running now, whoever started it.
-    public var isSyncing: Bool { inFlight != nil }
+    /// A sync is running now, whoever started it, or one reached nobody and
+    /// what follows it (`runRound`) is not over: until then no screen reads
+    /// "unreachable".
+    public var isSyncing: Bool { inFlight != nil || unsettled }
+    /// The `sync(reason:)` running: its sync, then the rescue entry and the
+    /// second sync if no relay answered. Its callers share it.
+    private var round: Task<SyncOutcome, Never>?
+    /// The user asked for a sync (`.pull`) since the round began.
+    private var pulled = false
+    /// The round's sync reached nobody: `lastSync` waits for the round's end.
+    private var unsettled = false
     /// The app's network monitor: with it this core gives the device its
     /// network before the first sync and runs the attachment transfers
     /// (the app only, plan "network kind"); without it, neither.
     private let network: (any NetworkWatching)?
+    /// The app is on screen and active: only then may a rescue entry, and
+    /// the sync or restore after it, start. Given by the app; false
+    /// otherwise, so that nothing else rescues by accident.
+    public let isForeground: @Sendable () async -> Bool
+    /// The rescue entry running now; a second caller waits for it.
+    private var rescueTask: Task<RescueResult?, Never>?
+    /// A rescue entry is running. Its start and its end publish `.network`.
+    public var rescuing: Bool { rescueTask != nil }
+    /// What the last rescue observed, in memory only: cleared by a sync that
+    /// reached a relay. `.notTested` never hides an earlier observation:
+    /// see `at` for its age.
+    public private(set) var lastRescue: (result: RescueResult, at: Date)?
     /// The monitor's start, which the first sync waits for.
     private var networkStart: Task<Void, Never>?
     /// A transfer run is going; `transfersAgain`: the network changed
@@ -57,12 +78,14 @@ public actor CoreService {
     public init(device: any DeviceHandle, runner: any CallRunner,
                 onFailed: (@Sendable ([DeliveryChange]) async -> Void)? = nil,
                 sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-                network: (any NetworkWatching)? = nil) {
+                network: (any NetworkWatching)? = nil,
+                isForeground: @escaping @Sendable () async -> Bool = { false }) {
         self.device = device
         self.runner = runner
         self.onFailed = onFailed
         self.sleep = sleep
         self.network = network
+        self.isForeground = isForeground
     }
 
     /// A new stream of changes; ends when the consumer stops iterating.
@@ -605,7 +628,16 @@ public actor CoreService {
 
     /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
     /// (the restore's own budget by default, R56). `Unreachable` can be asked again.
+    /// In the foreground, an unreachable one is followed by a rescue entry
+    /// and, if that reached a relay, by one more restore.
     public func restoreContacts(deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
+        let summary = try await restoreOnce(deadlineMs: deadlineMs)
+        guard summary == .unreachable, !closed, await isForeground(), await rescue(manual: false),
+              await isForeground() else { return summary }
+        return try await restoreOnce(deadlineMs: deadlineMs)
+    }
+
+    private func restoreOnce(deadlineMs: UInt64) async throws -> RestoreSummary {
         let summary = try await call("restore") { try $0.restoreContacts(deadlineMs: deadlineMs) }
         if case .found = summary { publish(.contacts); publish(.network) }
         return summary
@@ -685,9 +717,83 @@ public actor CoreService {
     /// One sync at a time: a request during a full sync gets that sync's
     /// outcome. During a quick sync it waits for it, then runs its own: a
     /// quick sync deposits no message (a send would wait for the next timer).
+    ///
+    /// In the foreground, a sync that reached no relay is followed by a
+    /// rescue entry and, if that reached one, by one more sync; a request
+    /// meanwhile gets the outcome of it all. `.background` never waits for
+    /// that: the app is leaving.
     public func sync(reason: SyncReason) async -> SyncOutcome {
+        guard reason != .background else {
+            await waitForQuickSync()
+            return await runSync("sync", quick: false) { try $0.sync(deadlineMs: Budget.appSyncMs) }
+        }
+        if let round {
+            if reason == .pull { pulled = true }
+            return await round.value
+        }
+        pulled = reason == .pull
+        let task = Task { await runRound() }
+        round = task
+        return await task.value
+    }
+
+    /// One `sync(reason:)`. It clears `round` itself, as soon as its outcome
+    /// is known (`runSync` for a sync that settles it): a request from then
+    /// on starts a new one.
+    private func runRound() async -> SyncOutcome {
         await waitForQuickSync()
-        return await runSync("sync", quick: false) { try $0.sync(deadlineMs: Budget.appSyncMs) }
+        var outcome = await runSync("sync", quick: false, inRound: true) { try $0.sync(deadlineMs: Budget.appSyncMs) }
+        guard outcome.reachedNobody else { return outcome }
+        if !closed, await isForeground(), await rescue(manual: pulled), let again = await syncAfterRescue() {
+            guard again.reachedNobody else { return again }
+            outcome = again
+        }
+        round = nil
+        // Not if a sync beside the round had something to say meanwhile.
+        if unsettled { record(outcome) }
+        return outcome
+    }
+
+    /// The sync that follows a rescue: always one that starts after it. Nil
+    /// if the app is no longer in front.
+    private func syncAfterRescue() async -> SyncOutcome? {
+        while !closed {
+            if let task = inFlight {
+                _ = await task.value
+                finish(task)
+                continue
+            }
+            guard await isForeground() else { return nil }
+            guard inFlight == nil else { continue }
+            return await runSync("sync", quick: false, inRound: true) { try $0.sync(deadlineMs: Budget.appSyncMs) }
+        }
+        return nil
+    }
+
+    /// Runs a rescue entry, or waits for the one running. True if it reached
+    /// a relay: worth one more try.
+    private func rescue(manual: Bool) async -> Bool {
+        let task: Task<RescueResult?, Never>
+        if let rescueTask {
+            task = rescueTask
+        } else {
+            task = Task { await runRescue(manual: manual) }
+            rescueTask = task
+            publish(.network)
+        }
+        guard case .reached(let relays)? = await task.value else { return false }
+        return relays > 0
+    }
+
+    private func runRescue(manual: Bool) async -> RescueResult? {
+        let started = Date()
+        let result = try? await rawCall("rescue") { try $0.rescueEntry(manual: manual, deadlineMs: Budget.rescueMs) }
+        rescueTask = nil
+        // A sync beside it reached a relay: what the rescue saw is outdated.
+        let outdated = lastSync?.networkUp == true && lastSyncAt.map { $0 >= started } == true
+        if let result, !outdated, result != .notTested || lastRescue == nil { lastRescue = (result, Date()) }
+        publish(.network)
+        return result
     }
 
     /// A full sync that starts after the sync in flight, never sharing it: a
@@ -695,9 +801,9 @@ public actor CoreService {
     /// was just changed, and a sync started before would miss it. The
     /// wake-up subscriptions are placed here, not at the next timer tick.
     public func syncAfterSettings() async -> SyncOutcome {
-        while let task = inFlight {
+        while let task = round ?? inFlight {
             _ = await task.value
-            if inFlight == task { finish(task) }
+            finish(task)
         }
         return await sync(reason: .pull)
     }
@@ -733,12 +839,27 @@ public actor CoreService {
         inFlightQuick = false
     }
 
-    private func runSync(_ name: String, quick: Bool,
+    /// The outcome of a sync is known: it ends the round it ran in
+    /// (`inRound`), unless no relay answered.
+    private func settle(_ outcome: SyncOutcome, inRound: Bool) -> SyncOutcome {
+        if inRound, !outcome.reachedNobody { round = nil }
+        return outcome
+    }
+
+    private func record(_ outcome: SyncOutcome) {
+        unsettled = false
+        lastSync = outcome
+        lastSyncAt = Date()
+        if outcome.networkUp { lastRescue = nil }
+        publish(.network)
+    }
+
+    private func runSync(_ name: String, quick: Bool, inRound: Bool = false,
                          _ body: @escaping @Sendable (any DeviceHandle) throws -> SyncSummary) async -> SyncOutcome {
         await startNetwork()
-        if let inFlight { return await inFlight.value }
+        if let inFlight { return settle(await inFlight.value, inRound: inRound) }
         if closed {
-            return SyncOutcome(networkUp: false, received: 0, sent: 0, lines: ["$ barking sync"])
+            return settle(SyncOutcome(networkUp: false, received: 0, sent: 0, lines: ["$ barking sync"]), inRound: inRound)
         }
         let started = DispatchTime.now()
         let task = Task { () -> SyncOutcome in
@@ -760,12 +881,11 @@ public actor CoreService {
         inFlight = task
         inFlightQuick = quick
         publish(.syncStarted)
-        let outcome = await task.value
+        let outcome = settle(await task.value, inRound: inRound)
         // A full sync waiting for this one may have cleared it and started.
         finish(task)
-        lastSync = outcome
-        lastSyncAt = Date()
-        publish(.network)
+        // Nobody reached: said at the round's end only (`runRound`).
+        if outcome.reachedNobody, inRound || unsettled { unsettled = true } else { record(outcome) }
         // Contact requests show in the chat list: one that moved reloads it.
         if outcome.received > 0 || outcome.sent > 0 || !outcome.requestContacts.isEmpty { publish(.contacts) }
         // It expired first: the rows it erased leave every screen.
@@ -961,6 +1081,16 @@ public actor CoreService {
     /// `Ready`, alone in its message; nil at the end. A read.
     public func nextUnplayedVoice(contact: String, after: Int64) async throws -> Int64? {
         try await call("voice-next") { try $0.nextUnplayedVoice(contact: contact, after: after) }
+    }
+
+    /// Whether a rescue entry may fetch the relay list from its site.
+    public func relayListWeb() async throws -> Bool { try await call("list-web") { try $0.relayListWeb() } }
+    public func setRelayListWeb(_ on: Bool) async throws {
+        try await call("list-web-set") { try $0.setRelayListWeb(on: on) }
+    }
+    /// Contacts with that site by UTC day since 1970, newest first.
+    public func relayListUsage() async throws -> [RelayListUsage] {
+        try await call("list-usage") { try $0.relayListUsage() }
     }
 
     public func nodes() async throws -> [NodeInfo] { try await call("nodes") { try $0.nodes() } }

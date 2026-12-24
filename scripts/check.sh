@@ -50,6 +50,14 @@ fi
 if grep -rnE 'maintainPrekeys|runAttachmentTransfers|refreshSync|sync\(reason:' apple/ShareExtension apple/BarkingKit/Share; then
   echo "error: the share extension only queues; the app prepares, uploads and syncs" >&2; exit 1
 fi
+# Only the app in the foreground starts a rescue entry: an extension has
+# neither the time nor the user's eyes, and must never contact a list's site.
+# The three directories must exist (the first two are checked above).
+[ -d apple/BarkingKit/Share ] || { echo "error: apple/BarkingKit/Share is missing (update this check)" >&2; exit 1; }
+if grep -rn rescueEntry apple/NotificationService apple/ShareExtension apple/BarkingKit/Share; then
+  echo "error: an extension starts a rescue entry" >&2
+  exit 1
+fi
 cargo clippy --all-targets --locked -- -D warnings
 # cargo-nextest runs the test binaries in parallel (cargo test runs them one
 # after the other); without it, fall back to the complete cargo test.

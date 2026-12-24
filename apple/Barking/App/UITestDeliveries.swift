@@ -786,6 +786,15 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
+    /// Nothing leaves in the worlds without a network, nor in any UI test
+    /// (`UITestNetwork`): the site of a list is a real one.
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult {
+        guard seed == nil, slowSync == nil, !UITestNetwork.isolated else { return .notTested }
+        return try device.rescueEntry(manual: manual, deadlineMs: deadlineMs)
+    }
+    func relayListWeb() throws -> Bool { try device.relayListWeb() }
+    func setRelayListWeb(on: Bool) throws { try device.setRelayListWeb(on: on) }
+    func relayListUsage() throws -> [RelayListUsage] { try device.relayListUsage() }
     func maintainPrekeys() throws { try device.maintainPrekeys() }
     /// `-BarkingUITestStampPending`: the search never ends, a third of the
     /// way through; each slice takes half a second, as a real one would.

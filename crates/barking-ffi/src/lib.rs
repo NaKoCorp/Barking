@@ -20,6 +20,7 @@ mod push;
 mod reactions;
 mod report;
 mod requests;
+mod rescue;
 mod route;
 
 use std::panic::{UnwindSafe, catch_unwind};
@@ -65,6 +66,7 @@ pub use report::{
     ModerationStatus, ReportAttachment, ReportCategory, ReportFile, ReportableMessage,
 };
 pub use requests::{ContactRequestInfo, InviteLine, InviteStatus, RequestOverflow};
+pub use rescue::{RelayListUsage, RescueResult};
 pub use route::RouteStepInfo;
 
 uniffi::setup_scaffolding!();

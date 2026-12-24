@@ -22,16 +22,25 @@ enum AppFailureNotifications {
 extension CoreService {
     /// The app's `CoreService`: wired to post failure notices, given the nodes
     /// the app was built with, and the wake-up settings by the sync loop (`PushToken.apply`).
+    /// It alone may start a rescue entry, while the app is active.
     /// In development builds a UI test may ask for the core seen through
     /// `UITestDeliveries` (forced delivery states, a fake received message).
     static func app(_ device: any DeviceHandle, runner: any CallRunner = AppCallRunner()) -> CoreService {
         #if BARKING_DEV
         let device = UITestDeliveries.wrap(device)
         #endif
+        var isForeground: @Sendable () async -> Bool = {
+            await MainActor.run { UIApplication.shared.applicationState == .active }
+        }
+        #if BARKING_DEV
+        // A UI test never contacts the site of a relay list, a real one
+        // (`UITestDeliveries.rescueEntry` sees to it when it is there).
+        if UITestNetwork.isolated, !(device is UITestDeliveries) { isForeground = { false } }
+        #endif
         // The app's core alone watches the network and runs the attachment
         // transfers; the extension never builds one.
         let core = CoreService(device: device, runner: runner, onFailed: AppFailureNotifications.handler,
-                               network: NetworkKindMonitor())
+                               network: NetworkKindMonitor(), isForeground: isForeground)
         var info = Bundle.main.infoDictionary ?? [:]
         #if BARKING_DEV
         // A UI test never dials the nodes of a developer's Local.xcconfig: a

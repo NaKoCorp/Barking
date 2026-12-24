@@ -201,6 +201,8 @@ pub struct Device {
     /// The attachment transfer run of this process, its progress and the
     /// cancels it must see (in memory only).
     pub(crate) transfers: Transfers,
+    /// Held while a rescue entry runs (`rescue_entry`): one at a time.
+    pub(crate) rescue: Mutex<()>,
 }
 
 /// The network the phone uses, as the app sees it (plan, "network kind"):
@@ -329,6 +331,7 @@ impl Device {
             root_key: Mutex::default(),
             network: Mutex::new(NetworkKind::Constrained),
             transfers: Transfers::default(),
+            rescue: Mutex::default(),
         })
     }
 

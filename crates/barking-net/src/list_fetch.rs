@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use barking_proto::relay_list::{MAX_LIST_BYTES, SignerId};
+use barking_proto::bulletin::key_id;
+use barking_proto::relay_list::{MAX_LIST_BYTES, SIGNERS, Signer, SignerId};
+use ed25519_dalek::VerifyingKey;
 use rand::seq::SliceRandom;
 use url::Url;
 
@@ -57,6 +59,23 @@ pub trait ListTransport: Sync {
 pub struct SignerUrls {
     pub id: SignerId,
     pub urls: Vec<Url>,
+}
+
+/// The URLs of every signer of [`SIGNERS`]: with `relay_list::signer_keys`,
+/// what a rescue is given.
+pub fn signer_urls() -> Vec<SignerUrls> {
+    urls_of(SIGNERS)
+}
+
+/// A key or a URL that does not parse is left out.
+fn urls_of(signers: &[Signer]) -> Vec<SignerUrls> {
+    let parsed = signers.iter().filter_map(|s| {
+        Some(SignerUrls {
+            id: key_id(&VerifyingKey::from_bytes(&s.key).ok()?),
+            urls: s.urls.iter().filter_map(|u| Url::parse(u).ok()).collect(),
+        })
+    });
+    parsed.collect()
 }
 
 /// The site itself answered over authenticated TLS, whatever it said: the

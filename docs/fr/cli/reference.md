@@ -228,10 +228,14 @@ barking outbox --out <DIR>
 ### barking sync
 
 ```text
-barking sync
+barking sync [--no-web-list]
 ```
 
-Renouvelle les clés de cet appareil quand c'est dû (tous les 7 jours) et détruit les anciennes, puis dépose les paquets en attente sur les relais, récupère vos boîtes aux lettres, traite ce qui a été reçu, et met en file les mises à jour de clés dues à vos contacts et appareils. 3 minutes au plus. Voir [Messages](messages.md#synchroniser-avec-les-relais).
+Renouvelle les clés de cet appareil quand c'est dû (tous les 7 jours) et détruit les anciennes, puis dépose les paquets en attente sur les relais, récupère vos boîtes aux lettres, traite ce qui a été reçu, et met en file les mises à jour de clés dues à vos contacts et appareils. 3 minutes au plus. Si aucun relais ne répond, essaie les relais des listes de relais signées pendant 20 secondes au plus, puis synchronise une fois de plus si l'un d'eux a répondu. Voir [Messages](messages.md#synchroniser-avec-les-relais).
+
+| Option | Description |
+|---|---|
+| `--no-web-list` | Pour cette fois, ne télécharge pas la liste signée depuis son site web quand aucun relais ne répond. Une liste déjà reçue sert toujours. |
 
 ### barking log
 

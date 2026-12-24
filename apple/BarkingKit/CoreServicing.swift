@@ -63,6 +63,15 @@ public protocol DeviceHandle: ShareDevice {
     /// Turns the backup off and erases it from its nodes within `deadlineMs`;
     /// how many took the deletion. Off even when it throws `Network`.
     func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary
+    /// After a sync or a restore that reached no relay: tries the relays of
+    /// the signed lists, within `deadlineMs`, without holding the database
+    /// meanwhile. `manual`: the user asked. The app in the foreground only.
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult
+    /// Whether a rescue may fetch the list from its site (on by default).
+    func relayListWeb() throws -> Bool
+    func setRelayListWeb(on: Bool) throws
+    /// Contacts with that site by UTC day since 1970, newest first.
+    func relayListUsage() throws -> [RelayListUsage]
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail
@@ -328,6 +337,10 @@ public struct SyncOutcome: Sendable, Equatable {
     /// Requesters whose request moved during the sync, notified or not.
     public var requestContacts: [String] = []
 
+    /// The sync ran and no relay answered: what a rescue entry is for. False
+    /// when it failed for another reason (the database, a closed service).
+    public var reachedNobody = false
+
     /// Something came in or went out: what a background wake reports.
     public var changed: Bool { items > 0 || received > 0 || sent > 0 }
 
@@ -344,7 +357,8 @@ public struct SyncOutcome: Sendable, Equatable {
                            syncedContacts: s.syncedContacts, newMessages: s.newMessages,
                            newReactions: s.newReactions, reactionContacts: s.reactionContacts,
                            expired: s.expired, newRequests: s.newRequests,
-                           requestContacts: s.requestContacts)
+                           requestContacts: s.requestContacts,
+                           reachedNobody: !s.networkUp && s.error == nil)
     }
 }
 

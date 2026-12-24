@@ -27,6 +27,10 @@ public enum Budget {
     /// on cellular. Its own budget, the searching screen already up; the
     /// app's other calls wait for nothing then.
     public static let restoreMs: UInt64 = 25_000
+    /// A rescue entry, after a sync or a restore that reached no relay. It
+    /// holds the database only to read before and to write after, so the
+    /// app's other calls go through meanwhile.
+    public static let rescueMs: UInt64 = 20_000
     /// The app's work after a sync or a network change, from its start:
     /// 5 s of margin on the 30 s of a background task. The transfer run
     /// that follows a sync gets what the sync left of it (`transferDeadline`).
