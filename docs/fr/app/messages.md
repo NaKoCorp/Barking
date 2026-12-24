@@ -45,7 +45,7 @@ Chaque message envoyé affiche un état :
 | **En attente d'acceptation** | Sur le réseau, mais votre contact n'a pas encore accepté votre invitation. |
 | **Reçu** | Un appareil de votre contact l'a confirmé (deux coches). |
 | **Non distribué** | Aucune confirmation n'est revenue avant l'expiration du message, environ 7 jours après qu'il a été scellé. |
-| **Secours préparé** | Aucun appareil de votre contact ne l'a confirmé. Une copie de secours, qu'il pourra lire même sur un nouveau téléphone, attend un relais ou est partie. Elle expire environ 7 jours après sa préparation. Si elle était partie et qu'aucune confirmation n'est revenue, le message peut rester dans cet état. |
+| **Secours préparé** | Aucun appareil de votre contact ne l'a confirmé. Une copie de secours, qu'il pourra lire même sur un nouveau téléphone, attend un relais ou est partie. Elle expire environ 7 jours après sa préparation. Si elle était partie et qu'aucune confirmation n'est revenue, l'app interroge les relais qui la gardaient : une fois qu'ils confirment ne plus l'avoir, le message quitte cet état, le plus souvent pour **Non distribué**, qui propose **Réessayer**. S'ils ne peuvent pas tous être vérifiés dans la journée qui suit l'expiration, il reste dans cet état. |
 
 **Détails** montre chaque étape avec son heure : scellé sur cet iPhone, déposé sur tel relais, reçu sur tel appareil de votre contact. Sous un relais, **A pu voir** dit ce que ce relais a pu apprendre : un paquet scellé pour une boîte aux lettres qui change chaque jour, sa taille, et l'adresse IP de qui l'a déposé. Ni l'expéditeur, ni le texte.
 

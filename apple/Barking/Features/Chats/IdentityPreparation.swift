@@ -56,8 +56,8 @@ struct IdentityPreparationBanner: View {
 }
 
 /// Where the notifications of a new phone stand, for "Getting Barking
-/// ready": on in this build and allowed, but no node holds a subscription
-/// yet (`pending`), or held by `nodes` nodes (`ready`). Off, denied or not
+/// ready": on in this build and allowed, but no node holds a current
+/// subscription yet (`pending`), or held by `nodes` nodes (`ready`). Off, denied or not
 /// asked: Settings › Notifications speaks for it, the card stays out of it.
 @MainActor @Observable
 final class WakeWatch {
@@ -83,7 +83,7 @@ final class WakeWatch {
         }
     }
 
-    private func read() async {
+    func read() async {
         await push.refreshStatus()
         let instant = (try? await core.notificationPrefs().instant) ?? false
         guard NotificationsState.resolve(info: push.info, status: push.status, instant: instant) == .on else {
@@ -92,7 +92,10 @@ final class WakeWatch {
         }
         // A failed read keeps what was shown: never a false "connecting".
         guard let status = try? await core.wakeStatus() else { return }
-        state = status.nodes.isEmpty ? .pending : .ready(nodes: status.nodes.count)
+        // A node that only holds subscriptions being withdrawn wakes nothing
+        // to count on.
+        let holding = status.nodes.count { $0.mailboxes > $0.leaving }
+        state = holding == 0 ? .pending : .ready(nodes: holding)
     }
 }
 

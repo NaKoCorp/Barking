@@ -48,7 +48,7 @@ The app fetches messages:
 - **The push relay** (**Wake-up relay** in the app): that a node asks to wake a token, which node, when, and whether it is for a message or a receipt. It also sees your push token once it opens it.
 - **Apple**: that your iPhone receives a Barking push, when, and whether it is for a message or a receipt.
 
-None of them sees the sender or the content. Below the map, **Wake-ups** shows the state of wake-ups, the nodes holding a subscription, and the time of the last wake handled.
+None of them sees the sender or the content. Below the map, **Wake-ups** shows the state of wake-ups, the nodes holding a subscription (one that has not confirmed its withdrawal yet stays listed until the subscription expires; one you blocked is no longer listed, though it may still hold the subscription until then), and the time of the last wake handled.
 
 > [!IMPORTANT]
 > A node that cooperates with the push relay or with Apple can link a mailbox to your iPhone. Turning **Instant notifications** off prevents it once the nodes have dropped your subscription. The app withdraws it at its next syncs; a node it cannot reach may keep it up to 9 days.

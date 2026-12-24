@@ -26,7 +26,7 @@ use barking_core::Core;
 use barking_core::transparency::TransparencyEvent;
 use barking_net::discover::DIAL_TIMEOUT;
 use barking_net::geo::{IpDb, OriginVerdict, UnverifiableReason, verdict};
-use barking_net::push::{PushConfig, PushState};
+use barking_net::push::{BoxSubs, PushConfig, PushState};
 use barking_net::state::CachedInfo;
 use barking_net::sync::short_id;
 use barking_net::{Connector, NetState, NodeEntry, QuicDialer, nodes};
@@ -142,9 +142,14 @@ pub struct NodeInfo {
     pub in_use: bool,
     /// The hosting its last report declared, checked against the IP base.
     pub origin: Option<OriginView>,
-    /// My wake subscriptions (mailbox and kind) it holds.
+    /// My wake subscriptions (mailbox and kind) it holds, or may still hold
+    /// (cancel not acknowledged yet).
     pub my_subscriptions: u32,
     pub kind: NodeOriginKind,
+    /// How many of `my_subscriptions` this device is withdrawing: not to be
+    /// counted on for a wake.
+    #[uniffi(default = 0)]
+    pub my_leaving: u32,
 }
 
 /// How full a node says it is.
@@ -395,9 +400,20 @@ struct Context {
     holders: HashSet<NodeId>,
     /// My wake subscriptions per node.
     subscriptions: HashMap<NodeId, u32>,
+    /// Those of them being withdrawn.
+    leaving: HashMap<NodeId, u32>,
     avoid_reasons: HashMap<String, AvoidReason>,
     db: Option<Arc<IpDb>>,
     now: u64,
+}
+
+/// How many of `boxes` each node is in.
+fn per_node<'a>(boxes: impl Iterator<Item = &'a BoxSubs>) -> HashMap<NodeId, u32> {
+    let mut out = HashMap::new();
+    for (node, _) in boxes.flat_map(|b| &b.nodes) {
+        *out.entry(*node).or_default() += 1;
+    }
+    out
 }
 
 impl Context {
@@ -421,13 +437,8 @@ impl Context {
             .into_iter()
             .collect();
         let push = PushState::load(core)?;
-        let mut subscriptions: HashMap<NodeId, u32> = HashMap::new();
-        for subs in push.subs.values() {
-            let nodes: HashSet<NodeId> = subs.nodes.iter().map(|(n, _)| *n).collect();
-            for n in nodes {
-                *subscriptions.entry(n).or_default() += 1;
-            }
-        }
+        let subscriptions = per_node(push.held().map(|(_, b)| b));
+        let leaving = per_node(push.leaving.values());
         let avoided: HashSet<String> = state
             .view
             .entries()
@@ -443,6 +454,7 @@ impl Context {
             holders: state.ledger.holder_nodes(),
             from_cards,
             subscriptions,
+            leaving,
             avoid_reasons,
             db: device.ipdb(),
             state,
@@ -508,6 +520,7 @@ impl Context {
             origin,
             my_subscriptions,
             kind,
+            my_leaving: self.leaving.get(id).copied().unwrap_or(0),
         }
     }
 
@@ -929,6 +942,7 @@ mod tests {
             origin: None,
             my_subscriptions: 0,
             kind: NodeOriginKind::Discovered,
+            my_leaving: 0,
         }
     }
 
@@ -1017,6 +1031,37 @@ mod tests {
             Ok(state.info.get(id).cloned())
         })
         .unwrap()
+    }
+
+    /// A subscription whose cancel the node did not acknowledge still counts
+    /// as held there, and is told apart from the current ones.
+    #[test]
+    fn a_withdrawn_subscription_still_counts() {
+        use barking_core::mailbox::MailboxId;
+        use barking_proto::push::SubKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (d, id) = device_with_node(&dir, 1);
+        let held = || BoxSubs {
+            day: 20_000,
+            nodes: vec![(id, [0; 32])],
+        };
+        let counts = |state: &PushState| {
+            d.with_core(|core| state.save(core).map_err(Into::into))
+                .unwrap();
+            let node = d.nodes().unwrap().remove(0);
+            (node.my_subscriptions, node.my_leaving)
+        };
+        let mut state = PushState::default();
+        assert_eq!(counts(&state), (0, 0));
+        state
+            .leaving
+            .insert((MailboxId([1; 16]), SubKind::Messages), held());
+        assert_eq!(counts(&state), (1, 1));
+        state
+            .subs
+            .insert((MailboxId([2; 16]), SubKind::Messages), held());
+        assert_eq!(counts(&state), (2, 1));
     }
 
     /// The dial runs without the lock: another call (here a write, with no
