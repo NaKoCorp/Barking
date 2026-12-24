@@ -1,0 +1,158 @@
+//! Fetches the signed relay lists from the signers' sites, over the same
+//! HTTPS client as the media. What comes back is only bytes:
+//! `ListStore::accept` checks them.
+
+use std::time::Duration;
+
+use barking_proto::relay_list::{MAX_LIST_BYTES, SignerId};
+use rand::seq::SliceRandom;
+use url::Url;
+
+use crate::media::MediaError;
+use crate::media::http::{connect_error, https_client, read_capped, tls_config};
+use crate::slots::join_all;
+
+/// Whole-request delay of one URL.
+const TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Why a list was not fetched. Holds neither address nor URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ListFetchError {
+    /// No network at all: nothing left the device.
+    #[error("offline")]
+    Offline,
+    /// No connection was opened: name not resolved, address refused or
+    /// silent, or a URL outside the signer table.
+    #[error("not connected")]
+    NotConnected,
+    /// A connection was opened, but the site did not prove its name over TLS
+    /// (a Wi-Fi portal), or the exchange failed.
+    #[error("unreachable")]
+    Unreachable,
+    /// The site answered another status than 200, a redirect included.
+    #[error("HTTP status {0}")]
+    Status(u16),
+    #[error("response too large")]
+    TooLarge,
+}
+
+impl From<MediaError> for ListFetchError {
+    fn from(e: MediaError) -> ListFetchError {
+        match e {
+            MediaError::Offline => ListFetchError::Offline,
+            MediaError::NotConnected => ListFetchError::NotConnected,
+            MediaError::TooLarge => ListFetchError::TooLarge,
+            _ => ListFetchError::Unreachable,
+        }
+    }
+}
+
+/// Fetches one list file, of [`MAX_LIST_BYTES`] at most.
+pub trait ListTransport: Sync {
+    fn get(&self, url: &Url) -> impl Future<Output = Result<Vec<u8>, ListFetchError>> + Send;
+}
+
+/// The URLs of a signer's list.
+#[derive(Clone, Debug)]
+pub struct SignerUrls {
+    pub id: SignerId,
+    pub urls: Vec<Url>,
+}
+
+/// The site itself answered over authenticated TLS, whatever it said: the
+/// internet connection works.
+pub fn site_reached(r: &Result<Vec<u8>, ListFetchError>) -> bool {
+    matches!(
+        r,
+        Ok(_) | Err(ListFetchError::Status(_) | ListFetchError::TooLarge)
+    )
+}
+
+/// A connection was opened: whoever answered saw the device's address, even
+/// if it was not the site. What Transparency counts.
+pub fn contacted(r: &Result<Vec<u8>, ListFetchError>) -> bool {
+    !matches!(
+        r,
+        Err(ListFetchError::Offline | ListFetchError::NotConnected)
+    )
+}
+
+/// Fetches the lists of `signers` in parallel. The URLs of one signer are
+/// tried in turn, in random order, up to the first that gives a file. Returns
+/// the result of every URL tried, failures included, so that the caller can
+/// tell whether any site was reached.
+pub async fn fetch_lists<T: ListTransport>(
+    t: &T,
+    signers: &[SignerUrls],
+    rng: &mut impl rand_core::Rng,
+) -> Vec<Result<Vec<u8>, ListFetchError>> {
+    let mut orders: Vec<Vec<&Url>> = signers.iter().map(|s| s.urls.iter().collect()).collect();
+    for urls in &mut orders {
+        urls.shuffle(rng);
+    }
+    let by_signer = join_all(orders.into_iter().map(|urls| async move {
+        let mut results = Vec::new();
+        for url in urls {
+            let r = t.get(url).await;
+            let done = r.is_ok();
+            results.push(r);
+            if done {
+                break;
+            }
+        }
+        results
+    }))
+    .await;
+    by_signer.into_iter().flatten().collect()
+}
+
+/// The HTTPS client of the media (public roots, no cookie, no redirect, no
+/// proxy, nothing kept between requests), limited to the exact URLs of the
+/// signer table.
+pub struct HttpsListTransport {
+    client: reqwest::Client,
+    allowed: Vec<Url>,
+}
+
+impl HttpsListTransport {
+    /// May fetch `allowed`, and nothing else.
+    ///
+    /// # Errors
+    /// `Unreachable` if the HTTP client cannot be built.
+    pub fn new(allowed: Vec<Url>) -> Result<HttpsListTransport, ListFetchError> {
+        let client = https_client(tls_config()?, TIMEOUT)?;
+        Ok(HttpsListTransport { client, allowed })
+    }
+
+    /// As `new`, trusting `root` alone: the certificate of a test server.
+    #[cfg(test)]
+    fn trusting(
+        allowed: Vec<Url>,
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> HttpsListTransport {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root).unwrap();
+        let tls = crate::media::http::tls_config_with(roots).unwrap();
+        let client = https_client(tls, TIMEOUT).unwrap();
+        HttpsListTransport { client, allowed }
+    }
+}
+
+impl ListTransport for HttpsListTransport {
+    // Neither the URL nor a reqwest error (its text holds the URL) is ever
+    // logged or returned.
+    async fn get(&self, url: &Url) -> Result<Vec<u8>, ListFetchError> {
+        if url.scheme() != "https" || !self.allowed.contains(url) {
+            return Err(ListFetchError::NotConnected);
+        }
+        let sent = self.client.get(url.clone()).send().await;
+        let resp = sent.map_err(|e| connect_error(&e))?;
+        match resp.status().as_u16() {
+            200 => Ok(read_capped(resp, MAX_LIST_BYTES).await?),
+            status => Err(ListFetchError::Status(status)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

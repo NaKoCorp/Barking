@@ -53,15 +53,28 @@ pub struct Signer {
 /// table makes every client path a no-op, and a test key never belongs here.
 pub const SIGNERS: &[Signer] = &[];
 
+/// The keys of [`SIGNERS`], those a list is checked against.
+pub fn signer_keys() -> Vec<VerifyingKey> {
+    keys_of(SIGNERS)
+}
+
+fn keys_of(signers: &[Signer]) -> Vec<VerifyingKey> {
+    signers
+        .iter()
+        .filter_map(|s| VerifyingKey::from_bytes(&s.key).ok())
+        .collect()
+}
+
 /// One relay of a list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RelayEntry {
     pub id: NodeId,
     pub addr: SocketAddr,
 }
 
-/// An accepted list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An accepted list. Its serde form is that of the client's own store
+/// (`barking-net`, `relay_lists`), not of the signed file.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RelayList {
     pub signer: SignerId,
     pub seq: u64,
@@ -355,6 +368,17 @@ mod tests {
             signed_seq(&vec![b' '; MAX_LIST_BYTES + 1], &keys()),
             Err(ListRefusal::TooLarge)
         );
+    }
+
+    #[test]
+    fn signer_keys_are_those_of_the_table() {
+        let signer = Signer {
+            name: "test",
+            key: key().verifying_key().to_bytes(),
+            urls: &[],
+        };
+        assert_eq!(keys_of(&[signer]), keys());
+        assert_eq!(signer_keys().len(), SIGNERS.len());
     }
 
     #[test]

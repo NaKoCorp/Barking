@@ -10,7 +10,7 @@ use barking_proto::NodeId;
 use barking_proto::chunk::MAX_CHUNK_BYTES;
 use barking_proto::pow::{DEFAULT_POW_BITS, MAX_POW_BITS};
 use barking_proto::push::RelayRef;
-use barking_proto::relay_list::{SIGNERS, Signer};
+use barking_proto::relay_list::{SIGNERS, Signer, signer_keys};
 use barking_proto::routable;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::Deserialize;
@@ -237,14 +237,14 @@ pub struct RelayListsConfig {
 }
 
 impl RelayListsConfig {
-    /// The keys to trust and the URLs to fetch. Both empty when the section
-    /// turns the lists off, or when there is no signer: no list could be
-    /// accepted.
-    fn resolve(&self, signers: &[Signer]) -> (Vec<VerifyingKey>, Vec<String>) {
-        let keys: Vec<_> = signers
-            .iter()
-            .filter_map(|s| VerifyingKey::from_bytes(&s.key).ok())
-            .collect();
+    /// The keys to trust and the URLs to fetch, from `signers` and their
+    /// `keys`. Both empty when the section turns the lists off, or when there
+    /// is no signer: no list could be accepted.
+    fn resolve(
+        &self,
+        signers: &[Signer],
+        keys: Vec<VerifyingKey>,
+    ) -> (Vec<VerifyingKey>, Vec<String>) {
         let urls = self.urls.clone().unwrap_or_else(|| {
             let urls = signers.iter().flat_map(|s| s.urls);
             urls.map(|u| u.to_string()).collect()
@@ -536,7 +536,7 @@ impl Config {
         cfg.probe_relays = self.info.probe_relays.clone();
         let url = self.moderation.bulletin_url.trim();
         cfg.bulletin_url = (!url.is_empty()).then(|| url.to_string());
-        let (keys, urls) = self.relay_lists.resolve(SIGNERS);
+        let (keys, urls) = self.relay_lists.resolve(SIGNERS, signer_keys());
         cfg.relay_lists = Arc::new(RelayLists::new(keys));
         cfg.relay_list_urls = urls;
         cfg.max_response_bytes_in_flight = self.max_response_bytes_in_flight;
@@ -604,7 +604,7 @@ mod tests {
         let section = |text: &str| Config::parse(text).unwrap().relay_lists;
         // Absent: the URLs of the signers.
         assert_eq!(
-            section("").resolve(&signers),
+            section("").resolve(&signers, vec![key]),
             (
                 vec![key],
                 vec![
@@ -616,16 +616,16 @@ mod tests {
         // Others: the same signers, fetched elsewhere.
         let custom = section("[relay_lists]\nurls = [\"https://example.org/l.json\"]\n");
         assert_eq!(
-            custom.resolve(&signers),
+            custom.resolve(&signers, vec![key]),
             (vec![key], vec!["https://example.org/l.json".to_string()])
         );
         // Empty: no fetch, and no key, so that a saved list is not served.
         assert_eq!(
-            section("[relay_lists]\nurls = []\n").resolve(&signers),
+            section("[relay_lists]\nurls = []\n").resolve(&signers, vec![key]),
             (vec![], vec![])
         );
         // No signer: nothing could be accepted, nothing is fetched.
-        assert_eq!(custom.resolve(&[]), (vec![], vec![]));
+        assert_eq!(custom.resolve(&[], vec![]), (vec![], vec![]));
         assert!(Config::parse("[relay_lists]\nurl = \"x\"\n").is_err());
     }
 

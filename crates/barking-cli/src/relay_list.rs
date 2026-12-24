@@ -17,9 +17,7 @@ use barking_net::{Dialer, QuicDialer};
 use barking_proto::NodeId;
 use barking_proto::bulletin::{self, KeyRole};
 use barking_proto::bulletin_fetch;
-use barking_proto::relay_list::{
-    self, MAX_ENTRIES, MAX_LIST_BYTES, MAX_VALIDITY_SECS, RelayEntry, SIGNERS,
-};
+use barking_proto::relay_list::{self, MAX_ENTRIES, MAX_LIST_BYTES, MAX_VALIDITY_SECS, RelayEntry};
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
 use ed25519_dalek::VerifyingKey;
@@ -209,10 +207,7 @@ fn verify(source: &str, keys: &[String], expires_within: Option<u64>) -> CliResu
         fs::read(source)?
     };
     let trusted: Vec<VerifyingKey> = if keys.is_empty() {
-        SIGNERS
-            .iter()
-            .filter_map(|s| VerifyingKey::from_bytes(&s.key).ok())
-            .collect()
+        relay_list::signer_keys()
     } else {
         keys.iter()
             .map(|k| crate::bulletin::parse_public(k))
