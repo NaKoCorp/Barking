@@ -24,9 +24,9 @@ A message under the **Internet** card says where the problem seems to be. Your m
 |---|---|---|
 | **No internet connection** | The iPhone has no network. | Nothing: the app syncs again once the network is back. |
 | **Check your connection** | Neither a relay nor the site of the [backup relay list](#backup-relay-list) answered. A Wi-Fi network whose sign-in page is still waiting reads this way too. | Check the connection, then tap **Try again**. |
-| **Internet works, but no relay answers…** | The site answered, no relay did. This network may block the relays, or they are down. | Tap **Try again** on another network first. If that fails, tap **Scan a relay QR code**. |
+| **Internet works, but no relay answers…** | The site answered, no relay did. This network may block the relays, or they are down. | Go to another network first, then tap **Sync now**. If that fails, tap **Scan a relay QR code**. |
 
-The last two come from the download of the backup relay list, and stand for 15 minutes. This version never shows them: it downloads no list yet. Without a recent download (the list is turned off, or its site was asked too recently), the card only says **Unreachable · nothing is lost**. The site can also be blocked while your connection works: **Check your connection** is a hint, not a proof.
+The last two come from the download of the backup relay list, and stand for 15 minutes. When the iPhone changes network, **Internet works, but no relay answers…** goes away until the next download: the relays may answer there. **Scan a relay QR code** stays. This version never shows them: it downloads no list yet. Without a recent download (the list is turned off, or its site was asked too recently), the card only says **Unreachable · nothing is lost**. The site can also be blocked while your connection works: **Check your connection** is a hint, not a proof.
 
 ### Scan a relay's QR code
 
@@ -84,9 +84,9 @@ When no relay answers, the app tries the relays of a signed list. It usually has
 > [!NOTE]
 > This version trusts no signer yet, so it asks for no list and never contacts the site. All of this starts with the version that carries the key of a signer.
 
-- **Only when no relay answers.** While one answers, the app does not contact the site. It does so only while it is open, at most every 6 hours after a valid list and every 15 minutes after a failure. **Sync now** and **Try again** follow the same delays.
+- **Only when no relay answers.** While one answers, the app does not contact the site. It does so only while it is open, and leaving the app stops the search. It downloads the list at most every 6 hours after a valid list, and every 15 minutes after a failure. **Sync now** and **Try again** follow the same delays.
 - **Who sees it.** GitHub, which hosts the site, then sees your IP address and can tell that you use Barking.
-- **The switch.** **Backup relay list**, at the bottom of the tab, is on by default. Off, the app never contacts the site, and the list comes from relays only. It applies to this iPhone, not to your other devices.
+- **The switch.** **Backup relay list**, at the bottom of the tab, is on by default. Off, the app never contacts the site, and the list comes from relays only. Turning it off stops a search under way. It applies to this iPhone, not to your other devices.
 - **The count.** [Transparency](settings.md#transparency) shows, for each day, how many times the site was contacted.
 
 A relay you blocked, or a relay that came with the app and that you removed, is never contacted this way. The list helps only if a relay it names can be reached: it is of no use on a network that blocks all UDP. See [Security](../security/index.md#the-signed-relay-list).

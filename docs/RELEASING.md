@@ -193,7 +193,7 @@ In the same pull request:
 
         grep -rniE "trusts no signer|signer yet|still empty|aucun signataire|encore vide|does not yet|none yet" docs README.md
 
-  They are in `docs/{en,fr}/app/network.md`, `security/index.md`, `start/limits.md`, `server/{configuration,network,machine}.md`, `cli/{reference,messages,nodes}.md`, `docs/deploy/barking-node.toml` and `README.md`. Reread each hit: some lines only mention a limit and stay.
+  They are in `docs/{en,fr}/app/{network,recover}.md`, `security/index.md`, `start/limits.md`, `server/{configuration,network,machine}.md`, `cli/{reference,messages,nodes}.md`, `docs/deploy/barking-node.toml` and `README.md`. Reread each hit: some lines only mention a limit and stay.
 - Update the published privacy policy and the App Store privacy answers. From that version on, GitHub, which hosts the site, sees the IP address of a client that no relay answered. Do not release before both are updated.
 
 ### Update the relays first

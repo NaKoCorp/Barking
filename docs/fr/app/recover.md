@@ -24,7 +24,7 @@ Votre identité tient dans votre phrase de récupération. Avec les 24 mots, un 
 
 L'écran le dit avant la saisie : votre identité revient, vos contacts aussi si vous aviez activé leur sauvegarde, votre historique de messages non.
 
-L'app cherche ensuite une sauvegarde des contacts sur les nœuds (voir [Sauvegarde des contacts](settings.md#sauvegarde-des-contacts)), et dit ce qu'elle a trouvé :
+L'app cherche ensuite une sauvegarde des contacts sur les nœuds (voir [Sauvegarde des contacts](settings.md#sauvegarde-des-contacts)). Si aucun ne répond, elle essaie les relais de la [liste de secours](network.md#liste-de-secours), et affiche entre-temps **Recherche d'autres relais…** (cette version ne fait encore confiance à aucun signataire et saute cette étape). Elle dit enfin ce qu'elle a trouvé :
 
 - Contacts retrouvés : vos contacts reviennent, et Barking leur envoie votre nouvelle carte. **Continuer** ouvre l'app.
 - Pas de sauvegarde : vos contacts n'étaient pas sauvegardés. Ceux qui vous écrivent arriveront dans Invitations ; ajoutez les autres avec leur code. **Ajouter un contact** ou **Plus tard**.

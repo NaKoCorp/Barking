@@ -24,7 +24,7 @@ Your identity lives in your recovery phrase. With the 24 words, a new iPhone bec
 
 The screen says it before you type: your identity comes back, your contacts too if you had turned on their backup, your message history does not.
 
-The app then looks for a contacts backup on the nodes (see [Contacts backup](settings.md#contacts-backup)), and says what it found:
+The app then looks for a contacts backup on the nodes (see [Contacts backup](settings.md#contacts-backup)). If none answers, it tries the relays of the [backup relay list](network.md#backup-relay-list), and says **Looking for other relays…** meanwhile (this version trusts no signer yet, and skips this step). Then it says what it found:
 
 - Contacts found: your contacts come back, and Barking sends them your new card. **Continue** opens the app.
 - No backup: your contacts were not backed up. Those who write to you will appear in Invitations; add the others with their code. **Add a contact** or **Later**.

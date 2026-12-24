@@ -24,9 +24,9 @@ Un message sous la carte **Internet** dit d'où semble venir le problème. Entre
 |---|---|---|
 | **Pas de connexion internet** | L'iPhone n'a pas de réseau. | Rien : l'app se synchronise dès que le réseau revient. |
 | **Vérifie ta connexion** | Ni un relais, ni le site de la [liste de secours](#liste-de-secours) n'a répondu. Un Wi-Fi dont la page de connexion attend encore donne le même message. | Vérifiez la connexion, puis touchez **Réessayer**. |
-| **Internet fonctionne, mais aucun relais ne répond…** | Le site a répondu, aucun relais ne l'a fait. Ce réseau bloque peut-être les relais, ou ils sont en panne. | Touchez d'abord **Réessayer** sur un autre réseau. Si cela ne suffit pas, touchez **Scanner le code QR d'un relais**. |
+| **Internet fonctionne, mais aucun relais ne répond…** | Le site a répondu, aucun relais ne l'a fait. Ce réseau bloque peut-être les relais, ou ils sont en panne. | Passez d'abord sur un autre réseau, puis touchez **Synchroniser**. Si cela ne suffit pas, touchez **Scanner le code QR d'un relais**. |
 
-Les deux derniers viennent du téléchargement de la liste de secours, et valent 15 minutes. Cette version ne les affiche jamais : elle ne télécharge pas encore de liste. Sans téléchargement récent (la liste est désactivée, ou son site a été contacté il y a trop peu de temps), la carte affiche seulement **Injoignable · rien n'est perdu**. Le site peut aussi être bloqué alors que votre connexion fonctionne : **Vérifie ta connexion** est une piste, pas une preuve.
+Les deux derniers viennent du téléchargement de la liste de secours, et valent 15 minutes. Quand l'iPhone change de réseau, **Internet fonctionne, mais aucun relais ne répond…** disparaît jusqu'au prochain téléchargement : les relais répondent peut-être sur celui-ci. **Scanner le code QR d'un relais** reste. Cette version ne les affiche jamais : elle ne télécharge pas encore de liste. Sans téléchargement récent (la liste est désactivée, ou son site a été contacté il y a trop peu de temps), la carte affiche seulement **Injoignable · rien n'est perdu**. Le site peut aussi être bloqué alors que votre connexion fonctionne : **Vérifie ta connexion** est une piste, pas une preuve.
 
 ### Scanner le code QR d'un relais
 
@@ -84,9 +84,9 @@ Quand aucun relais ne répond, l'app essaie les relais d'une liste signée. En g
 > [!NOTE]
 > Cette version ne fait encore confiance à aucun signataire : elle ne demande pas de liste et ne contacte jamais le site. Tout ceci commence avec la version qui contient la clé d'un signataire.
 
-- **Seulement quand aucun relais ne répond.** Tant qu'un relais répond, l'app ne contacte pas le site. Elle ne le fait que lorsqu'elle est ouverte, au plus toutes les 6 heures après une liste valide et toutes les 15 minutes après un échec. **Synchroniser** et **Réessayer** suivent les mêmes délais.
+- **Seulement quand aucun relais ne répond.** Tant qu'un relais répond, l'app ne contacte pas le site. Elle ne le fait que lorsqu'elle est ouverte, et quitter l'app arrête la recherche. Elle télécharge la liste au plus toutes les 6 heures après une liste valide et toutes les 15 minutes après un échec. **Synchroniser** et **Réessayer** suivent les mêmes délais.
 - **Qui le voit.** GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking.
-- **L'interrupteur.** **Liste de secours**, en bas de l'onglet, est activé par défaut. Désactivé, l'app ne contacte jamais le site, et la liste ne vient que des relais. Il vaut pour cet iPhone, pas pour vos autres appareils.
+- **L'interrupteur.** **Liste de secours**, en bas de l'onglet, est activé par défaut. Désactivé, l'app ne contacte jamais le site, et la liste ne vient que des relais. Le désactiver arrête une recherche en cours. Il vaut pour cet iPhone, pas pour vos autres appareils.
 - **Le compte.** [Transparence](settings.md#transparence) indique, pour chaque jour, combien de fois le site a été contacté.
 
 Un relais que vous avez bloqué, ou un relais fourni avec l'app que vous avez retiré, n'est jamais contacté par ce chemin. La liste n'aide que si un relais qu'elle nomme est joignable : elle ne sert à rien sur un réseau qui bloque tout l'UDP. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
