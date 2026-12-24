@@ -62,11 +62,17 @@ pub fn next_wait(failures: u32, period: Duration) -> Duration {
 
 /// The body of `url`, at most `MAX_BYTES`.
 pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchError> {
+    fetch_capped(url, MAX_BYTES).await
+}
+
+/// The body of `url`, at most `max` bytes: the same exchange as [`fetch`]
+/// for another file (the relay list).
+pub async fn fetch_capped(url: &str, max: usize) -> Result<Vec<u8>, FetchError> {
     let uri: Uri = url.parse().map_err(|_| FetchError::NotHttps)?;
     if uri.scheme_str() != Some("https") || uri.host().is_none() {
         return Err(FetchError::NotHttps);
     }
-    tokio::time::timeout(TIMEOUT, get(&uri))
+    tokio::time::timeout(TIMEOUT, get(&uri, max))
         .await
         .map_err(|_| FetchError::Unreachable)?
 }
@@ -80,7 +86,7 @@ impl Drop for Driver {
     }
 }
 
-async fn get(uri: &Uri) -> Result<Vec<u8>, FetchError> {
+async fn get(uri: &Uri, max: usize) -> Result<Vec<u8>, FetchError> {
     let unreachable = |_| FetchError::Unreachable;
     let authority = uri.authority().ok_or(FetchError::NotHttps)?.as_str();
     let host = uri
@@ -121,14 +127,14 @@ async fn get(uri: &Uri) -> Result<Vec<u8>, FetchError> {
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > MAX_BYTES as u64) {
+    if declared.is_some_and(|n| n > max as u64) {
         return Err(FetchError::TooLarge);
     }
     let mut body = Vec::new();
     while let Some(frame) = resp.body_mut().frame().await {
         let frame = frame.map_err(|_| FetchError::Unreachable)?;
         if let Ok(chunk) = frame.into_data() {
-            if chunk.len() > MAX_BYTES - body.len() {
+            if chunk.len() > max - body.len() {
                 return Err(FetchError::TooLarge);
             }
             body.extend_from_slice(&chunk);
@@ -177,6 +183,11 @@ mod tests {
             "not a url",
         ] {
             assert_eq!(fetch(url).await, Err(FetchError::NotHttps), "{url}");
+            assert_eq!(
+                fetch_capped(url, 1024).await,
+                Err(FetchError::NotHttps),
+                "{url}"
+            );
         }
     }
 }

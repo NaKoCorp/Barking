@@ -8,6 +8,7 @@ mod census;
 mod keys;
 mod nodes;
 mod passphrase;
+mod relay_list;
 mod report;
 
 use std::fs;
@@ -178,6 +179,9 @@ enum Command {
     /// Needs no identity.
     #[command(subcommand)]
     Bulletin(bulletin::BulletinCommand),
+    /// Signs a list of relays, or checks one. Needs no identity.
+    #[command(subcommand, name = "relay-list")]
+    RelayList(relay_list::RelayListCommand),
     /// Builds a report file from my store, or opens one with the
     /// moderation key (no identity needed to open).
     #[command(subcommand)]
@@ -405,6 +409,7 @@ fn run(cli: Cli) -> CliResult<()> {
     let cli = match cli.command {
         Command::Keys(cmd) => return keys::run(cmd),
         Command::Bulletin(cmd) => return bulletin::run(cmd),
+        Command::RelayList(cmd) => return relay_list::run(cmd),
         Command::GateKeys { address, id } => return bulletin::gate_keys(&address, &id),
         Command::Appeal(appeal::AppealCommand::Verify { file }) => return appeal::verify(&file),
         Command::Report(report::ReportCommand::Open { file, key }) => {
@@ -669,6 +674,7 @@ fn run(cli: Cli) -> CliResult<()> {
         | Command::GateKeys { .. }
         | Command::Keys(_)
         | Command::Bulletin(_)
+        | Command::RelayList(_)
         | Command::Report(_)
         | Command::Appeal(_) => {
             unreachable!("handled before the data directory")

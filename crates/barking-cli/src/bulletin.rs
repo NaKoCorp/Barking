@@ -133,7 +133,7 @@ fn sign_reserve(key: &Path, payload: &Path, out: &Path) -> CliResult<()> {
     Ok(())
 }
 
-fn parse_public(hex: &str) -> CliResult<VerifyingKey> {
+pub fn parse_public(hex: &str) -> CliResult<VerifyingKey> {
     let raw = HEXLOWER
         .decode(hex.trim().as_bytes())
         .ok()

@@ -1,4 +1,4 @@
-//! `barking keys`: creates the three moderation key pairs (spec §5.2,
+//! `barking keys`: creates the moderation key pairs and the relay list key (spec §5.2,
 //! §6.2) and prints their public halves. Needs no identity.
 //!
 //! The private half goes to a new 0600 file, one line: the moderation key
@@ -50,6 +50,9 @@ pub enum KeyKind {
     Bulletin,
     /// Ed25519 key, kept offline, that signs a bulletin retiring the bulletin key.
     Reserve,
+    /// Ed25519 key, kept offline, that signs the list of relays.
+    #[value(name = "relay-list")]
+    RelayList,
 }
 
 pub fn run(cmd: KeysCommand) -> CliResult<()> {
@@ -63,6 +66,7 @@ pub fn run(cmd: KeysCommand) -> CliResult<()> {
                 }
                 KeyKind::Bulletin => signing(KeyRole::Bulletin, &mut rng),
                 KeyKind::Reserve => signing(KeyRole::Reserve, &mut rng),
+                KeyKind::RelayList => signing(KeyRole::RelayList, &mut rng),
             };
             create_private(&out, text.as_bytes())?;
             print!("{public}");
@@ -81,17 +85,17 @@ fn signing(role: KeyRole, rng: &mut impl rand::CryptoRng) -> (Zeroizing<String>,
     (bulletin::secret_text(role, &key), signing_public(&key))
 }
 
-/// The public lines of a private key file, whichever of the three it is.
+/// The public lines of a private key file, whichever of the four it is.
 fn public_of(text: &str) -> CliResult<String> {
     if let Ok(key) = ModerationKey::from_secret_text(text) {
         return Ok(moderation_public(&key));
     }
-    for role in [KeyRole::Bulletin, KeyRole::Reserve] {
+    for role in [KeyRole::Bulletin, KeyRole::Reserve, KeyRole::RelayList] {
         if let Some(key) = bulletin::from_secret_text(role, text) {
             return Ok(signing_public(&key));
         }
     }
-    fail("Not a moderation, bulletin or reserve key file")
+    fail("Not a moderation, bulletin, reserve or relay list key file")
 }
 
 fn moderation_public(key: &ModerationKey) -> String {

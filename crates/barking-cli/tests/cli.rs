@@ -1531,6 +1531,158 @@ mod node {
         let pending = ok(&a, &["outbox", "--out", path_arg(&da.path().join("again"))]);
         assert!(pending.contains("1 packet pending"), "{pending}");
     }
+
+    /// `barking relay-list ...` with the test nodes' loopback addresses allowed.
+    fn relay_list(args: &[&str]) -> Command {
+        let mut c = Command::cargo_bin("barking").unwrap();
+        c.env("BARKING_TEST_ALLOW_PRIVATE", "1")
+            .arg("relay-list")
+            .args(args);
+        c
+    }
+
+    fn hex(k: &[u8]) -> String {
+        data_encoding::HEXLOWER.encode(k)
+    }
+
+    /// A list of the live node signs, verifies with the printed key, and a
+    /// private key file keeps its mode.
+    #[test]
+    fn relay_list_sign_then_verify() {
+        let node = TestNode::start(0);
+        let (dir, key_file, _id, public, _) = new_key("relay-list");
+        let relays = dir.path().join("relays.txt");
+        fs::write(
+            &relays,
+            format!("# the first relay\n\n{}@{}\n", node.id, node.addr),
+        )
+        .unwrap();
+        let out = dir.path().join("list.json");
+        relay_list(&["sign", "--key"])
+            .arg(&key_file)
+            .arg("--relays")
+            .arg(&relays)
+            .args(["--seq", "7", "--out"])
+            .arg(&out)
+            .assert()
+            .success();
+        relay_list(&["verify"])
+            .arg(&out)
+            .args(["--key", &hex(&public)])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("relays=1"))
+            .stdout(predicate::str::contains("seq=7"))
+            .stdout(predicate::str::contains("signer="))
+            .stdout(predicate::str::contains("expires_at="));
+        // Without --key the built-in signers are trusted: there are none yet.
+        relay_list(&["verify"])
+            .arg(&out)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("unknown key"));
+    }
+
+    #[test]
+    fn relay_list_sign_refuses_a_silent_relay() {
+        let node = TestNode::start(0);
+        let silent = NodeId::from_public_key(&key(1).verifying_key());
+        let (dir, key_file, ..) = new_key("relay-list");
+        let relays = dir.path().join("relays.txt");
+        fs::write(
+            &relays,
+            format!("{}@{}\n{silent}@127.0.0.1:9\n", node.id, node.addr),
+        )
+        .unwrap();
+        let out = dir.path().join("list.json");
+        let run = relay_list(&["sign", "--key"])
+            .arg(&key_file)
+            .arg("--relays")
+            .arg(&relays)
+            .args(["--seq", "1", "--out"])
+            .arg(&out)
+            .assert()
+            .failure();
+        let out_text = run.get_output().clone();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out_text.stdout),
+            String::from_utf8_lossy(&out_text.stderr)
+        );
+        assert!(text.contains("line 2"), "{text}");
+        assert!(!text.contains("line 1"), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!out.exists());
+        // --skip-check signs it anyway.
+        relay_list(&["sign", "--skip-check", "--key"])
+            .arg(&key_file)
+            .arg("--relays")
+            .arg(&relays)
+            .args(["--seq", "1", "--out"])
+            .arg(&out)
+            .assert()
+            .success();
+        assert!(out.exists());
+    }
+
+    #[test]
+    fn relay_list_verify_expires_within() {
+        let node = TestNode::start(0);
+        let (dir, key_file, _id, public, _) = new_key("relay-list");
+        let relays = dir.path().join("relays.txt");
+        fs::write(&relays, format!("{}@{}\n", node.id, node.addr)).unwrap();
+        let out = dir.path().join("list.json");
+        relay_list(&["sign", "--days", "10", "--key"])
+            .arg(&key_file)
+            .arg("--relays")
+            .arg(&relays)
+            .args(["--seq", "1", "--out"])
+            .arg(&out)
+            .assert()
+            .success();
+        let verify = |days: &str| {
+            let mut c = relay_list(&["verify"]);
+            c.arg(&out)
+                .args(["--key", &hex(&public), "--expires-within", days]);
+            c
+        };
+        verify("5").assert().success();
+        verify("30")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("expires"));
+        // The signer refuses a validity the clients would refuse.
+        for days in ["0", "91"] {
+            relay_list(&["sign", "--skip-check", "--days", days, "--key"])
+                .arg(&key_file)
+                .arg("--relays")
+                .arg(&relays)
+                .args(["--seq", "2", "--out"])
+                .arg(dir.path().join(format!("bad{days}.json")))
+                .assert()
+                .failure();
+        }
+    }
+
+    #[test]
+    fn relay_list_sign_never_overwrites() {
+        let node = TestNode::start(0);
+        let (dir, key_file, ..) = new_key("relay-list");
+        let relays = dir.path().join("relays.txt");
+        fs::write(&relays, format!("{}@{}\n", node.id, node.addr)).unwrap();
+        let out = dir.path().join("list.json");
+        fs::write(&out, "precious").unwrap();
+        relay_list(&["sign", "--key"])
+            .arg(&key_file)
+            .arg("--relays")
+            .arg(&relays)
+            .args(["--seq", "1", "--out"])
+            .arg(&out)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("already exists"));
+        assert_eq!(fs::read_to_string(&out).unwrap(), "precious");
+    }
 }
 
 fn now_secs() -> u64 {

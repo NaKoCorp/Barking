@@ -354,7 +354,7 @@ Ces commandes créent les clés dont NakoCorp se sert pour la modération. Elles
 ### barking keys new
 
 ```text
-barking keys new <moderation|bulletin|reserve> --out <FICHIER>
+barking keys new <moderation|bulletin|reserve|relay-list> --out <FICHIER>
 ```
 
 Crée une paire de clés, écrit sa moitié privée dans `<FICHIER>` (une ligne, permissions `0600`) et affiche sa moitié publique. Un fichier existant n'est jamais écrasé : `<FICHIER> already exists`.
@@ -364,6 +364,7 @@ Crée une paire de clés, écrit sa moitié privée dans `<FICHIER>` (une ligne,
 | `moderation` | Clé hybride X25519 + ML-KEM-768 pour laquelle les dossiers de signalement sont scellés. | 1 216 octets |
 | `bulletin` | Clé Ed25519 qui signe le bulletin de modération à chaque déploiement du site. | 32 octets |
 | `reserve` | Clé Ed25519 gardée hors ligne. Elle ne signe qu'un bulletin qui retire la clé de bulletin. | 32 octets |
+| `relay-list` | Clé Ed25519 gardée hors ligne qui signe la liste des relais. | 32 octets |
 
 La moitié publique s'affiche sur deux lignes :
 
@@ -378,7 +379,7 @@ public=<la clé publique en hexadécimal>
 barking keys public <FICHIER>
 ```
 
-Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin or reserve key file`.
+Réaffiche les deux lignes de `keys new` à partir d'un fichier de clé privée. Tout autre fichier : `Not a moderation, bulletin, reserve or relay list key file`.
 
 ### barking bulletin verify
 
@@ -400,6 +401,33 @@ barking bulletin sign-reserve --key <FICHIER> --payload <FICHIER> --out <FICHIER
 ```
 
 Signe un bulletin à la main avec la clé de réserve, après la compromission de la clé de bulletin. Le fichier donné à `--payload` contient le JSON à signer ; son `retired_keys` doit nommer au moins une clé, sinon la clé de réserve ne signe pas : `The reserve key only signs a bulletin that retires a key`. Un fichier de sortie existant n'est jamais écrasé.
+
+### barking relay-list sign
+
+```text
+barking relay-list sign --key <FICHIER> --relays <TXT> --seq <N> --out <FICHIER> [--days <JOURS>] [--skip-check]
+```
+
+Signe la liste des relais avec la clé de liste de relais et écrit le fichier de liste. `<TXT>` contient un `id@ip:port` par ligne ; `#` commence un commentaire. Chaque relais doit d'abord prouver son identité : un relais qui ne répond pas est nommé par sa ligne (`line 2`), jamais par son adresse, et rien n'est écrit. Un fichier de sortie existant n'est jamais écrasé.
+
+| Option | Effet |
+|---|---|
+| `--seq <N>` | Le numéro de la liste. Les clients refusent une liste numérotée en dessous de la dernière acceptée. |
+| `--days <JOURS>` | Validité, de 1 à 90 (90 par défaut). |
+| `--skip-check` | Signe sans demander aux relais de répondre. |
+
+### barking relay-list verify
+
+```text
+barking relay-list verify <FICHIER|URL> [--key <HEX>]... [--expires-within <JOURS>]
+```
+
+Vérifie une liste de relais, depuis un fichier ou une adresse `https://`, et affiche son signataire (`signer=`), son numéro (`seq=`), son expiration (`expires_at=`) et son nombre de relais (`relays=`). Une liste refusée affiche la raison : `Relay list refused: …`.
+
+| Option | Effet |
+|---|---|
+| `--key <HEX>` | Une clé publique de confiance (64 caractères hexadécimaux), à la place des signataires intégrés à Barking. Répétable. |
+| `--expires-within <JOURS>` | Échoue si la liste expire dans ce nombre de jours. |
 
 ### barking gate-keys
 
