@@ -500,8 +500,8 @@ pub struct DeliverySummary {
     /// (past the nodes' ack grace, or a migrated delivery without a queue
     /// row): the relays can no longer confirm it.
     pub awaiting_verdict: bool,
-    /// When a rescue copy last carried the message (`messages.rescue_sent_at`),
-    /// so a bubble can say when it left; `None` if none ever did, and for a
+    /// When a rescue copy carrying the message was last prepared, not when it
+    /// left (`messages.rescue_sent_at`), for the bubble; `None` if none ever did, and for a
     /// reaction's send.
     pub rescue_sent_at: Option<u64>,
 }
