@@ -257,7 +257,7 @@ async fn signers_are_fetched_together_and_their_urls_in_turn() {
         (u("b"), Ok(b"b".to_vec())),
     ]);
     let signers = [signer(1, &["a1", "a2"]), signer(2, &["b"])];
-    let got = fetch_lists(&t, &signers, &mut StdRng::seed_from_u64(1)).await;
+    let got = fetch_lists(&t, &signers, |_| true, &mut StdRng::seed_from_u64(1)).await;
     // Every failure is told: one URL of the signer did reach a site.
     assert_eq!(got.len(), 3);
     assert!(got.contains(&Err(ListFetchError::Status(500))));
@@ -268,7 +268,7 @@ async fn signers_are_fetched_together_and_their_urls_in_turn() {
     assert_eq!(times, [0, 0, 1]);
 
     assert!(
-        fetch_lists(&t, &[], &mut StdRng::seed_from_u64(1))
+        fetch_lists(&t, &[], |_| true, &mut StdRng::seed_from_u64(1))
             .await
             .is_empty()
     );
@@ -280,10 +280,44 @@ async fn a_list_received_ends_its_signer_in_random_order() {
     for seed in 0..60 {
         let t = Scripted::new(["a1", "a2", "a3"].map(|n| (u(n), Ok(n.into()))));
         let signers = [signer(1, &["a1", "a2", "a3"])];
-        let got = fetch_lists(&t, &signers, &mut StdRng::seed_from_u64(seed)).await;
+        let got = fetch_lists(&t, &signers, |_| true, &mut StdRng::seed_from_u64(seed)).await;
         let asked = t.asked.into_inner().unwrap();
         assert_eq!((got.len(), asked.len()), (1, 1));
         *first.entry(asked[0].0.clone()).or_insert(0) += 1;
     }
     assert_eq!(first.len(), 3, "every URL comes first at times: {first:?}");
+}
+
+/// A host serving a stale or tampered file does not hide the next one.
+#[tokio::test(start_paused = true)]
+async fn a_refused_file_moves_on_to_the_next_url() {
+    let mut refused_first = 0;
+    for seed in 0..20 {
+        let t = Scripted::new([
+            (u("bad"), Ok(b"bad".to_vec())),
+            (u("good"), Ok(b"good".to_vec())),
+        ]);
+        let signers = [signer(1, &["bad", "good"])];
+        let valid = |b: &[u8]| b == b"good";
+        let got = fetch_lists(&t, &signers, valid, &mut StdRng::seed_from_u64(seed)).await;
+        let asked: Vec<Url> = t
+            .asked
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.0)
+            .collect();
+        if asked[0] == u("bad") {
+            refused_first += 1;
+            assert_eq!(asked, [u("bad"), u("good")]);
+            // The refused file stays in the results: its site was reached.
+            assert_eq!(got, [Ok(b"bad".to_vec()), Ok(b"good".to_vec())]);
+            assert!(site_reached(&got[0]) && contacted(&got[0]));
+        } else {
+            // A valid file ends the search.
+            assert_eq!(asked, [u("good")]);
+            assert_eq!(got, [Ok(b"good".to_vec())]);
+        }
+    }
+    assert!((1..20).contains(&refused_first), "{refused_first}");
 }

@@ -78,23 +78,29 @@ pub fn contacted(r: &Result<Vec<u8>, ListFetchError>) -> bool {
 }
 
 /// Fetches the lists of `signers` in parallel. The URLs of one signer are
-/// tried in turn, in random order, up to the first that gives a file. Returns
-/// the result of every URL tried, failures included, so that the caller can
-/// tell whether any site was reached.
+/// tried in turn, in random order, up to the first that gives a file `valid`
+/// accepts: a host with a stale or tampered file does not hide the next one.
+///
+/// Returns the result of every URL tried, failures and refused files (`Ok`)
+/// included. The caller makes one `ListStore::note_web` call of them all:
+/// `ok` if at least one file is a valid list, `contacted` if at least one
+/// result is [`contacted`].
 pub async fn fetch_lists<T: ListTransport>(
     t: &T,
     signers: &[SignerUrls],
+    valid: impl Fn(&[u8]) -> bool + Sync,
     rng: &mut impl rand_core::Rng,
 ) -> Vec<Result<Vec<u8>, ListFetchError>> {
     let mut orders: Vec<Vec<&Url>> = signers.iter().map(|s| s.urls.iter().collect()).collect();
     for urls in &mut orders {
         urls.shuffle(rng);
     }
+    let valid = &valid;
     let by_signer = join_all(orders.into_iter().map(|urls| async move {
         let mut results = Vec::new();
         for url in urls {
             let r = t.get(url).await;
-            let done = r.is_ok();
+            let done = r.as_ref().is_ok_and(|bytes| valid(bytes));
             results.push(r);
             if done {
                 break;
