@@ -116,6 +116,12 @@ struct FileJson {
     sig: String,
 }
 
+/// The schema alone of a signed payload, whatever else it holds.
+#[derive(serde::Deserialize)]
+struct SchemaJson {
+    schema: u32,
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct PayloadJson {
@@ -196,10 +202,14 @@ fn open(bytes: &[u8], keys: &[VerifyingKey]) -> Result<(SignerId, PayloadJson), 
     key.verify(&signed_bytes(&payload), &sig)
         .map_err(|_| ListRefusal::BadSignature)?;
 
-    let p: PayloadJson = serde_json::from_slice(&payload).map_err(|_| ListRefusal::Malformed)?;
-    if p.schema != SCHEMA {
+    // First, whatever the other fields: a later schema is no malformed list,
+    // and a relay that serves one does not lie.
+    let SchemaJson { schema } =
+        serde_json::from_slice(&payload).map_err(|_| ListRefusal::Malformed)?;
+    if schema != SCHEMA {
         return Err(ListRefusal::Schema);
     }
+    let p = serde_json::from_slice(&payload).map_err(|_| ListRefusal::Malformed)?;
     Ok((signer, p))
 }
 
@@ -535,6 +545,39 @@ mod tests {
             Err(ListRefusal::Older)
         );
         assert!(verify(&bytes, &keys(), Some(5), NOW, false).is_ok());
+    }
+
+    /// Signed by the operator for later versions: an honest relay may serve
+    /// it to this one, so it must not read as a lie.
+    #[test]
+    fn a_later_schema_is_said_as_such_whatever_it_holds() {
+        let more = r#"{"schema":2,"seq":8,"issued_at":1,"expires_at":2,"relays":[],"region":"eu"}"#;
+        let other = r#"{"schema":2,"seq":8,"relays":{"eu":["a"]}}"#;
+        for payload in [more, other] {
+            let file = file_with(payload);
+            assert_eq!(check(&file), Err(ListRefusal::Schema), "{payload}");
+            assert_eq!(signed_seq(&file, &keys()), Err(ListRefusal::Schema));
+        }
+        // In the schema of today, or without one, nothing unknown passes.
+        for payload in [
+            more.replace("\"schema\":2", "\"schema\":1"),
+            other.replace("\"schema\":2", "\"schema\":1"),
+            r#"{"seq":8}"#.to_string(),
+            r#"{"schema":"2"}"#.to_string(),
+        ] {
+            assert_eq!(
+                check(&file_with(&payload)),
+                Err(ListRefusal::Malformed),
+                "{payload}"
+            );
+        }
+        // Not signed by the key it names: a lie, whatever its schema says.
+        let mut file: FileJson = serde_json::from_slice(&file_with(more)).unwrap();
+        file.sig = serde_json::from_slice::<FileJson>(&good()).unwrap().sig;
+        assert_eq!(
+            check(&serde_json::to_vec(&file).unwrap()),
+            Err(ListRefusal::BadSignature)
+        );
     }
 
     #[test]

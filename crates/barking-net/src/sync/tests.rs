@@ -5600,6 +5600,31 @@ mod relay_list {
         assert_eq!(held(&core), [5]);
     }
 
+    /// A list of a later schema, signed by key 1: its fields are not ours.
+    fn later_schema() -> Vec<u8> {
+        let payload = br#"{"schema":2,"seq":99,"relays":{"eu":[]},"region":"eu"}"#;
+        let signed = [barking_proto::relay_list::LIST_SIG_CONTEXT, payload].concat();
+        let sig = ed25519_dalek::Signer::sign(&key(1), &signed);
+        let b64 = data_encoding::BASE64URL_NOPAD;
+        serde_json::to_vec(&serde_json::json!({
+            "payload": b64.encode(payload),
+            "keyid": data_encoding::HEXLOWER.encode(&key_id(&key(1).verifying_key())),
+            "sig": b64.encode(&sig.to_bytes()),
+        }))
+        .unwrap()
+    }
+
+    /// A relay newer than this app, and the operator's list with it.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_serving_a_later_schema_is_not_scored() {
+        let later = || Ok(Some(later_schema()));
+        assert_eq!(blamed(vec![later(), Ok(None), later()]).await, [false; 3]);
+        let (_dir, mut core, net) = setup();
+        script(&net, [later(), Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_silent_or_old_relay_is_not_scored() {
         // Older than the first one's, then the same again.

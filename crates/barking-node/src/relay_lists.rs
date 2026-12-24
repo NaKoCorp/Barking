@@ -206,6 +206,40 @@ mod tests {
         relay_list::sign(&key(n), seq, NOW, NOW + DAY, &[entry])
     }
 
+    /// A list of a later schema, signed by key 9: its fields are not ours.
+    fn later_schema() -> Vec<u8> {
+        let payload = br#"{"schema":2,"seq":99,"relays":{"eu":[]},"region":"eu"}"#;
+        let signed = [relay_list::LIST_SIG_CONTEXT, payload].concat();
+        let sig = ed25519_dalek::Signer::sign(&key(9), &signed);
+        let b64 = data_encoding::BASE64URL_NOPAD;
+        serde_json::to_vec(&serde_json::json!({
+            "payload": b64.encode(payload),
+            "keyid": data_encoding::HEXLOWER.encode(&id(9)),
+            "sig": b64.encode(&sig.to_bytes()),
+        }))
+        .unwrap()
+    }
+
+    /// The operator moved to a later schema before this node was updated: it
+    /// goes on with the list it holds, and its count of `seq` is untouched.
+    #[test]
+    fn a_later_schema_keeps_the_previous_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = trusting(&[9]);
+        l.keep_in(dir.path(), NOW);
+        assert_eq!(l.accept(&list(9, 5), NOW), Ok(true));
+        assert_eq!(l.accept(&later_schema(), NOW), Err(ListRefusal::Schema));
+        assert_eq!(l.answer(id(9), 0, NOW), Some(list(9, 5)));
+        assert_eq!(l.accept(&list(9, 6), NOW), Ok(true));
+
+        // Saved by a later version, then this one again.
+        std::fs::write(file_of(dir.path(), id(9)), later_schema()).unwrap();
+        let again = trusting(&[9]);
+        again.keep_in(dir.path(), NOW);
+        assert_eq!(again.answer(id(9), 0, NOW), None);
+        assert_eq!(again.accept(&list(9, 6), NOW), Ok(true));
+    }
+
     #[test]
     fn serves_only_a_newer_list() {
         let l = trusting(&[9]);
