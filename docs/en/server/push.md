@@ -24,7 +24,7 @@ The push relay takes wake-ups only from nodes, on a connection that presents a n
 
 - **The node** sees a sealed token and the push relay to call. It learns no device token.
 - **The push relay** sees the device token, the environment, the reason (message or receipt), when each wake-up happens, and the IP address and identifier of the node that sends it. It does not see the mailbox or any packet. It writes no address, token or mailbox to its logs, and stores nothing.
-- **Apple** sees that a device of the app is woken, and when, and the push relay's address and credentials. It sees no content.
+- **Apple** sees that a device of the app is woken, when, and whether it is for a message or a receipt, and the push relay's address and credentials. It sees no content.
 
 As with relays, you cannot check what someone else's push relay runs.
 

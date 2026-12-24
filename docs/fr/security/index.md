@@ -55,7 +55,7 @@ Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journa
 
 - L'app scelle son jeton de notification pour la clé hybride X25519 et ML-KEM-768 d'un relais de push (`barking-push`) et le dépose sur le relais qui tient sa boîte aux lettres. Ce relais ne peut pas ouvrir le jeton.
 - Quand un paquet arrive, le relais transmet le jeton scellé au relais de push, au plus une fois par minute et par abonnement. Le relais de push, qui n'accepte de jetons que des relais, l'ouvre et demande au service de notifications d'Apple (APNs) de réveiller le téléphone.
-- Le relais de push voit le jeton de notification de votre appareil et quand il est réveillé. Il ne stocke rien et n'écrit dans ses journaux ni adresse, ni boîte aux lettres, ni jeton.
+- Le relais de push voit le jeton de notification de votre appareil, quand il est réveillé, et si c'est pour un message ou un accusé de réception. Il ne stocke rien et n'écrit dans ses journaux ni adresse, ni boîte aux lettres, ni jeton.
 - Apple voit que votre téléphone est réveillé, et quand, sous au plus deux étiquettes par appareil et par jour (messages et accusés de réception), qui ne désignent aucune boîte aux lettres. La notification ne contient rien du message : le téléphone va chercher le paquet et le déchiffre lui-même.
 
 ## GIF, stickers, clips et mèmes (iPhone, désactivés par défaut)

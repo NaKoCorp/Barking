@@ -62,7 +62,7 @@ GitHub does not show it. The site replaces it with the drawing of that name, in 
 Screenshots of the app go in `docs/assets/screens/<lang>/` (`en` or `fr`, each showing the app in that language), in two versions: `<name>-light.png` and `<name>-dark.png`. Link the light one, with an alternative text that says what the screen shows:
 
 ```text
-![The screen for adding a contact, with the contact card field](../../assets/screens/en/add-contact-light.png)
+![Adding Sam: the name, the fingerprint, an alias field and the Send an invitation switch](../../assets/screens/en/add-contact-light.png)
 ```
 
 GitHub shows the light version. The site shows the one that matches the reader's theme. Both files must exist.

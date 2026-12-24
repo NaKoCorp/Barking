@@ -45,7 +45,7 @@ Each message you send shows one state:
 | **Awaiting acceptance** | On the network, but your contact has not accepted your invitation yet. |
 | **Received** | Your contact's device confirmed it (two checkmarks). |
 | **Not delivered** | No confirmation came back before the message expired, about 7 days after it was sealed. |
-| **Rescue prepared** | None of your contact's devices confirmed it. A rescue copy, which they can read even on a new phone, is waiting for a relay or has left. It expires about 7 days after it was prepared: without a confirmation by then, the message becomes **Not delivered**. |
+| **Rescue prepared** | None of your contact's devices confirmed it. A rescue copy, which they can read even on a new phone, is waiting for a relay or has left. It expires about 7 days after it was prepared. If it had left and no confirmation came back, the message can stay in this state. |
 
 **Details** shows each step with its time: sealed on this iPhone, deposited on which relay, received on which of your contact's devices. Under a relay, **Could see** says what that relay could learn: a sealed packet for a mailbox that changes every day, its size, and the IP address of whoever deposited it. Not the sender, not the text.
 

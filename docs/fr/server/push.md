@@ -24,7 +24,7 @@ Le relais de push n'accepte de réveils que des nœuds, sur une connexion qui pr
 
 - **Le nœud** voit un jeton scellé et le relais de push à appeler. Il n'apprend aucun jeton d'appareil.
 - **Le relais de push** voit le jeton de l'appareil, l'environnement, le motif (message ou accusé de réception), le moment de chaque réveil ainsi que l'adresse IP et l'identifiant du nœud qui l'envoie. Il ne voit ni la boîte aux lettres ni aucun paquet. Il n'écrit ni adresse, ni jeton, ni boîte aux lettres dans ses journaux, et ne stocke rien.
-- **Apple** voit qu'un appareil de l'app est réveillé, et quand, ainsi que l'adresse et les identifiants du relais de push. Il ne voit aucun contenu.
+- **Apple** voit qu'un appareil de l'app est réveillé, quand, et si c'est pour un message ou un accusé de réception, ainsi que l'adresse et les identifiants du relais de push. Il ne voit aucun contenu.
 
 Comme pour les relais, vous ne pouvez pas vérifier ce que fait tourner le relais de push de quelqu'un d'autre.
 
