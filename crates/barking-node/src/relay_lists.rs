@@ -37,6 +37,9 @@ pub struct RelayLists {
 #[derive(Default)]
 struct State {
     lists: HashMap<SignerId, RelayList>,
+    /// The last accepted `seq` of each signer: that of its list held, or of
+    /// a saved one that could no longer be loaded (expired).
+    last_seq: HashMap<SignerId, u64>,
     /// Where each list kept is saved (`keep_in`); `None`: memory only.
     dir: Option<PathBuf>,
 }
@@ -57,17 +60,17 @@ impl RelayLists {
         // The last `seq` depends on the signer, known once verified.
         let list = relay_list::verify(bytes, &self.keys, None, now, false)?;
         let mut st = self.state.lock().expect("relay lists lock");
-        if let Some(held) = st.lists.get(&list.signer) {
-            if list.seq < held.seq {
-                return Err(ListRefusal::Older);
-            }
-            if list.seq == held.seq {
-                return Ok(false);
-            }
+        if st.last_seq.get(&list.signer).is_some_and(|l| list.seq < *l) {
+            return Err(ListRefusal::Older);
+        }
+        let held = st.lists.get(&list.signer);
+        if held.is_some_and(|held| held.seq == list.seq) {
+            return Ok(false);
         }
         if let Some(dir) = &st.dir {
             save(dir, &list);
         }
+        st.last_seq.insert(list.signer, list.seq);
         st.lists.insert(list.signer, list);
         Ok(true)
     }
@@ -82,8 +85,9 @@ impl RelayLists {
 
     /// From now on saves each list kept in `dir`. First loads those saved
     /// there for the signers without a list yet, checked as fetched ones at
-    /// `now`; one refused, or unreadable, is left out. The lists already
-    /// held are saved at once.
+    /// `now`; one refused, or unreadable, is left out, but the `seq` of one
+    /// correctly signed (expired since) still counts as the last accepted.
+    /// The lists already held are saved at once.
     pub fn keep_in(&self, dir: &Path, now: u64) {
         let missing: Vec<SignerId> = {
             let mut st = self.state.lock().expect("relay lists lock");
@@ -103,8 +107,21 @@ impl RelayLists {
             };
             match self.accept(&bytes, now) {
                 Ok(_) => tracing::info!("relay lists: saved list loaded"),
-                Err(e) => tracing::warn!("relay lists: saved list refused ({e}), none held"),
+                Err(e) => {
+                    tracing::warn!("relay lists: saved list refused ({e}), none held");
+                    self.restore_seq(&bytes);
+                }
             }
+        }
+    }
+
+    /// Counts the `seq` of the saved list `bytes` as accepted, if its
+    /// signature is good.
+    fn restore_seq(&self, bytes: &[u8]) {
+        if let Ok((signer, seq)) = relay_list::signed_seq(bytes, &self.keys) {
+            let mut st = self.state.lock().expect("relay lists lock");
+            let last = st.last_seq.entry(signer).or_insert(seq);
+            *last = seq.max(*last);
         }
     }
 }
@@ -275,6 +292,47 @@ mod tests {
         // And replaced by the next list accepted.
         damaged.accept(&list(9, 4), NOW).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), list(9, 4));
+    }
+
+    #[test]
+    fn the_last_seq_survives_a_restart_after_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = RelayEntry {
+            id: NodeId([1; 32]),
+            addr: "93.184.216.34:4433".parse().unwrap(),
+        };
+        let short = relay_list::sign(&key(9), 6, NOW, NOW + 60, &[entry]);
+        let first = trusting(&[9]);
+        first.keep_in(dir.path(), NOW);
+        assert_eq!(first.accept(&short, NOW), Ok(true));
+
+        // Restarted once it has expired: not served, its number remembered.
+        let later = NOW + 120;
+        for fresh in [6, 7] {
+            let again = trusting(&[9]);
+            again.keep_in(dir.path(), later);
+            assert_eq!(again.answer(id(9), 0, later), None);
+            assert_eq!(again.accept(&list(9, 5), later), Err(ListRefusal::Older));
+            assert_eq!(again.answer(id(9), 0, later), None);
+            let path = file_of(dir.path(), id(9));
+            assert_eq!(std::fs::read(&path).unwrap(), short);
+            assert_eq!(again.accept(&list(9, fresh), later), Ok(true));
+            assert_eq!(again.answer(id(9), 0, later), Some(list(9, fresh)));
+            std::fs::write(&path, &short).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_saved_file_with_a_bad_signature_restores_no_seq() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut forged: serde_json::Value = serde_json::from_slice(&list(9, 6)).unwrap();
+        let other: serde_json::Value = serde_json::from_slice(&list(9, 7)).unwrap();
+        forged["sig"] = other["sig"].clone();
+        let path = file_of(dir.path(), id(9));
+        std::fs::write(&path, serde_json::to_vec(&forged).unwrap()).unwrap();
+        let l = trusting(&[9]);
+        l.keep_in(dir.path(), NOW);
+        assert_eq!(l.accept(&list(9, 5), NOW), Ok(true));
     }
 
     #[test]

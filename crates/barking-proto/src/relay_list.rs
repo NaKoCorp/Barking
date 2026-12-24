@@ -153,20 +153,16 @@ fn signed_bytes(payload: &[u8]) -> Vec<u8> {
     m
 }
 
-/// Checks the list file `bytes` at `now`: its size, a signature by one of
-/// `keys`, then its content: schema, validity, date, `seq` not below
-/// `last_seq` (the last accepted for this signer; equal is fine, so the same
-/// list may be fetched twice) and 1 to [`MAX_ENTRIES`] distinct, readable
-/// entries. One bad entry refuses the whole list: half a list is not what
-/// the operator signed. A private address is refused unless `allow_private`
-/// (tests, a local network).
-pub fn verify(
-    bytes: &[u8],
-    keys: &[VerifyingKey],
-    last_seq: Option<u64>,
-    now: u64,
-    allow_private: bool,
-) -> Result<RelayList, ListRefusal> {
+/// The signer and `seq` of the list file `bytes`, whatever its dates and
+/// entries: its size, its signature by one of `keys` and its form are
+/// checked. For a saved list that expired: its `seq` stays the last accepted
+/// one, but only [`verify`] says that a list may be used.
+pub fn signed_seq(bytes: &[u8], keys: &[VerifyingKey]) -> Result<(SignerId, u64), ListRefusal> {
+    open(bytes, keys).map(|(signer, p)| (signer, p.seq))
+}
+
+/// The signed content of the list file `bytes`: size, signature, schema.
+fn open(bytes: &[u8], keys: &[VerifyingKey]) -> Result<(SignerId, PayloadJson), ListRefusal> {
     if bytes.len() > MAX_LIST_BYTES {
         return Err(ListRefusal::TooLarge);
     }
@@ -191,6 +187,24 @@ pub fn verify(
     if p.schema != SCHEMA {
         return Err(ListRefusal::Schema);
     }
+    Ok((signer, p))
+}
+
+/// Checks the list file `bytes` at `now`: its size, a signature by one of
+/// `keys`, then its content: schema, validity, date, `seq` not below
+/// `last_seq` (the last accepted for this signer; equal is fine, so the same
+/// list may be fetched twice) and 1 to [`MAX_ENTRIES`] distinct, readable
+/// entries. One bad entry refuses the whole list: half a list is not what
+/// the operator signed. A private address is refused unless `allow_private`
+/// (tests, a local network).
+pub fn verify(
+    bytes: &[u8],
+    keys: &[VerifyingKey],
+    last_seq: Option<u64>,
+    now: u64,
+    allow_private: bool,
+) -> Result<RelayList, ListRefusal> {
+    let (signer, p) = open(bytes, keys)?;
     if p.expires_at <= p.issued_at || p.expires_at - p.issued_at > MAX_VALIDITY_SECS {
         return Err(ListRefusal::Malformed);
     }
@@ -318,6 +332,29 @@ mod tests {
         assert_eq!(list.expires_at, NOW + 86_400);
         assert_eq!(list.signer, key_id(&key().verifying_key()));
         assert_eq!(list.bytes, bytes);
+    }
+
+    #[test]
+    fn signed_seq_ignores_the_dates() {
+        let signer = key_id(&key().verifying_key());
+        let old = sign(&key(), 6, 1, 2, &[entry(1)]);
+        assert_eq!(check(&old), Err(ListRefusal::Expired));
+        assert_eq!(signed_seq(&old, &keys()), Ok((signer, 6)));
+        assert_eq!(signed_seq(&old, &[]), Err(ListRefusal::UnknownSigner));
+        let mut forged: FileJson = serde_json::from_slice(&old).unwrap();
+        let other: FileJson = serde_json::from_slice(&good()).unwrap();
+        forged.sig = other.sig;
+        let forged = serde_json::to_vec(&forged).unwrap();
+        assert_eq!(signed_seq(&forged, &keys()), Err(ListRefusal::BadSignature));
+        assert_eq!(signed_seq(b"{}", &keys()), Err(ListRefusal::Malformed));
+        assert_eq!(
+            signed_seq(&file_with(&payload(2, 6, 1, 2, &[text(1)])), &keys()),
+            Err(ListRefusal::Schema)
+        );
+        assert_eq!(
+            signed_seq(&vec![b' '; MAX_LIST_BYTES + 1], &keys()),
+            Err(ListRefusal::TooLarge)
+        );
     }
 
     #[test]
