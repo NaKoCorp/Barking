@@ -198,7 +198,9 @@ In the same pull request:
 
 ### Update the relays first
 
-A relay serves the list only if it runs a version that knows the signer and its `[relay_lists]` section has the URL (`urls = ["https://www.nakocorp.com/relays/list.json"]`, see `docs/deploy/barking-node.toml`). Update the relays and their config before releasing the app, so that they serve the list from the first day. A relay that runs protocol 9 is never asked for a list.
+A relay serves the list only if it runs a version that knows the signer. Update the relays before releasing the app, so that they serve the list from the first day. A relay that runs protocol 9 is never asked for a list.
+
+Their config needs no change: leave the `[relay_lists]` section out. Without `urls`, a relay downloads from the URLs built in for every signer. An explicit `urls` replaces them, and a relay that has one would miss the list of a signer added later. If a config must have the section, for a copy you host for example, install the new binary first: an old one refuses a section it does not know and does not start.
 
 ### Every month
 

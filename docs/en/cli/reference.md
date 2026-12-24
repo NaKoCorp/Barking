@@ -426,6 +426,7 @@ Signs the list of relays with the relay list key and writes the list file. `<TXT
 
 ```text
 barking relay-list verify <FILE|URL> [--key <HEX>]... [--expires-within <DAYS>]
+barking relay-list verify --pinned [--expires-within <DAYS>]
 ```
 
 Checks a relay list, from a file or an `https://` address, and prints its signer (`signer=`), its number (`seq=`), its expiry (`expires_at=`) and its number of relays (`relays=`). A refused list prints the reason: `Relay list refused: …`.
@@ -433,6 +434,7 @@ Checks a relay list, from a file or an `https://` address, and prints its signer
 | Option | Effect |
 |---|---|
 | `--key <HEX>` | A trusted public key (64 hexadecimal characters), instead of the signers built into Barking. Repeatable. |
+| `--pinned` | Checks the list at every address of every signer built into Barking, each against that signer's own key. Prints the number of signers (`signers=`), then each address (`url=`), and fails if one check fails. Without a built-in signer, as in this version, it prints `signers=0` and succeeds. |
 | `--expires-within <DAYS>` | Fails when the list expires within this many days. |
 
 ### barking gate-keys

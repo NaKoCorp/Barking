@@ -426,6 +426,7 @@ Signe la liste des relais avec la clé de liste de relais et écrit le fichier d
 
 ```text
 barking relay-list verify <FICHIER|URL> [--key <HEX>]... [--expires-within <JOURS>]
+barking relay-list verify --pinned [--expires-within <JOURS>]
 ```
 
 Vérifie une liste de relais, depuis un fichier ou une adresse `https://`, et affiche son signataire (`signer=`), son numéro (`seq=`), son expiration (`expires_at=`) et son nombre de relais (`relays=`). Une liste refusée affiche la raison : `Relay list refused: …`.
@@ -433,6 +434,7 @@ Vérifie une liste de relais, depuis un fichier ou une adresse `https://`, et af
 | Option | Effet |
 |---|---|
 | `--key <HEX>` | Une clé publique de confiance (64 caractères hexadécimaux), à la place des signataires intégrés à Barking. Répétable. |
+| `--pinned` | Vérifie la liste à chaque adresse de chaque signataire intégré à Barking, chacune avec la clé de ce signataire. Affiche le nombre de signataires (`signers=`), puis chaque adresse (`url=`), et échoue si une vérification échoue. Sans signataire intégré, comme dans cette version, affiche `signers=0` et réussit. |
 | `--expires-within <JOURS>` | Échoue si la liste expire dans ce nombre de jours. |
 
 ### barking gate-keys
