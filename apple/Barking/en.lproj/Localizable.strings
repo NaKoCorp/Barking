@@ -214,3 +214,14 @@
 
 /* Contacts backup: going on without it. */
 "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days." = "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days.";
+
+/* Network: whether the connection or the relays are at fault, and a relay just added. */
+"Looking for other relays…" = "Looking for other relays…";
+"No internet connection" = "No internet connection";
+"Check your connection" = "Check your connection";
+"Internet works, but no relay answers. This network may block them, or they are down. Try another network first." = "Internet works, but no relay answers. This network may block them, or they are down. Try another network first.";
+"Syncs again" = "Syncs again";
+"This relay answers" = "This relay answers";
+"This relay does not answer" = "This relay does not answer";
+"Relay added. No relay answers for now, check your connection." = "Relay added. No relay answers for now, check your connection.";
+"No relay yet." = "No relay yet.";

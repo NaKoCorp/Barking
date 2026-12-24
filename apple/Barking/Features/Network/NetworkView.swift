@@ -11,6 +11,10 @@ struct NetworkView: View {
     /// The add sheet's camera, and what it last read when not a relay.
     @State private var scanning = false
     @State private var notARelay = false
+    /// The scan offered when the relays are silent, and what it read: asked
+    /// about once its sheet has closed.
+    @State private var scanningRelay = false
+    @State private var scannedRelay: AppRouter.RelayLink?
     /// A relay from a shared link, waiting for "Add".
     @State private var confirming: AppRouter.RelayLink?
     /// A relay shown as a QR code, for another phone to scan.
@@ -27,27 +31,39 @@ struct NetworkView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    internetCard
-                    syncCard.padding(.top, Space.s3)
-                    // 24 pt above a section label, 8 below (U-14).
-                    SectionLabel("Internet relays").padding(.top, Space.section - Space.s2)
-                    relaysCard
-                    // A quiet line under the card (§7.1).
-                    Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
-                        .font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, Space.s1)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        internetCard
+                        if let trouble = model.notice { troubleBlock(trouble).padding(.top, Space.s1) }
+                        syncCard.padding(.top, Space.s3)
+                        // 24 pt above a section label, 8 below (U-14).
+                        SectionLabel("Internet relays").padding(.top, Space.section - Space.s2)
+                        relaysCard
+                        // A quiet line under the card (§7.1).
+                        Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
+                            .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Space.s1)
+                    }
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.vertical, Space.s4)
                 }
-                .padding(.horizontal, Space.gutter)
-                .padding(.vertical, Space.s4)
+                // The relay may have been scanned from the top of the screen.
+                .onChange(of: model.checkingRelay) { _, checking in
+                    if checking { proxy.scrollTo(Self.addId, anchor: .center) }
+                }
             }
             .contentMargins(.bottom, 96, for: .scrollContent)
             .background(Color.surface)
             .navigationTitle(Text("Network"))
             .refreshable { await model.syncNow() }
             .sheet(isPresented: $adding, onDismiss: { scanning = false; notARelay = false }) { addSheet }
+            .sheet(isPresented: $scanningRelay, onDismiss: {
+                notARelay = false
+                confirming = scannedRelay ?? confirming
+                scannedRelay = nil
+            }) { scanSheet }
             .sheet(item: $sharing) { r in RelayCodeSheet(relay: r) { sharing = nil } }
             .navigationDestination(for: NetworkRoute.self) { route in
                 switch route {
@@ -79,8 +95,11 @@ struct NetworkView: View {
         .onChange(of: router.pendingRelayLink, initial: true) { _, link in
             guard link != nil, let r = router.takePendingRelayLink() else { return }
             adding = false
+            scanningRelay = false
             confirming = r
         }
+        .onChange(of: model.notice) { _, trouble in announce(trouble?.text(bundle: .strings(for: locale), locale: locale)) }
+        .onChange(of: model.addCheck) { _, check in announce(check?.text(bundle: .strings(for: locale), locale: locale)) }
         .task {
             // Subscribed before the opening sync, so that none of its changes is missed.
             let changes = await core.changes
@@ -131,6 +150,28 @@ struct NetworkView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Color.border, lineWidth: 1))
         // One VoiceOver element (U-36): "Internet, Reachable, last sync 11:58".
         .accessibilityElement(children: .combine)
+    }
+
+    /// Said to VoiceOver too: it comes long after the tap, or without one.
+    private func announce(_ text: String?) {
+        if let text { AccessibilityNotification.Announcement(text).post() }
+    }
+
+    /// Why no relay answers, then what can be done about it. The scan only
+    /// when the relays are at fault, and after another try.
+    private func troubleBlock(_ trouble: NetworkModel.Trouble) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Banner(kind: .warning, verbatim: trouble.text(bundle: .strings(for: locale), locale: locale),
+                   action: trouble == .offline ? nil : Banner.Action(label: "Try again", hint: "Syncs again") {
+                       guard !model.syncing else { return }
+                       Task { await model.syncNow() }
+                   })
+                .accessibilityIdentifier("network.trouble")
+            if model.offersScan {
+                SecondaryButton("Scan a relay QR code") { scanningRelay = true }
+                    .accessibilityIdentifier("network.scan")
+            }
+        }
     }
 
     /// Pending packets, "Sync now" (loading while it runs), then what the
@@ -204,8 +245,7 @@ struct NetworkView: View {
                     .accessibilityIdentifier("network.loading")
                     .padding(.bottom, Space.s2)
                 } else if model.inUse.isEmpty {
-                    Text(model.others.isEmpty ? "No relay yet. Until public relays exist, add one by hand."
-                                              : "No relay in use yet.")
+                    Text(model.others.isEmpty ? "No relay yet." : "No relay in use yet.")
                         .font(.bBody).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, Space.s2)
@@ -228,6 +268,7 @@ struct NetworkView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: Space.s1) {
+                    addedRelayLine
                     TextLink("+ Add a relay") { adding = true }
                     if model.showsReset {
                         TextLink("Restore the default nodes") { confirmingReset = true }
@@ -238,7 +279,33 @@ struct NetworkView: View {
                     }
                 }
                 .padding(.top, Space.s1)
+                .id(Self.addId)
             }
+        }
+    }
+
+    private static let addId = "network.add"
+
+    /// The relay just added: being asked, then whether it answers.
+    @ViewBuilder private var addedRelayLine: some View {
+        if model.checkingRelay {
+            HStack(spacing: Space.s2) {
+                ProgressView()
+                Text("Checking…").font(.bBody).foregroundStyle(Color.fgMuted)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("network.checking")
+            .padding(.top, Space.s2)
+        } else if let check = model.addCheck, let text = check.text(bundle: .strings(for: locale), locale: locale) {
+            Group {
+                if check == .nobodyAnswers {
+                    Banner(kind: .warning, verbatim: text)
+                } else {
+                    StatusDot(check == .answers ? .ok : .waiting, verbatim: text)
+                }
+            }
+            .accessibilityIdentifier("network.addCheck")
+            .padding(.top, Space.s2)
         }
     }
 
@@ -247,9 +314,7 @@ struct NetworkView: View {
     /// A relay from a link, once confirmed. If it fails, the add sheet opens
     /// with the relay filled in and the error under it.
     private func addLinked(_ r: AppRouter.RelayLink) async {
-        if await model.addRelay(id: r.id, addr: r.addr) {
-            Haptic.success.play()
-        } else {
+        if await model.addAndCheck(id: r.id, addr: r.addr, kept: { Haptic.success.play() }) == .refused {
             relayId = r.id; relayAddr = r.addr
             adding = true
         }
@@ -262,6 +327,38 @@ struct NetworkView: View {
         relayId = r.id; relayAddr = r.addr
         notARelay = false
         scanning = false
+        Haptic.success.play()
+    }
+
+    /// The scan from the relays' trouble: straight to "Add this relay?",
+    /// without the form.
+    private var scanSheet: some View {
+        NavigationStack {
+            Group {
+                ScannerView(onBytes: { ask($0, $1) }, onText: { ask(nil, $0) },
+                            unavailable: "The camera is not available. Paste the relay link instead.")
+                if notARelay {
+                    Text("This is not a Barking relay code").font(.bBodySmall).foregroundStyle(Color.danger)
+                }
+                SecondaryButton("Paste a relay link") { ask(nil, UIPasteboard.general.string) }
+                    .accessibilityIdentifier("relay.paste")
+            }
+            .barkingScreen()
+            .navigationTitle(Text("Add a relay"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanningRelay = false } }
+            }
+        }
+        .presentationBackground(Color.surface)
+    }
+
+    private func ask(_ data: Data?, _ text: String?) {
+        guard let r = NetworkModel.scannedRelay(data, text: text) else { notARelay = true; return }
+        // The camera reads on until the sheet is gone.
+        guard scannedRelay == nil else { return }
+        scannedRelay = AppRouter.RelayLink(id: r.id, addr: r.addr)
+        scanningRelay = false
         Haptic.success.play()
     }
 
@@ -298,7 +395,7 @@ struct NetworkView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { adding = false } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { Task { if await model.addRelay(id: relayId, addr: relayAddr) { adding = false } } }
+                    Button("Add") { Task { _ = await model.addAndCheck(id: relayId, addr: relayAddr, kept: { adding = false }) } }
                 }
             }
         }

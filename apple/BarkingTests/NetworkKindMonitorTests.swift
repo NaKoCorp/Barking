@@ -84,6 +84,20 @@ final class NetworkKindMonitorTests: XCTestCase {
         XCTAssertEqual(changes.value, 1)
     }
 
+    /// Offline only when the phone says so: not before the first path, nor
+    /// while a connection waits to be opened.
+    func testSaysWhenThePhoneIsOffline() async {
+        let monitor = await started(FakeDevice(), Counter(), first: nil, timeout: .milliseconds(10))
+        XCTAssertFalse(monitor.isOffline, "nothing known yet")
+        monitor.receive(offline)
+        XCTAssertTrue(monitor.isOffline)
+        monitor.receive(Path(status: .requiresConnection, interfaces: [.cellular]))
+        XCTAssertFalse(monitor.isOffline)
+        monitor.receive(offline)
+        monitor.receive(wifi)
+        XCTAssertFalse(monitor.isOffline)
+    }
+
     /// Offline at start: `start` returns, the device stays on its default;
     /// the first online path gives the kind and a run.
     func testOfflineAtStart() async {

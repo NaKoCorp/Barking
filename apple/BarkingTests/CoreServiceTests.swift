@@ -655,6 +655,8 @@ final class FakeNetwork: NetworkWatching, @unchecked Sendable {
     private let lock = NSLock()
     private let kind: NetworkKind
     private var changed: (@Sendable () -> Void)?
+    private var _isOffline = false
+    var isOffline: Bool { get { lock.withLock { _isOffline } } set { lock.withLock { _isOffline = newValue } } }
     init(_ kind: NetworkKind) { self.kind = kind }
     func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async {
         device.setNetwork(kind: kind)

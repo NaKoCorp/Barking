@@ -22,6 +22,8 @@ public protocol NetworkWatching: AnyObject, Sendable {
     /// which `changed` runs. Returns once the first is given.
     func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async
     func cancel()
+    /// The phone says it has no network. False until it said anything.
+    var isOffline: Bool { get }
 }
 
 /// The app's `NetworkWatching`, over `NWPathMonitor`. Until the first
@@ -42,6 +44,8 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
     private var given: NetworkKind?
     /// Whether the last path was online; nil before the first.
     private var online: Bool?
+    /// The last path was `.unsatisfied` (not merely waiting to connect).
+    private var unsatisfied = false
     private var firstGiven: CheckedContinuation<Void, Never>?
     /// `start` returned: what follows is a change.
     private var started = false
@@ -111,6 +115,7 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
             guard !cancelled, self.device != nil else { return (nil, nil, nil) }
             let cameOnline = isOnline && online == false
             online = isOnline
+            unsatisfied = path.status == .unsatisfied
             var give: NetworkKind?
             if isOnline, kind != given {
                 given = kind
@@ -122,6 +127,8 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
         if let give { device?.setNetwork(kind: give) }
         if let change { change() } else { releaseStart() }
     }
+
+    public var isOffline: Bool { lock.withLock { unsatisfied } }
 
     /// `start` waits for the first path.
     var awaitingFirstPath: Bool { lock.withLock { firstGiven != nil } }

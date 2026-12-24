@@ -55,6 +55,10 @@ public actor CoreService {
     private var rescueTask: Task<RescueResult?, Never>?
     /// A rescue entry is running. Its start and its end publish `.network`.
     public var rescuing: Bool { rescueTask != nil }
+    /// When the one running started: tells it from the next. Nil without one.
+    public private(set) var rescuingSince: Date?
+    /// The phone has no network, as the app's monitor sees it.
+    public var isOffline: Bool { network?.isOffline == true }
     /// What the last rescue observed, in memory only: cleared by a sync that
     /// reached a relay. `.notTested` never hides an earlier observation:
     /// see `at` for its age.
@@ -781,6 +785,7 @@ public actor CoreService {
         } else {
             task = Task { await runRescue(manual: manual) }
             rescueTask = task
+            rescuingSince = Date()
             publish(.network)
         }
         guard case .reached(let relays)? = await task.value else { return false }
@@ -791,6 +796,7 @@ public actor CoreService {
         let started = Date()
         let result = try? await rawCall("rescue") { try $0.rescueEntry(manual: manual, deadlineMs: Budget.rescueMs) }
         rescueTask = nil
+        rescuingSince = nil
         // A sync beside it reached a relay: what the rescue saw is outdated.
         let outdated = lastSync?.networkUp == true && lastSyncAt.map { $0 >= started } == true
         if let result, !outdated, result != .notTested || lastRescue == nil { lastRescue = (result, Date()) }

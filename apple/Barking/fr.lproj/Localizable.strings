@@ -71,7 +71,6 @@
 "No chats yet" = "Aucune discussion";
 "No phone number" = "Aucun numéro de téléphone";
 "No relay reachable." = "Aucun relais joignable.";
-"No relay yet. Until public relays exist, add one by hand." = "Aucun relais. Tant qu’il n’existe pas de relais publics, ajoute-en un à la main.";
 "Node" = "Nœud";
 "None" = "Aucun";
 "OK" = "OK";
@@ -1385,3 +1384,14 @@
 "Limit: a relay run by someone else may keep more." = "Limite : un relais géré par quelqu’un d’autre peut garder plus.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Ni les nœuds, ni le relais de réveil, ni Apple ne voient l’expéditeur ou le contenu.";
 "Who sees what ›" = "Qui voit quoi ›";
+
+/* Network: whether the connection or the relays are at fault, and a relay just added. */
+"Looking for other relays…" = "Recherche d’autres relais…";
+"No internet connection" = "Pas de connexion internet";
+"Check your connection" = "Vérifie ta connexion";
+"Internet works, but no relay answers. This network may block them, or they are down. Try another network first." = "Internet fonctionne, mais aucun relais ne répond. Ce réseau les bloque peut-être, ou ils sont en panne. Essaie d’abord un autre réseau.";
+"Syncs again" = "Relance une synchronisation";
+"This relay answers" = "Ce relais répond";
+"This relay does not answer" = "Ce relais ne répond pas";
+"Relay added. No relay answers for now, check your connection." = "Relais ajouté. Aucun relais ne répond pour l’instant, vérifie ta connexion.";
+"No relay yet." = "Aucun relais pour l’instant.";

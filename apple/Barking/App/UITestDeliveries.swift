@@ -47,6 +47,11 @@ import Foundation
 ///   unreachable (the launch sync is still running when a test opens the
 ///   Network tab).
 ///
+/// - `-BarkingUITestRescue relaysSilent|siteUnreachable|offline`: every
+///   sync reaches nobody at once, and the rescue entry that follows observes
+///   this, without contacting anything. One asked for by hand ("Try again")
+///   takes two seconds, so that the search shows. No relay answers a refresh.
+///
 /// - `-BarkingUITestRequests`: three contact requests, kept in memory:
 ///   “Alice” in the list (invited 2 h ago, 2 messages waiting), “Bob”,
 ///   hidden and not seen yet (3 invitations), whose name is said to clash
@@ -198,6 +203,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private var fakeRemoved: Set<String> = []
     /// `-BarkingUITestSlowSync`: how long each sync takes, nil for the core's.
     private let slowSync: TimeInterval?
+    /// `-BarkingUITestRescue`: what every rescue observes, nil for the core's.
+    private let rescueResult: RescueResult?
     /// The core's lock under the slow sync: held for its whole run.
     private let coreGate = NSLock()
     /// `-BarkingUITestRequests`: the faked requests, nil without the flag.
@@ -235,7 +242,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
          reactionState: DeliveryState? = nil,
-         ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
+         ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil,
+         rescueResult: RescueResult? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
          albumSent: Bool = false, removed: Bool = false, leaving: String? = nil) {
@@ -253,6 +261,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         self.inviteLineOverride = inviteLine
         self.fakeRequests = requests ? Self.requestFixture() : nil
         self.slowSync = slowSync
+        self.rescueResult = rescueResult
         self.fakeNodes = nodes
         self.ephemeral = ephemeral
         self.reactionState = reactionState
@@ -293,6 +302,15 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let slowSync = arguments.firstIndex(of: "-BarkingUITestSlowSync").map { i -> TimeInterval in
             i + 1 < arguments.count ? TimeInterval(arguments[i + 1]) ?? slowSyncSecs : slowSyncSecs
         }
+        let rescueResult = arguments.firstIndex(of: "-BarkingUITestRescue").flatMap { i -> RescueResult? in
+            guard i + 1 < arguments.count else { return nil }
+            return switch arguments[i + 1] {
+            case "relaysSilent": .relaysSilent
+            case "siteUnreachable": .siteUnreachable
+            case "offline": .offline
+            default: nil
+            }
+        }
         let requests = arguments.contains("-BarkingUITestRequests")
         let deviceChanged = arguments.contains("-BarkingUITestDeviceChanged")
         let inviteFailure = arguments.firstIndex(of: "-BarkingUITestInvite").flatMap { i -> BarkingError? in
@@ -332,7 +350,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         if leaving == "handover", let me = try? device.myDevices().first(where: \.thisDevice) {
             DevicesModel.keepHandover(by: me.id, to: "iPad", in: .standard)
         }
-        guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
+        guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || rescueResult != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage || albumSent || moderationFlags else {
             return device
@@ -340,6 +358,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
                                 fakeReceived: fakeReceived,
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
+                                rescueResult: rescueResult,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
@@ -770,7 +789,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             Thread.sleep(forTimeInterval: slowSync)
             return Self.offline
         }
-        return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
+        return seed == nil && rescueResult == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
     func backupStatus() throws -> BackupStatus { try device.backupStatus() }
@@ -789,6 +808,10 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     /// Nothing leaves in the worlds without a network, nor in any UI test
     /// (`UITestNetwork`): the site of a list is a real one.
     func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult {
+        if let rescueResult {
+            if manual { Thread.sleep(forTimeInterval: 2) }
+            return rescueResult
+        }
         guard seed == nil, slowSync == nil, !UITestNetwork.isolated else { return .notTested }
         return try device.rescueEntry(manual: manual, deadlineMs: deadlineMs)
     }
@@ -805,13 +828,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return StampProgress(ready: false, found: false, evaluated: 30, expected: 100)
     }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
-        seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
+        seed == nil && rescueResult == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
     func nodes() throws -> [NodeInfo] { fakeNodes ? fakeNodeList() : try device.nodes() }
     func addNode(id: String, addr: String) throws { try device.addNode(id: id, addr: addr) }
     func nodeDetail(id: String) throws -> NodeDetail { fakeNodes ? try fakeDetail(id) : try device.nodeDetail(id: id) }
     /// The node that doesn't match never answers: the screen keeps its cache.
     func refreshNodeInfo(id: String) throws -> NodeDetail {
+        if rescueResult != nil { throw BarkingError.Network(detail: "unreachable") }
         guard fakeNodes else { return try device.refreshNodeInfo(id: id) }
         if id == Self.nodeIds[1] { throw BarkingError.Network(detail: "unreachable") }
         return try fakeDetail(id)

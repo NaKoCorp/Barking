@@ -368,6 +368,8 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     func relayListUsage() throws -> [RelayListUsage] { listUsage }
     /// Thrown by `sync` when set.
     var syncError: Error?
+    /// Runs during a sync: what it changes at the relays.
+    var onSync: (() -> Void)?
     func sync(deadlineMs: UInt64) throws -> SyncSummary {
         // A sync deposits what was queued when it started.
         let queued = lock.withLock {
@@ -380,6 +382,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         defer { lock.withLock { _syncEvents.append("sync-done") } }
         Thread.sleep(forTimeInterval: syncDelay)
         if let syncError { throw syncError }
+        onSync?()
         if networkDelay > 0 { coreGate.lock(); Thread.sleep(forTimeInterval: networkDelay); coreGate.unlock() }
         if queued, summary.networkUp, !depositFails { lock.withLock { _leaveDeposited = true } }
         return summary
@@ -410,7 +413,12 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     private var _addedNodes: [String] = []
     /// `id@addr` of each `addNode` call, in order.
     var addedNodes: [String] { lock.withLock { _addedNodes } }
-    func addNode(id: String, addr: String) throws { lock.withLock { _addedNodes.append("\(id)@\(addr)") } }
+    /// Thrown by `addNode` when set (nothing recorded).
+    var addNodeError: Error?
+    func addNode(id: String, addr: String) throws {
+        if let addNodeError { throw addNodeError }
+        lock.withLock { _addedNodes.append("\(id)@\(addr)") }
+    }
     private var _nodeCalls: [String] = []
     /// `refresh:`, `block:`, `unblock:` and `remove:` calls with their node id, in order.
     var nodeCalls: [String] { lock.withLock { _nodeCalls } }
@@ -435,6 +443,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     var refreshedDetail: NodeDetail?
     /// Thrown by `refreshNodeInfo` when set (the node is unreachable).
     var refreshError: Error?
+    var refreshDelay: TimeInterval = 0
     /// Thrown by `blockNode` and `removeNode` when set (nothing recorded).
     var nodeActionError: Error?
     /// Thrown by `nodeDetail` when set.
@@ -460,6 +469,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
     }
     func refreshNodeInfo(id: String) throws -> NodeDetail {
         lock.withLock { _nodeCalls.append("refresh:\(id)") }
+        Thread.sleep(forTimeInterval: refreshDelay)
         if let refreshError { throw refreshError }
         return try refreshedDetail ?? nodeDetailOrThrow()
     }

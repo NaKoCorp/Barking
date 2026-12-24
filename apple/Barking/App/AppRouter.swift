@@ -92,6 +92,11 @@ final class AppRouter {
                 UserDefaults.standard.removeObject(forKey: key)
             }
         }
+        // A pasteboard of the app's own: a test cannot give it one, and
+        // reading another app's raises a prompt.
+        if let i = args.firstIndex(of: "-BarkingUITestPasteboard"), i + 1 < args.count {
+            UIPasteboard.general.string = args[i + 1]
+        }
         if args.contains("-BarkingUITestNoAnimations") { UIView.setAnimationsEnabled(false) }
         // No real relay either (see `UITestNetwork`).
         if UITestNetwork.isolated { PushToken.shared.info["BarkingRelayHost"] = "" }
