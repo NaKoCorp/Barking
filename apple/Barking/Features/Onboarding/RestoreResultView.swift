@@ -7,11 +7,16 @@ import SwiftUI
 /// comes before the chats, so the notification alert cannot cover it.
 struct RestoreResultView: View {
     let state: RestoreState
+    /// No relay answered the search: others are looked for.
+    var rescuing = false
     let onAction: (RestoreState.Action) -> Void
 
-    /// The sentence of a state, in the language of `bundle`.
-    static func message(for state: RestoreState, bundle: Bundle = .main, locale: Locale = .current) -> String {
+    /// The sentence of a state, in the language of `bundle`. `rescuing`:
+    /// the search goes through other relays.
+    static func message(for state: RestoreState, rescuing: Bool = false, bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch state {
+        case .searching where rescuing:
+            String(localized: "Looking for other relays…", bundle: bundle, locale: locale)
         case .searching:
             String(localized: "Looking for your backup on the nodes…", bundle: bundle, locale: locale)
         case .found(let n):
@@ -80,7 +85,7 @@ struct RestoreResultView: View {
             if state == .searching {
                 ProgressView().accessibilityHidden(true)
             }
-            Text(verbatim: Self.message(for: state, bundle: .strings(for: locale), locale: locale))
+            Text(verbatim: Self.message(for: state, rescuing: rescuing, bundle: .strings(for: locale), locale: locale))
                 .font(.bBody)
                 .foregroundStyle(Color.fg)
                 .multilineTextAlignment(.center)

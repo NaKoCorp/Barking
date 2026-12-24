@@ -345,6 +345,33 @@ final class RestoreResultTests: XCTestCase {
         XCTAssertEqual(device.rescues.map(\.manual), [false, true])
     }
 
+    /// A rescue takes up to 20 s of the search: it is said.
+    func testTheSearchSaysItLooksForOtherRelays() async throws {
+        let device = FakeDevice()
+        device.restoreAnswers = [.unreachable(answered: false), .found(contacts: 3)]
+        device.rescueResult = .reached(relays: 1)
+        device.rescueDelay = 1
+        let m = model()
+        let search = Task { await m.startRestore(core: CoreService(device: device, runner: DirectRunner(), isForeground: { true })) }
+        var said = false
+        for _ in 0..<300 where !said {
+            said = m.rescuing
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(said)
+        XCTAssertEqual(m.restoreState, .searching)
+        _ = await search.value
+        XCTAssertFalse(m.rescuing)
+        XCTAssertEqual(m.restoreState, .found(3))
+        let en = try bundle("en"), fr = try bundle("fr")
+        XCTAssertEqual(RestoreResultView.message(for: .searching, rescuing: true, bundle: en.bundle, locale: en.locale),
+                       "Looking for other relays…")
+        XCTAssertEqual(RestoreResultView.message(for: .searching, rescuing: true, bundle: fr.bundle, locale: fr.locale),
+                       fr.bundle.localizedString(forKey: "Looking for other relays…", value: nil, table: nil))
+        XCTAssertEqual(RestoreResultView.message(for: .found(3), rescuing: true, bundle: en.bundle, locale: en.locale),
+                       RestoreResultView.message(for: .found(3), bundle: en.bundle, locale: en.locale))
+    }
+
     /// R44: a backup served but unreadable has its own screen text; a
     /// transport error stays on the Unreachable one. Both offer retry.
     func testUnreadableBackupHasItsOwnState() async throws {

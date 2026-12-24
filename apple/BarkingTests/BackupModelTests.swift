@@ -286,6 +286,25 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(d.rescues.map(\.manual), [true])
     }
 
+    func testRetryRestoreSaysItLooksForOtherRelays() async throws {
+        let d = FakeDevice()
+        d.backup = status(pending: true)
+        d.restoreAnswers = [.unreachable(answered: false)]
+        d.rescueDelay = 1
+        let m = BackupModel(core: CoreService(device: d, runner: DirectRunner(), isForeground: { true }), owner: { true })
+        await m.load()
+        let retry = Task { await m.retryRestore { _ in true } }
+        var said = false
+        for _ in 0..<300 where !said {
+            said = m.rescuing
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(said)
+        await retry.value
+        XCTAssertFalse(m.rescuing)
+        XCTAssertEqual(m.restoreOutcome, .unreachable)
+    }
+
     /// Reading the backup needs the identity open, and the core does not ask
     /// for it (`NotAdmin`): "Retry restore" opens it first. Refused, nothing
     /// is read and the screen keeps its buttons.
