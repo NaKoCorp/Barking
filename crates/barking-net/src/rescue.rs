@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use barking_core::Core;
@@ -81,8 +81,8 @@ pub enum RescueOutcome {
     SiteUnreachable,
     /// The device has no network at all.
     Offline,
-    /// No relay answered and no site was asked: too soon after the last
-    /// time, turned off, or no signer.
+    /// No relay answered and no site was asked (too soon after the last
+    /// time, turned off, or no signer), or the rescue was cancelled.
     NotTested,
 }
 
@@ -142,6 +142,9 @@ pub fn prepare(
 /// one random lookup from the relays reached. Lists are checked against
 /// `keys`; without keys nothing is dialled or fetched.
 ///
+/// Once `cancel` completes, it ends at once and contacts nobody any more:
+/// what it learned and contacted so far is in the output.
+///
 /// The user's own view is not used: its relays are silent, and a lookup
 /// started from them would be spent waiting for them.
 pub async fn run<D: Dialer, T: ListTransport>(
@@ -151,6 +154,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
     signers: &[SignerUrls],
     keys: &[VerifyingKey],
     deadline: Duration,
+    cancel: impl Future<Output = ()>,
 ) -> RescueOutput {
     let RescueInput {
         mut store,
@@ -159,6 +163,10 @@ pub async fn run<D: Dialer, T: ListTransport>(
         now,
         allow_private,
     } = input;
+    let mut cancel = Cancel {
+        future: pin!(cancel),
+        done: false,
+    };
     let start = Instant::now();
     let at = |twentieths: u32| start + deadline * twentieths / 20;
     let mut rng = rand::rng();
@@ -175,11 +183,11 @@ pub async fn run<D: Dialer, T: ListTransport>(
 
     let held = trusted(&store, keys, now);
     search.dial(pick(&held, &search.tried, &mut rng));
-    search.collect(held.len(), at(STORED_END)).await;
+    cancel.or(search.collect(held.len(), at(STORED_END))).await;
 
     let mut lists = Vec::new();
     let mut fetched = Vec::new();
-    if search.reached.is_empty() {
+    if search.reached.is_empty() && !cancel.done {
         if !keys.is_empty() && !signers.is_empty() && store.web_due(now) {
             let transport = Until {
                 inner: transport,
@@ -193,7 +201,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
                 store.accept(bytes, keys, now, allow_private).is_ok()
             };
             let fetch = fetch_lists(&transport, signers, valid, &mut rng);
-            fetched = search.beside(fetch, &transport).await;
+            fetched = search.beside(fetch, &transport, &mut cancel).await;
         }
         let mut from = HashSet::new();
         for bytes in fetched.iter().flatten() {
@@ -215,7 +223,8 @@ pub async fn run<D: Dialer, T: ListTransport>(
         if search.reached.is_empty() {
             search.dial(pick(&new, &search.tried, &mut rng));
         }
-        search.collect(valid, at(DIALS_END)).await;
+        // Nothing is dialled once cancelled.
+        cancel.or(search.collect(valid, at(DIALS_END))).await;
     }
 
     let Search {
@@ -231,7 +240,7 @@ pub async fn run<D: Dialer, T: ListTransport>(
         // Cut at the deadline, it keeps the records it brought so far.
         let mut budget = CandidateBudget::default();
         let lookup = random_lookups(&mut view, dialer, &tried, 1, &mut rng, &mut budget, now);
-        let _ = timeout_at(start + deadline, lookup).await;
+        cancel.or(timeout_at(start + deadline, lookup)).await;
     }
 
     let offline = fetched.iter().all(|r| *r == Err(ListFetchError::Offline));
@@ -239,7 +248,8 @@ pub async fn run<D: Dialer, T: ListTransport>(
         RescueOutcome::Reached {
             relays: reached.len(),
         }
-    } else if fetched.is_empty() {
+    } else if cancel.done || fetched.is_empty() {
+        // Cancelled, the relays had no time to answer: says nothing of them.
         RescueOutcome::NotTested
     } else if fetched.iter().any(site_reached) {
         RescueOutcome::RelaysSilent
@@ -398,18 +408,21 @@ impl<'a, D: Dialer> Search<'a, D> {
     }
 
     /// Runs `fetch`, made through `transport`, while the pings go on: a
-    /// connection only advances when it is polled. The first relay to answer
-    /// stops the requests, whose results so far are returned.
+    /// connection only advances when it is polled. The first relay to answer,
+    /// or `cancel`, stops the requests, whose results so far are returned.
     async fn beside<T, R>(
         &mut self,
         fetch: impl Future<Output = R>,
         transport: &Until<'_, T>,
+        cancel: &mut Cancel<'_, impl Future<Output = ()>>,
     ) -> R {
         let mut fetch = pin!(fetch);
         let mut reached = pin!(self.next_reached(transport.end));
         let mut waiting = true;
         std::future::poll_fn(|cx| {
-            if waiting && let Poll::Ready(answered) = reached.as_mut().poll(cx) {
+            if cancel.poll(cx) {
+                transport.stopped.store(true, Ordering::Relaxed);
+            } else if waiting && let Poll::Ready(answered) = reached.as_mut().poll(cx) {
                 waiting = false;
                 transport.stopped.store(answered, Ordering::Relaxed);
             }
@@ -417,6 +430,32 @@ impl<'a, D: Dialer> Search<'a, D> {
             fetch.as_mut().poll(cx)
         })
         .await
+    }
+}
+
+/// The end of a rescue asked for from outside.
+struct Cancel<'a, F> {
+    future: Pin<&'a mut F>,
+    done: bool,
+}
+
+impl<F: Future<Output = ()>> Cancel<'_, F> {
+    /// Whether it was cancelled.
+    fn poll(&mut self, cx: &mut Context<'_>) -> bool {
+        self.done = self.done || self.future.as_mut().poll(cx).is_ready();
+        self.done
+    }
+
+    /// Runs `step`, dropped once cancelled: not even started if it was.
+    async fn or<S: Future>(&mut self, step: S) {
+        let mut step = pin!(step);
+        std::future::poll_fn(|cx| {
+            if self.poll(cx) {
+                return Poll::Ready(());
+            }
+            step.as_mut().poll(cx).map(drop)
+        })
+        .await;
     }
 }
 

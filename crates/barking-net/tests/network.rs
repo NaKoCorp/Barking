@@ -1853,6 +1853,7 @@ async fn rescue_through(c: &mut Client, nodes: &[TestNode]) -> HashSet<NodeId> {
         &signers,
         &keys,
         rescue::RESCUE_DEADLINE,
+        std::future::pending(),
     )
     .await;
     let proven = out.proven();

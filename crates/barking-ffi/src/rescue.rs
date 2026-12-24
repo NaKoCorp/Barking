@@ -15,7 +15,7 @@ use barking_net::rescue::{self, RESCUE_DEADLINE, RescueOutcome};
 use barking_net::{Dialer, QuicDialer};
 use barking_proto::relay_list::signer_keys;
 use ed25519_dalek::VerifyingKey;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::device::{Device, now};
 use crate::net::runtime;
@@ -36,7 +36,7 @@ pub enum RescueResult {
     Offline,
     /// No relay answered and no site was asked (too soon after the last
     /// time, turned off, no signer), another rescue is running, or it was
-    /// stopped (`stop_rescue`): says nothing about the connection.
+    /// ended (`stop_rescue`, `cancel_rescue`): says nothing about the connection.
     NotTested,
 }
 
@@ -68,6 +68,8 @@ pub(crate) struct Rescues {
     running: Mutex<()>,
     /// Closed by `stop_rescue`, for good; never given a permit.
     stop: Semaphore,
+    /// Changed by `cancel_rescue`: ends the rescues that watch it by then.
+    cancel: watch::Sender<()>,
 }
 
 impl Default for Rescues {
@@ -75,6 +77,7 @@ impl Default for Rescues {
         Rescues {
             running: Mutex::default(),
             stop: Semaphore::new(0),
+            cancel: watch::Sender::new(()),
         }
     }
 }
@@ -127,6 +130,8 @@ impl Device {
             Err(TryLockError::Poisoned(one)) => one.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(RescueResult::NotTested),
         };
+        // Before the switch is read: a cancel from now on ends this rescue.
+        let mut cancel = self.rescue.cancel.subscribe();
         let allow_private = self.allow_private();
         let input = self.with_core(|core| {
             rescue::prepare(core, now(), manual, allow_private).map_err(BarkingError::storage)
@@ -135,7 +140,11 @@ impl Device {
             return Ok(RescueResult::NotTested);
         };
         let deadline = deadline.min(RESCUE_DEADLINE);
-        let run = rescue::run(input, dialer, transport, signers, keys, deadline);
+        let cancelled = async move {
+            // The sender lives as long as the device.
+            let _ = cancel.changed().await;
+        };
+        let run = rescue::run(input, dialer, transport, signers, keys, deadline, cancelled);
         let Some(out) = self.rescue.block_on(run)? else {
             return Ok(RescueResult::NotTested);
         };
@@ -186,20 +195,32 @@ impl Device {
         self.rescue.stop.close();
     }
 
+    /// Ends the rescue going, if any, at once, but not the later ones: for
+    /// an app that leaves the foreground. What was contacted is recorded.
+    /// Memory only, no database lock.
+    pub fn cancel_rescue(&self) {
+        self.rescue.cancel.send_replace(());
+    }
+
     /// Whether a rescue may fetch the list from its site (on by default).
     /// The relays give it either way.
     pub fn relay_list_web(&self) -> Result<bool, BarkingError> {
         guard(|| self.with_core_read(|core| Ok(lists(core)?.web_enabled())))
     }
 
-    /// Turns the fetch from the site on or off, kept across launches.
+    /// Turns the fetch from the site on or off, kept across launches. Off, it
+    /// ends the rescue going too: no site is contacted from then on.
     pub fn set_relay_list_web(&self, on: bool) -> Result<(), BarkingError> {
         guard(|| {
             self.with_core(|core| {
                 let mut store = lists(core)?;
                 store.set_web_enabled(on);
                 store.save(core).map_err(BarkingError::storage)
-            })
+            })?;
+            if !on {
+                self.cancel_rescue();
+            }
+            Ok(())
         })
     }
 
@@ -440,6 +461,52 @@ mod tests {
         let next = Site::listing();
         assert_eq!(enter(&d, true, &next, true), RescueResult::NotTested);
         assert_eq!(next.asked(), 0);
+    }
+
+    /// Runs `cancel` while the site keeps a rescue waiting.
+    fn cancel_waiting(d: &Device, cancel: impl FnOnce()) {
+        let site = Site::closed();
+        std::thread::scope(|s| {
+            let rescue = s.spawn(|| enter(d, false, &site, true));
+            site.wait_asked();
+            let start = Instant::now();
+            cancel();
+            // `run` cuts it at 13 s otherwise.
+            assert_eq!(rescue.join().unwrap(), RescueResult::NotTested);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(1), "took {took:?}");
+        });
+        // The request may have left the phone.
+        assert_eq!(d.relay_list_usage().unwrap()[0].contacts, 1);
+    }
+
+    #[test]
+    fn a_cancel_ends_the_rescue_going_and_not_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = device(&dir);
+        // Nothing to cancel: no effect on what follows either.
+        d.cancel_rescue();
+        cancel_waiting(&d, || d.cancel_rescue());
+        d.with_core(|core| {
+            let mut store = ListStore::load(core).unwrap();
+            let keys = keys();
+            let site = Site::listing();
+            let list = site.reply.unwrap();
+            store.accept(&list, &keys, now(), true).unwrap();
+            store.save(core).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let next = enter(&d, true, &Site::closed(), true);
+        assert_eq!(next, RescueResult::Reached { relays: 1 });
+    }
+
+    #[test]
+    fn turning_the_switch_off_ends_the_rescue_going() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = device(&dir);
+        cancel_waiting(&d, || d.set_relay_list_web(false).unwrap());
+        assert!(!d.relay_list_web().unwrap());
     }
 
     /// With the real dialer: its endpoint and its connection do not hold

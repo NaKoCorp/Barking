@@ -49,6 +49,7 @@ pub fn enter<T: ListTransport>(
         signers,
         lists.keys,
         RESCUE_DEADLINE,
+        std::future::pending(),
     ))?;
     let proven = out.proven();
     let outcome = rescue::apply(core, out, now()).map_err(state)?;

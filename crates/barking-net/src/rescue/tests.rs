@@ -205,10 +205,28 @@ fn rescue(core: &mut Core, net: &Net, sites: &Sites, ns: &[u8]) -> (RescueOutcom
 }
 
 fn run_with(input: RescueInput, net: &Net, sites: &Sites, ns: &[u8]) -> (RescueOutput, Duration) {
+    run_until(input, net, sites, ns, None)
+}
+
+/// As `run_with`, cancelled after `cancel`.
+fn run_until(
+    input: RescueInput,
+    net: &Net,
+    sites: &Sites,
+    ns: &[u8],
+    cancel: Option<Duration>,
+) -> (RescueOutput, Duration) {
     let signers: Vec<SignerUrls> = ns.iter().map(|n| signer(*n)).collect();
     block_on(async {
         let start = tokio::time::Instant::now();
-        let out = run(input, net, sites, &signers, &keys(ns), RESCUE_DEADLINE).await;
+        let cancelled = async {
+            match cancel {
+                Some(after) => tokio::time::sleep(after).await,
+                None => std::future::pending().await,
+            }
+        };
+        let (keys, deadline) = (keys(ns), RESCUE_DEADLINE);
+        let out = run(input, net, sites, &signers, &keys, deadline, cancelled).await;
         (out, start.elapsed())
     })
 }
@@ -657,4 +675,78 @@ fn automatic_rescues_keep_their_distance() {
     // A clock moved back does not hold the rescues.
     assert!(at(NOW - 30 * DAY, false));
     assert!(!at(NOW - 30 * DAY + 1, false));
+}
+
+/// A rescue with the signer 1, cancelled after `cancel`.
+fn cancelled(
+    core: &mut Core,
+    net: &Net,
+    sites: &Sites,
+    cancel: Duration,
+) -> (RescueOutcome, Duration) {
+    let input = prepare(core, NOW, true, true).unwrap().unwrap();
+    let (out, took) = run_until(input, net, sites, &[1], Some(cancel));
+    (apply(core, out, NOW).unwrap(), took)
+}
+
+#[test]
+fn cancelled_among_the_stored_relays_it_asks_no_site() {
+    let (_dir, mut core) = client(&[list(1, 1, &[0])]);
+    let (net, sites) = (Net::default().stalled(&[0]), Sites::default());
+    let after = Duration::from_secs(1);
+    let end = cancelled(&mut core, &net, &sites, after);
+    assert_eq!(end, (RescueOutcome::NotTested, after));
+    assert_eq!(sites.gets(), 0);
+    // Nothing was fetched: the site stays due.
+    assert!(ListStore::load(&core).unwrap().web_due(NOW));
+}
+
+#[test]
+fn cancelled_during_a_fetch_it_is_counted_and_asks_no_other_url() {
+    let (_dir, mut core) = client(&[]);
+    let mut two = signer(1);
+    two.urls
+        .push(Url::parse("https://other.test/list.json").unwrap());
+    let mut sites = Sites::of(&[(&two, None)]);
+    sites.replies.insert(two.urls[1].clone(), None);
+    let after = Duration::from_secs(1);
+    let input = prepare(&mut core, NOW, true, true).unwrap().unwrap();
+    let net = Net::default();
+    let (out, took) = block_on(async {
+        let start = tokio::time::Instant::now();
+        let (signers, keys) = ([two], keys(&[1]));
+        let stop = tokio::time::sleep(after);
+        let out = run(input, &net, &sites, &signers, &keys, RESCUE_DEADLINE, stop).await;
+        (out, start.elapsed())
+    });
+    assert_eq!(
+        apply(&mut core, out, NOW).unwrap(),
+        RescueOutcome::NotTested
+    );
+    assert_eq!((took, sites.gets()), (after, 1));
+    assert_eq!(ListStore::load(&core).unwrap().web_days()[0].1, 1);
+}
+
+#[test]
+fn cancelled_among_the_new_relays_it_keeps_the_list_and_blames_none() {
+    let (_dir, mut core) = client(&[]);
+    let net = Net::default().stalled(&[0]);
+    let sites = Sites::of(&[(&signer(1), Some(Ok(list(1, 3, &[0]))))]);
+    let after = Duration::from_secs(1);
+    let end = cancelled(&mut core, &net, &sites, after);
+    // The site answered, but the relays had no time to.
+    assert_eq!(end, (RescueOutcome::NotTested, after));
+    let store = ListStore::load(&core).unwrap();
+    assert_eq!(store.last_seq(&signer(1).id), 3);
+    assert_eq!(store.web_days()[0].1, 1);
+}
+
+#[test]
+fn cancelled_after_an_answer_it_keeps_the_relay() {
+    let (_dir, mut core) = client(&[list(1, 1, &[0, 1])]);
+    let net = Net::live(&[0]).stalled(&[1]);
+    let after = Duration::from_secs(1);
+    let end = cancelled(&mut core, &net, &Sites::default(), after);
+    assert_eq!(end, (reached(1), after));
+    assert!(state(&mut core).view.get(&id_of(0)).unwrap().confirmed);
 }
