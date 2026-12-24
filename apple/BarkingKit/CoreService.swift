@@ -637,12 +637,13 @@ public actor CoreService {
 
     /// Reads the contacts back from the backup after a recovery, within `deadlineMs`
     /// (the restore's own budget by default, R56). `Unreachable` can be asked again.
-    /// In the foreground, an unreachable one is followed by a rescue entry
-    /// and, if that reached a relay, by one more restore. `manual`: the user
+    /// In the foreground, one that no relay answered is followed by a rescue
+    /// entry and, if that reached a relay, by one more restore; never when a
+    /// relay answered, too few though they were. `manual`: the user
     /// asked again, so the delay between two rescues does not apply.
     public func restoreContacts(manual: Bool, deadlineMs: UInt64 = Budget.restoreMs) async throws -> RestoreSummary {
         let summary = try await restoreOnce(deadlineMs: deadlineMs)
-        guard summary == .unreachable, !closed, await isForeground(), await rescue(manual: manual),
+        guard case .unreachable(answered: false) = summary, !closed, await isForeground(), await rescue(manual: manual),
               await isForeground() else { return summary }
         return try await restoreOnce(deadlineMs: deadlineMs)
     }

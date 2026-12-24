@@ -310,7 +310,7 @@ final class FakeDevice: DeviceHandle, @unchecked Sendable {
         let answer = restoreAnswers[min(i, restoreAnswers.count - 1)]
         // Found or no backup ends the restore, as in the core.
         // Found turns the backup on again (barking-ffi `RestoreSummary::Found`).
-        if answer != .unreachable {
+        if case .unreachable = answer {} else {
             lock.withLock {
                 backup.restorePending = false
                 if case .found = answer { backup.enabled = true }

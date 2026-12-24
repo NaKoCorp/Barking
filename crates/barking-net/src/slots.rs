@@ -64,6 +64,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -76,7 +77,7 @@ use barking_proto::slot::{
     self, ProofParams, PutSlot, SlotPart, SlotRead, deletion_signed, part_signed, pow_mailbox,
     slot_of,
 };
-use barking_proto::{ErrorReason, NodeId};
+use barking_proto::{ErrorReason, NodeId, NodeRecord};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
@@ -241,8 +242,10 @@ pub enum SlotLookup {
     /// holding nothing or that deletion (M3).
     NoBackup,
     /// Neither: too few nodes answered, or what they served cannot be
-    /// trusted to be the newest (the user retries).
-    Unreachable,
+    /// trusted to be the newest (the user retries). `answered`: some node
+    /// did answer, were it a refusal or during the bootstrap: the network
+    /// works, only this slot could not be concluded on.
+    Unreachable { answered: bool },
 }
 
 /// Writes `write` to the slot's responsibles; returns the short ids of the
@@ -352,28 +355,35 @@ pub async fn read_slot<D>(
 where
     D: Dialer + Slotter + Sync,
 {
-    let answers = read_answers(core, dialer, owner, &opts).await;
-    verdict(answers, clock(opts.now))
+    let (answers, answered) = read_answers(core, dialer, owner, &opts).await;
+    verdict(answers, answered, clock(opts.now))
 }
 
-/// Every node's answer to a read of the slot of `owner`, in ranking order
-/// (`read_slot`; `cover_read` reads the same way, so that the two look
-/// alike to the nodes).
+/// Every node's answer to a read of the slot of `owner`, in ranking order,
+/// and whether any node answered at all, those of the bootstrap and of the
+/// lookup included (`read_slot`; `cover_read` reads the same way, so that
+/// the two look alike to the nodes).
 async fn read_answers<D>(
     core: &mut Core,
     dialer: &D,
     owner: [u8; 32],
     opts: &SlotOptions,
-) -> Vec<NodeAnswer>
+) -> (Vec<NodeAnswer>, bool)
 where
     D: Dialer + Slotter + Sync,
 {
     let slot = slot_of(&owner);
     let deadline = Instant::now() + opts.deadline;
-    let nodes = targets(core, dialer, &slot, RESTORE_NODES, true, opts, deadline).await;
+    let heard = Heard {
+        inner: dialer,
+        any: AtomicBool::new(false),
+    };
+    let nodes = targets(core, &heard, &slot, RESTORE_NODES, true, opts, deadline).await;
+    let heard = &heard;
     // In ranking order: the verdict reads the first `RESPONSIBLES` apart.
-    join_all(nodes.iter().map(|(id, addrs)| async move {
-        let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
+    let answers = join_all(nodes.iter().map(|(id, addrs)| async move {
+        let dial = tokio::time::timeout_at(deadline, dialer.connect(*id, addrs));
+        let Ok(Ok(mut conn)) = dial.await.map(|r| heard.note(r)) else {
             return NodeAnswer::Failed;
         };
         let mut read = Vec::new();
@@ -392,7 +402,39 @@ where
         close(dialer, conn).await;
         answer
     }))
-    .await
+    .await;
+    let answered = heard.any.load(Ordering::Relaxed);
+    (answers, answered)
+}
+
+/// A dialer that notes whether any node answered, were it a refusal.
+struct Heard<'a, D> {
+    inner: &'a D,
+    any: AtomicBool,
+}
+
+impl<D> Heard<'_, D> {
+    fn note<T>(&self, r: Result<T, DialError>) -> Result<T, DialError> {
+        if matches!(r, Ok(_) | Err(DialError::Refused(_))) {
+            self.any.store(true, Ordering::Relaxed);
+        }
+        r
+    }
+}
+
+impl<D: Dialer + Sync> Dialer for Heard<'_, D> {
+    async fn ping(&self, id: NodeId, addrs: &[SocketAddr]) -> Result<NodeRecord, DialError> {
+        self.note(self.inner.ping(id, addrs).await)
+    }
+
+    async fn find_node(
+        &self,
+        id: NodeId,
+        addrs: &[SocketAddr],
+        target: [u8; 32],
+    ) -> Result<Vec<NodeRecord>, DialError> {
+        self.note(self.inner.find_node(id, addrs, target).await)
+    }
 }
 
 /// What a cover read found (`cover_read`).
@@ -528,7 +570,7 @@ where
             ..cover
         }),
     );
-    let answers = read_answers(core, dialer, owner, &opts).await;
+    let (answers, _) = read_answers(core, dialer, owner, &opts).await;
     let check = cover_check(&answers, cover.seq);
     // Fewer holders than nodes took the write (a copy evicted, a node that
     // lost it), or none: the backup is written again, so that the nodes
@@ -1003,7 +1045,10 @@ fn recent(answer: NodeAnswer, oldest: u64) -> NodeAnswer {
 /// the `RESPONSIBLES` closest ever held it: no backup takes every one of
 /// them answering, at least `MIN_NOT_FOUND` of them `NotFound`, and no
 /// node serving anything (rulings R32, R56); anything else is unreachable.
-fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
+///
+/// `answered`: some node answered, whatever it served (`Unreachable`).
+fn verdict(answers: Vec<NodeAnswer>, answered: bool, now: u64) -> SlotLookup {
+    let unreachable = SlotLookup::Unreachable { answered };
     let oldest = now.saturating_sub(SLOT_RETENTION_SECS.saturating_add(SEQ_MARGIN_SECS));
     let mut candidates = Vec::new();
     let (mut not_found, mut close_failed, mut served) = (0usize, 0usize, None::<u64>);
@@ -1028,7 +1073,7 @@ fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
     if let Some(erased) = deleted {
         candidates.retain(|c| c.seq > erased);
         return if !candidates.is_empty() {
-            found(candidates, served, all_close_answered)
+            found(candidates, served, all_close_answered).unwrap_or(unreachable)
         } else if all_close_answered
             && !served.is_some_and(|seq| seq > erased)
             && not_found + close_deleted >= MIN_NOT_FOUND
@@ -1038,15 +1083,15 @@ fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
             // A close node that failed, or one never read (a small or
             // eclipsed view), may hold a newer write than the deletion (a
             // stale or replayed tombstone, ruling R59, M3).
-            SlotLookup::Unreachable
+            unreachable
         };
     }
     if !candidates.is_empty() {
-        found(candidates, served, all_close_answered)
+        found(candidates, served, all_close_answered).unwrap_or(unreachable)
     } else if all_close_answered && not_found >= MIN_NOT_FOUND && served.is_none() {
         SlotLookup::NoBackup
     } else {
-        SlotLookup::Unreachable
+        unreachable
     }
 }
 
@@ -1054,23 +1099,20 @@ fn verdict(answers: Vec<NodeAnswer>, now: u64) -> SlotLookup {
 /// empty), if the restore may trust it (M2, see `verdict`): no higher seq
 /// `served` in part, and every close node answered (`all_close_answered`)
 /// or at least `MIN_FOUND_AGREE` nodes served that seq whole. Otherwise
-/// unreachable. Lower seqs are left out: the core would open one should
+/// `None`: unreachable. Lower seqs are left out: the core would open one should
 /// the highest fail to, which is the rollback this rule prevents.
 fn found(
     mut candidates: Vec<SlotCandidate>,
     served: Option<u64>,
     all_close_answered: bool,
-) -> SlotLookup {
+) -> Option<SlotLookup> {
     let top = candidates.iter().map(|c| c.seq).max().unwrap_or(0);
     if served.is_some_and(|seq| seq > top) {
-        return SlotLookup::Unreachable;
+        return None;
     }
     candidates.retain(|c| c.seq == top);
-    if all_close_answered || candidates.len() >= MIN_FOUND_AGREE {
-        SlotLookup::Found(candidates)
-    } else {
-        SlotLookup::Unreachable
-    }
+    (all_close_answered || candidates.len() >= MIN_FOUND_AGREE)
+        .then_some(SlotLookup::Found(candidates))
 }
 
 #[cfg(test)]

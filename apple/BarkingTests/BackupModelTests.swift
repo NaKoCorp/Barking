@@ -255,7 +255,7 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(owner.asked, 0)
         XCTAssertEqual(d.enableDeadlines, [])
 
-        d.restoreAnswers = [.unreachable]
+        d.restoreAnswers = [.unreachable(answered: false)]
         await m.retryRestore { _ in true }
         XCTAssertEqual(m.restoreOutcome, .unreachable)
         XCTAssertEqual(m.phase, .restorePending)
@@ -278,7 +278,7 @@ final class BackupModelTests: XCTestCase {
     func testRetryRestoreIsManual() async {
         let d = FakeDevice()
         d.backup = status(pending: true)
-        d.restoreAnswers = [.unreachable]
+        d.restoreAnswers = [.unreachable(answered: false)]
         let core = CoreService(device: d, runner: DirectRunner(), isForeground: { true })
         let m = BackupModel(core: core, owner: { true })
         await m.load()

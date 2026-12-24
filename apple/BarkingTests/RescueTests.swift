@@ -180,18 +180,33 @@ final class RescueTests: XCTestCase {
 
     func testRestoreUnreachableRescuesThenRetriesOnce() async throws {
         let d = silentDevice(rescue: .reached(relays: 1))
-        d.restoreAnswers = [.unreachable, .found(contacts: 3)]
+        d.restoreAnswers = [.unreachable(answered: false), .found(contacts: 3)]
         let found = try await service(d).restoreContacts(manual: false)
         XCTAssertEqual(found, .found(contacts: 3))
         XCTAssertEqual(d.restoreDeadlines, [Budget.restoreMs, Budget.restoreMs])
         XCTAssertEqual(d.rescues.map(\.manual), [false])
 
         let still = silentDevice(rescue: .reached(relays: 1))
-        still.restoreAnswers = [.unreachable]
+        still.restoreAnswers = [.unreachable(answered: false)]
         let nobody = try await service(still).restoreContacts(manual: false)
-        XCTAssertEqual(nobody, .unreachable)
+        XCTAssertEqual(nobody, .unreachable(answered: false))
         XCTAssertEqual(still.restoreDeadlines.count, 2)
         XCTAssertEqual(still.rescues.count, 1)
+    }
+
+    /// Four relays of the five answered, one failed: the backup could not be
+    /// read, but relays work. No rescue, so the site is not asked, even when
+    /// the user tries again.
+    func testARestoreThatRelaysAnsweredStartsNoRescue() async throws {
+        let d = silentDevice(rescue: .reached(relays: 1))
+        d.restoreAnswers = [.unreachable(answered: true)]
+        let core = service(d)
+        for manual in [false, true] {
+            let summary = try await core.restoreContacts(manual: manual)
+            XCTAssertEqual(summary, .unreachable(answered: true))
+        }
+        XCTAssertEqual(d.rescues.count, 0)
+        XCTAssertEqual(d.restoreDeadlines.count, 2)
     }
 
     /// "Try again" skips the delay between two rescues; the first read of a
@@ -199,7 +214,7 @@ final class RescueTests: XCTestCase {
     func testOnlyARestoreAskedAgainIsManual() async throws {
         for manual in [false, true] {
             let d = silentDevice(rescue: .notTested)
-            d.restoreAnswers = [.unreachable]
+            d.restoreAnswers = [.unreachable(answered: false)]
             _ = try await service(d).restoreContacts(manual: manual)
             XCTAssertEqual(d.rescues.map(\.manual), [manual])
         }
@@ -207,7 +222,7 @@ final class RescueTests: XCTestCase {
 
     func testRestoreRescuesInFrontOnlyAndOnlyWhenUnreachable() async throws {
         let d = silentDevice(rescue: .reached(relays: 1))
-        d.restoreAnswers = [.unreachable]
+        d.restoreAnswers = [.unreachable(answered: false)]
         let front = Front(false)
         let core = service(d, front)
         _ = try await core.restoreContacts(manual: false)
@@ -241,7 +256,7 @@ final class RescueTests: XCTestCase {
     func testASyncAndARestoreShareOneRescue() async throws {
         let d = silentDevice(rescue: .reached(relays: 2), reached: true)
         d.rescueDelay = 0.3
-        d.restoreAnswers = [.unreachable, .noBackup]
+        d.restoreAnswers = [.unreachable(answered: false), .noBackup]
         let core = service(d)
         let sync = Task { await core.sync(reason: .timer) }
         _ = await eventually { d.rescues.count == 1 }
@@ -333,7 +348,7 @@ final class RescueTests: XCTestCase {
     func testCloseStopsTheRescue() async throws {
         let d = silentDevice(rescue: .reached(relays: 2), reached: true)
         d.holdRescue = true
-        d.restoreAnswers = [.unreachable]
+        d.restoreAnswers = [.unreachable(answered: false)]
         let core = service(d)
         let sync = Task { await core.sync(reason: .timer) }
         let restore = Task { try await core.restoreContacts(manual: true) }
@@ -344,7 +359,7 @@ final class RescueTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(before), 1)
         _ = await sync.value
         let summary = try await restore.value
-        XCTAssertEqual(summary, .unreachable)
+        XCTAssertEqual(summary, .unreachable(answered: false))
         XCTAssertEqual(d.rescues.count, 1)
         XCTAssertEqual(d.syncCalls, 1)
         XCTAssertEqual(d.restoreDeadlines.count, 1)

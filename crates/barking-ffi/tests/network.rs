@@ -1042,7 +1042,7 @@ async fn backup_is_written_and_a_partial_view_does_not_restore() {
         // nothing and stays pending for a later try.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Unreachable
+            RestoreSummary::Unreachable { answered: true }
         );
         assert!(restored.contacts().unwrap().is_empty());
         let after = restored.backup_status().unwrap();
@@ -1096,7 +1096,7 @@ async fn erased_backup_is_gone_from_its_nodes() {
         // concluded only from a complete view (M3), so the restore waits.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Unreachable
+            RestoreSummary::Unreachable { answered: true }
         );
         let after = restored.backup_status().unwrap();
         assert!(after.restore_pending && !after.enabled, "{after:?}");
@@ -1121,7 +1121,7 @@ fn restore_with_no_node_reachable_is_unreachable() {
         .unwrap();
     assert_eq!(
         restored.restore_contacts(5_000).unwrap(),
-        RestoreSummary::Unreachable
+        RestoreSummary::Unreachable { answered: false }
     );
     assert!(restored.backup_status().unwrap().restore_pending);
     restored.abandon_restore().unwrap();

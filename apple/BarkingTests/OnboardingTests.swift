@@ -310,7 +310,7 @@ final class RestoreResultTests: XCTestCase {
 
     func testRestoreUnreachableIsNotNoBackup() async throws {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable, .found(contacts: 3)]
+        device.restoreAnswers = [.unreachable(answered: false), .found(contacts: 3)]
         let m = model()
         _ = await m.startRestore(core: core(device))
         XCTAssertEqual(m.restoreState, .unreachable)
@@ -336,7 +336,7 @@ final class RestoreResultTests: XCTestCase {
     /// The user's "Try again" skips the delay between two rescues.
     func testOnlyTryAgainIsAManualRestore() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable]
+        device.restoreAnswers = [.unreachable(answered: false)]
         let core = CoreService(device: device, runner: DirectRunner(), isForeground: { true })
         let m = model()
         _ = await m.startRestore(core: core)
@@ -414,7 +414,7 @@ final class RestoreResultTests: XCTestCase {
     /// R41: « Continuer sans » goes on, the restore stays pending.
     func testContinueWithoutNeverAbandonsTheRestore() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable]
+        device.restoreAnswers = [.unreachable(answered: false)]
         let m = model(), out = Exits()
         await m.recovered(core(device), exits: out.exits)
         await m.handle(.continueWithout, exits: out.exits)
@@ -426,7 +426,7 @@ final class RestoreResultTests: XCTestCase {
     /// Retry asks the core again and does not leave the screen.
     func testRetryAsksAgainWithoutLeaving() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable, .noBackup]
+        device.restoreAnswers = [.unreachable(answered: false), .noBackup]
         let m = model(), out = Exits()
         await m.recovered(core(device), exits: out.exits)
         await m.handle(.retry, exits: out.exits)
@@ -440,7 +440,7 @@ final class RestoreResultTests: XCTestCase {
     /// stays as it was, and the next try asks again.
     func testRetryOpensTheIdentityClosedMeanwhile() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        device.restoreAnswers = [.unreachable(answered: false), .found(contacts: 2)]
         let m = model(), out = Exits(), core = core(device)
         var allowed = false, asked = 0
         m.reopen = { _ in asked += 1; return allowed }
@@ -507,7 +507,7 @@ final class RestoreResultTests: XCTestCase {
     /// too, and the backup is read once the identity is open.
     func testAClosingDuringTheReopeningIsNotLost() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        device.restoreAnswers = [.unreachable(answered: false), .found(contacts: 2)]
         let m = model(), out = Exits(), core = core(device)
         var asked = 0
         m.reopen = { _ in
@@ -529,7 +529,7 @@ final class RestoreResultTests: XCTestCase {
     /// without end.
     func testARefusalOnTheSecondPassOfARetryBringsTheScreenBack() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable]
+        device.restoreAnswers = [.unreachable(answered: false)]
         let m = model(), out = Exits()
         var reads = 0, asked = 0
         let core = CoreService(device: device, runner: BeforeRestore {
@@ -553,7 +553,7 @@ final class RestoreResultTests: XCTestCase {
     func testARetryNeverEndsOnTheSearch() async {
         for (error, state) in [(BarkingError.NotAdmin, RestoreState.locked), (.NotFound, .unreachable)] {
             let device = FakeDevice()
-            device.restoreAnswers = [.unreachable]
+            device.restoreAnswers = [.unreachable(answered: false)]
             let m = model(), out = Exits(), core = core(device)
             await m.recovered(core, exits: out.exits)
             device.restoreError = error
@@ -567,7 +567,7 @@ final class RestoreResultTests: XCTestCase {
     /// it as the screen to come back to, without a button.
     func testASecondTapOnTryAgainAsksNothing() async {
         let device = FakeDevice()
-        device.restoreAnswers = [.unreachable, .found(contacts: 2)]
+        device.restoreAnswers = [.unreachable(answered: false), .found(contacts: 2)]
         let m = model(), out = Exits(), core = core(device)
         m.lock(core, then: .restore)
         await m.recovered(core, exits: out.exits)
