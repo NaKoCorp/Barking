@@ -9,6 +9,7 @@
 //! The state lives in the core's encrypted database
 //! (`Core::transport_state("push")`), never in the clear.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 use barking_core::mailbox::day_of;
@@ -34,11 +35,13 @@ pub const PUSH_STATE_KEY: &str = "push";
 /// How long a node that did not wake is left out of the plan.
 pub const NO_WAKE_SECS: u64 = 86_400;
 
-/// Version of the encoding. Only this format reads: any other value (the
-/// formats 1 and 2 of earlier versions included) reads as no state. Frozen:
-/// any change to `Stored` must bump `FORMAT` (`push_state_golden_bytes`
-/// holds its bytes).
-const FORMAT: u8 = 3;
+/// Version of the encoding. This format reads, and `FORMAT_3`; any other
+/// value (the formats 1 and 2 of earlier versions included) reads as no
+/// state. Frozen: any change to `Stored` or to what follows it must bump
+/// `FORMAT` (`push_state_golden_bytes` holds its bytes).
+const FORMAT: u8 = 4;
+/// The previous format: `Stored` alone, without `PushState::leaving`.
+const FORMAT_3: u8 = 3;
 /// Domain of the APNs collapse label (see `PushState::collapse_for`).
 const COLLAPSE_DOMAIN: &[u8] = b"barking/v1/apns-collapse";
 
@@ -243,6 +246,14 @@ pub struct PushState {
     /// By mailbox and kind: the two kinds of a mailbox are distinct
     /// subscriptions on the node, with their own secrets.
     pub subs: BTreeMap<(MailboxId, SubKind), BoxSubs>,
+    /// Subscriptions to cancel whose node has not acknowledged it (not
+    /// reached): of a mailbox no longer wanted, or made with an earlier
+    /// configuration. The node may still hold them, so they are kept, and
+    /// their cancel sent again by each sync, until it is acknowledged or
+    /// they expire (`expires_day`). Bounded: a node still owing a cancel is
+    /// sent no subscription, so a mailbox and kind is at most once on a
+    /// node, here and in `subs` together.
+    pub leaving: BTreeMap<(MailboxId, SubKind), BoxSubs>,
     /// End of the time a node is left out, by node.
     pub no_wake: BTreeMap<NodeId, u64>,
 }
@@ -253,6 +264,7 @@ impl std::fmt::Debug for PushState {
             .field("config_hash", &self.config_hash)
             .field("label_key", &"<redacted>")
             .field("subs", &self.subs.len())
+            .field("leaving", &self.leaving.len())
             .field("no_wake", &self.no_wake)
             .finish()
     }
@@ -267,6 +279,7 @@ impl Default for PushState {
             config_hash: None,
             label_key,
             subs: BTreeMap::new(),
+            leaving: BTreeMap::new(),
             no_wake: BTreeMap::new(),
         }
     }
@@ -275,6 +288,8 @@ impl Default for PushState {
 /// Mailbox, kind, day, nodes with their cancel secret.
 type StoredBox = (MailboxId, SubKind, u32, Vec<(NodeId, [u8; 32])>);
 
+/// The start of the stored state, all of it in `FORMAT_3`; `FORMAT` adds
+/// `leaving` after it, as a `Vec<StoredBox>`.
 #[derive(Serialize, Deserialize)]
 struct Stored {
     format: u8,
@@ -289,20 +304,44 @@ struct Stored {
 pub struct PushPlan {
     pub subscribe: Vec<(MailboxId, SubKind, NodeId)>,
     pub unsubscribe: Vec<(MailboxId, SubKind, NodeId, [u8; 32])>,
-    /// Entries to drop from the state without unsubscribing (their
-    /// subscriptions expire by themselves), or once their unsubscribes
-    /// are sent.
+    /// Entries to take out of `subs` once the unsubscribes are sent
+    /// (`PushState::set_aside`): no longer wanted, or expired.
     pub forget: Vec<(MailboxId, SubKind)>,
 }
 
 impl PushState {
-    /// Nodes holding at least one of this device's subscriptions: the only
-    /// ones `Info` names the push relay to (the others learn nothing of it).
+    /// Nodes holding at least one of this device's current subscriptions:
+    /// the only ones `Info` names the push relay to (the others learn
+    /// nothing of it, nor does a node that only has some `leaving`: they may
+    /// name an earlier relay).
     pub fn subscribed_nodes(&self) -> HashSet<NodeId> {
         self.subs
             .values()
             .flat_map(|b| b.nodes.iter().map(|(n, _)| *n))
             .collect()
+    }
+
+    /// Every subscription a node may still hold for this device.
+    pub fn held(&self) -> impl Iterator<Item = (&(MailboxId, SubKind), &BoxSubs)> {
+        self.subs.iter().chain(&self.leaving)
+    }
+
+    /// Takes the entry `key` out of `subs`: what a node may still hold of it
+    /// on day `today` goes to `leaving`. Call it once the unsubscribes of
+    /// the entry were sent (an acknowledged one is no longer in it).
+    pub fn set_aside(&mut self, key: &(MailboxId, SubKind), today: u32) {
+        let Some(b) = self.subs.remove(key) else {
+            return;
+        };
+        if b.nodes.is_empty() || expires_day(b.day, key.1) < today {
+            return;
+        }
+        match self.leaving.entry(*key) {
+            Entry::Vacant(e) => {
+                e.insert(b);
+            }
+            Entry::Occupied(mut e) => e.get_mut().nodes.extend(b.nodes),
+        }
     }
 
     /// Reads the state. A missing or undecodable one gives an empty state; a
@@ -326,36 +365,47 @@ impl PushState {
 
     /// Postcard encoding of the state.
     pub fn encode(&self) -> Vec<u8> {
+        let boxes = |subs: &BTreeMap<(MailboxId, SubKind), BoxSubs>| -> Vec<StoredBox> {
+            subs.iter()
+                .map(|((m, k), b)| (*m, *k, b.day, b.nodes.clone()))
+                .collect()
+        };
         let stored = Stored {
             format: FORMAT,
             config_hash: self.config_hash,
             label_key: self.label_key,
-            subs: self
-                .subs
-                .iter()
-                .map(|((m, k), b)| (*m, *k, b.day, b.nodes.clone()))
-                .collect(),
+            subs: boxes(&self.subs),
             no_wake: self.no_wake.iter().map(|(n, t)| (*n, *t)).collect(),
         };
-        postcard::to_allocvec(&stored).expect("a push state always encodes")
+        // A tuple is written as its fields one after the other.
+        postcard::to_allocvec(&(stored, boxes(&self.leaving))).expect("a push state always encodes")
     }
 
     /// Rebuilds a state from `encode` output; `None` if unreadable or of
     /// another format.
     pub fn decode(bytes: &[u8]) -> Option<PushState> {
         // `format` comes first, and postcard writes a `u8` as one byte.
-        if *bytes.first()? != FORMAT {
+        let format = *bytes.first()?;
+        if format != FORMAT && format != FORMAT_3 {
             return None;
         }
-        let s: Stored = postcard::from_bytes(bytes).ok()?;
+        let (s, rest) = postcard::take_from_bytes::<Stored>(bytes).ok()?;
+        let leaving: Vec<StoredBox> = if format == FORMAT_3 {
+            Vec::new()
+        } else {
+            postcard::from_bytes(rest).ok()?
+        };
+        let boxes = |stored: Vec<StoredBox>| {
+            stored
+                .into_iter()
+                .map(|(m, kind, day, nodes)| ((m, kind), BoxSubs { day, nodes }))
+                .collect()
+        };
         Some(PushState {
             config_hash: s.config_hash,
             label_key: s.label_key,
-            subs: s
-                .subs
-                .into_iter()
-                .map(|(m, kind, day, nodes)| ((m, kind), BoxSubs { day, nodes }))
-                .collect(),
+            subs: boxes(s.subs),
+            leaving: boxes(leaving),
             no_wake: s.no_wake.into_iter().collect(),
         })
     }
@@ -366,12 +416,17 @@ impl PushState {
         *blake3::hash(&bytes).as_bytes()
     }
 
-    /// Switches to `cfg` (`None`: push off): stores its hash and clears
-    /// `subs`. Call it after sending the unsubscribes `plan_push` asked for on
-    /// a configuration change, before recording the new subscriptions.
-    pub fn apply_config(&mut self, cfg: Option<&PushConfig>) {
+    /// Switches to `cfg` (`None`: push off) on day `today`: stores its hash
+    /// and empties `subs`, what a node may still hold going to `leaving`
+    /// (`set_aside`). Call it after sending the unsubscribes `plan_push`
+    /// asked for on a configuration change, before recording the new
+    /// subscriptions.
+    pub fn apply_config(&mut self, cfg: Option<&PushConfig>, today: u32) {
         self.config_hash = cfg.map(PushState::config_hash_of);
-        self.subs.clear();
+        let keys: Vec<_> = self.subs.keys().copied().collect();
+        for key in &keys {
+            self.set_aside(key, today);
+        }
     }
 
     /// APNs collapse label for a wake of `reason` on `day`:
@@ -410,14 +465,22 @@ impl PushState {
         }
     }
 
-    /// The subscription of `mailbox` for `kind` on `node` is cancelled (or
-    /// gone).
-    pub fn note_unsubscribed(&mut self, mailbox: &MailboxId, kind: SubKind, node: &NodeId) {
+    /// The subscription of `mailbox` for `kind` on `node` that `secret`
+    /// cancels is cancelled (or gone).
+    pub fn note_unsubscribed(
+        &mut self,
+        mailbox: &MailboxId,
+        kind: SubKind,
+        node: &NodeId,
+        secret: &[u8; 32],
+    ) {
         let key = (*mailbox, kind);
-        if let Some(b) = self.subs.get_mut(&key) {
-            b.nodes.retain(|(n, _)| n != node);
-            if b.nodes.is_empty() {
-                self.subs.remove(&key);
+        for subs in [&mut self.subs, &mut self.leaving] {
+            if let Some(b) = subs.get_mut(&key) {
+                b.nodes.retain(|(n, s)| n != node || s != secret);
+                if b.nodes.is_empty() {
+                    subs.remove(&key);
+                }
             }
         }
     }
@@ -426,10 +489,12 @@ impl PushState {
     /// unsubscribing: they expire by themselves. Entries left without a
     /// node go; the next plan subscribes elsewhere.
     pub fn forget_node(&mut self, node: &NodeId) {
-        self.subs.retain(|_, b| {
-            b.nodes.retain(|(n, _)| n != node);
-            !b.nodes.is_empty()
-        });
+        for subs in [&mut self.subs, &mut self.leaving] {
+            subs.retain(|_, b| {
+                b.nodes.retain(|(n, _)| n != node);
+                !b.nodes.is_empty()
+            });
+        }
         self.no_wake.remove(node);
     }
 
@@ -486,9 +551,10 @@ fn first_day(kind: SubKind, today: u32) -> u32 {
 /// cancelled and forgotten. When the configuration changed, every stored
 /// subscription is cancelled and every wanted entry subscribed afresh (the
 /// caller then calls `apply_config`). An entry of a past day (before
-/// `first_day` of its kind) is forgotten without unsubscribing. A wanted
-/// entry whose `ranked` list is empty keeps its stored nodes untouched (no
-/// cancel, no new subscription).
+/// `first_day` of its kind) is not cancelled, and is forgotten once its
+/// subscriptions expired. The unsubscribes of `leaving` come first, in every
+/// case, until they expire. A wanted entry whose `ranked` list is empty
+/// keeps its stored nodes untouched (no cancel, no new subscription).
 pub fn plan_push(
     state: &PushState,
     cfg: Option<&PushConfig>,
@@ -508,6 +574,14 @@ pub fn plan_push(
             }
         }
     };
+    let today = day_of(now);
+    for ((m, k), b) in &state.leaving {
+        if expires_day(b.day, *k) >= today {
+            for (n, secret) in &b.nodes {
+                plan.unsubscribe.push((*m, *k, *n, *secret));
+            }
+        }
+    }
     let Some(cfg) = cfg else {
         unsubscribe_all(&mut plan, None);
         plan.forget = state.subs.keys().copied().collect();
@@ -517,7 +591,6 @@ pub fn plan_push(
     if changed {
         unsubscribe_all(&mut plan, None);
     }
-    let today = day_of(now);
     let last = today.saturating_add(HORIZON_DAYS);
     let mut seen: Vec<Key> = Vec::new();
     for &(mailbox, day, kind) in wanted {
@@ -559,10 +632,13 @@ pub fn plan_push(
             if seen.contains(key) {
                 continue;
             }
-            // Past days expire by themselves; an entry that is no longer
-            // wanted is cancelled.
+            // Past days expire by themselves, and stay until they did: the
+            // node still holds them. An entry that is no longer wanted is
+            // cancelled.
             if b.day >= first_day(key.1, today) {
                 unsubscribe_all(&mut plan, Some(key));
+            } else if expires_day(b.day, key.1) >= today {
+                continue;
             }
             plan.forget.push(*key);
         }

@@ -43,7 +43,7 @@ fn ranked(_: &MailboxId) -> Vec<NodeId> {
 
 fn state_for(c: &PushConfig) -> PushState {
     let mut s = PushState::default();
-    s.apply_config(Some(c));
+    s.apply_config(Some(c), today());
     s
 }
 
@@ -182,8 +182,11 @@ fn past_days_are_forgotten_without_unsubscribe() {
     let mut s = state_for(&c);
     subbed(&mut s, mb(1), today() - 1, &[0, 1]);
     subbed(&mut s, mb(2), today(), &[0, 1, 2]);
+    subbed(&mut s, mb(3), today() - 2, &[0, 1]);
     let plan = plan_push(&s, Some(&c), &[(mb(2), today(), M)], ranked, NOW);
-    assert_eq!(plan.forget, vec![(mb(1), M)]);
+    // Yesterday's runs until tonight on its nodes: it stays until then.
+    assert_eq!(expires_day(today() - 1, M), today());
+    assert_eq!(plan.forget, vec![(mb(3), M)]);
     assert!(plan.unsubscribe.is_empty());
     assert!(plan.subscribe.is_empty());
     // A past wanted day is not subscribed either, beyond the horizon neither.
@@ -210,8 +213,8 @@ fn collapse_same_for_all_mailboxes_same_day() {
     assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
     assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 2);
     // Unsubscribing the last node drops the mailbox, not the label.
-    s.note_unsubscribed(&mb(1), M, &id_of(0));
-    s.note_unsubscribed(&mb(1), M, &id_of(1));
+    s.note_unsubscribed(&mb(1), M, &id_of(0), &[0; 32]);
+    s.note_unsubscribed(&mb(1), M, &id_of(1), &[1; 32]);
     assert!(!s.subs.contains_key(&(mb(1), M)));
     assert_eq!(s.collapse_for(WakeReason::Message, today()), tag);
 }
@@ -327,14 +330,18 @@ fn future_mailbox_no_longer_wanted_is_unsubscribed_and_forgotten() {
 }
 
 #[test]
-fn apply_config_sets_hash_and_clears_subs() {
+fn apply_config_sets_hash_and_sets_subs_aside() {
     let c = cfg(1);
     let mut s = state_for(&c);
     subbed(&mut s, mb(1), today(), &[0]);
-    s.apply_config(Some(&cfg(2)));
+    subbed(&mut s, mb(2), today() - 2, &[1]);
+    s.apply_config(Some(&cfg(2)), today());
     assert!(s.subs.is_empty());
+    // What was not cancelled still runs on its node; the expired one is gone.
+    assert_eq!(s.leaving.len(), 1);
+    assert_eq!(s.leaving[&(mb(1), M)].nodes, vec![(id_of(0), [0; 32])]);
     assert_eq!(s.config_hash, Some(PushState::config_hash_of(&cfg(2))));
-    s.apply_config(None);
+    s.apply_config(None, today());
     assert_eq!(s.config_hash, None);
 }
 
@@ -358,6 +365,42 @@ fn load_save_roundtrip_and_unreadable_state() {
     let mut bytes = s.encode();
     bytes[0] = FORMAT + 1;
     assert!(PushState::decode(&bytes).is_none());
+}
+
+/// A cancel not acknowledged is asked again by every plan, before anything
+/// else, until its subscription expires; the node it is owed to is then
+/// free of it.
+#[test]
+fn leaving_is_cancelled_until_it_expires() {
+    let (old, new) = (cfg(1), cfg(2));
+    let mut s = state_for(&old);
+    subbed(&mut s, mb(1), today(), &[0]);
+    s.apply_config(Some(&new), today());
+    subbed(&mut s, mb(1), today(), &[1, 2, 3]);
+    let wanted = [(mb(1), today(), M)];
+    let owed = vec![(mb(1), M, id_of(0), [0; 32])];
+    let plan = plan_push(&s, Some(&new), &wanted, ranked, NOW);
+    assert_eq!(plan.unsubscribe, owed);
+    assert!(plan.subscribe.is_empty() && plan.forget.is_empty());
+    assert_eq!(
+        plan_push(&s, None, &[], ranked, NOW).unsubscribe[0],
+        owed[0]
+    );
+    // Its last day, then the day after.
+    let plan = plan_push(&s, Some(&new), &[], ranked, NOW + 86_400);
+    assert_eq!(plan.unsubscribe, owed);
+    let plan = plan_push(&s, Some(&new), &[], ranked, NOW + 2 * 86_400);
+    assert!(plan.unsubscribe.is_empty());
+    // Acknowledged: only that one goes.
+    s.note_unsubscribed(&mb(1), M, &id_of(0), &[0; 32]);
+    assert!(s.leaving.is_empty());
+    assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 3);
+    // A blocked node is forgotten there too.
+    s.apply_config(Some(&old), today());
+    s.forget_node(&id_of(1));
+    assert_eq!(s.leaving[&(mb(1), M)].nodes.len(), 2);
+    assert_eq!(s.held().count(), 1);
+    assert!(s.subscribed_nodes().is_empty());
 }
 
 fn hex(b: &[u8]) -> String {
@@ -400,6 +443,22 @@ const FORMAT_2_HEX: &str = "0201abababababababababababababababababababababababab
 
 const FORMAT_3_HEX: &str = "0301abababababababababababababababababababababababababababababababab5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a020101010101010101010101010101010100a09c010203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050506060606060606060606060606060606060606060606060606060606060606060808080808080808080808080808080801a19c01010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b01070707070707070707070707070707070707070707070707070707070707070780c7acda06";
 
+/// `golden_state_2` plus a cancel not acknowledged: what format 4 added.
+fn golden_state_4() -> PushState {
+    let mut s = golden_state_2();
+    s.leaving.insert(
+        (MailboxId([12; 16]), M),
+        BoxSubs {
+            day: 20_002,
+            nodes: vec![(NodeId([13; 32]), [14; 32])],
+        },
+    );
+    s
+}
+
+/// What format 4 appends to the bytes of format 3.
+const FORMAT_4_TAIL_HEX: &str = "010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c00a29c01010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
+
 /// `s` with the label key of `back` (a fresh state draws its own).
 fn with_key(mut s: PushState, back: &PushState) -> PushState {
     s.label_key = back.label_key;
@@ -408,23 +467,30 @@ fn with_key(mut s: PushState, back: &PushState) -> PushState {
 
 #[test]
 fn push_state_golden_bytes() {
-    assert_eq!(FORMAT, 3);
-    let bytes = golden_state_2().encode();
+    assert_eq!(FORMAT, 4);
+    let golden = format!("04{}{FORMAT_4_TAIL_HEX}", &FORMAT_3_HEX[2..]);
     assert_eq!(
-        hex(&bytes),
-        FORMAT_3_HEX,
+        hex(&golden_state_4().encode()),
+        golden,
         "the stored push state changed: bump FORMAT and migrate"
     );
-    let back = PushState::decode(
-        &data_encoding::HEXLOWER
-            .decode(FORMAT_3_HEX.as_bytes())
-            .unwrap(),
-    )
-    .expect("format 3 reads");
-    assert_eq!(back, golden_state_2());
+    let bytes = data_encoding::HEXLOWER.decode(golden.as_bytes()).unwrap();
+    assert_eq!(PushState::decode(&bytes), Some(golden_state_4()));
+    // Cut short: unreadable, never a state that forgot a subscription.
+    assert_eq!(PushState::decode(&bytes[..bytes.len() - 1]), None);
 }
 
-/// Blank slate: only the current format reads. The bytes formats 1 and
+/// The state the previous version stored reads whole: its subscriptions
+/// keep their cancel secrets.
+#[test]
+fn push_state_format_3_reads() {
+    let bytes = data_encoding::HEXLOWER
+        .decode(FORMAT_3_HEX.as_bytes())
+        .unwrap();
+    assert_eq!(PushState::decode(&bytes), Some(golden_state_2()));
+}
+
+/// Blank slate before format 3. The bytes formats 1 and
 /// 2 wrote (a collapse label per mailbox, no label key) read as no state:
 /// the next sync starts from an empty one.
 #[test]
@@ -471,8 +537,8 @@ fn plan_push_keeps_kinds_apart() {
     );
     assert_eq!(plan.forget, vec![(mb(1), A)]);
     // Each kind has its own nodes.
-    s.note_unsubscribed(&mb(1), A, &id_of(3));
-    s.note_unsubscribed(&mb(1), A, &id_of(4));
+    s.note_unsubscribed(&mb(1), A, &id_of(3), &[3; 32]);
+    s.note_unsubscribed(&mb(1), A, &id_of(4), &[4; 32]);
     assert!(!s.subs.contains_key(&(mb(1), A)));
     assert_eq!(s.subs[&(mb(1), M)].nodes.len(), 3);
 }
@@ -503,9 +569,12 @@ fn acks_of_yesterday_are_still_subscribed() {
     let mut s = state_for(&c);
     subbed_kind(&mut s, mb(1), A, today() - 1, &[0]);
     subbed_kind(&mut s, mb(3), A, old, &[1]);
+    subbed_kind(&mut s, mb(4), A, old - 1, &[1]);
     let plan = plan_push(&s, Some(&c), &[], ranked, NOW);
     assert_eq!(plan.unsubscribe, vec![(mb(1), A, id_of(0), [0; 32])]);
-    assert_eq!(plan.forget, vec![(mb(1), A), (mb(3), A)]);
+    // The last day of `mb(3)` is today: kept until it is over.
+    assert_eq!(expires_day(old, A), today());
+    assert_eq!(plan.forget, vec![(mb(1), A), (mb(4), A)]);
 }
 
 #[test]

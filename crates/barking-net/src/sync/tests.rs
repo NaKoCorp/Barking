@@ -3206,6 +3206,106 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     assert_eq!(report.subscribed, first.subscribed);
 }
 
+/// Every subscription `core` says `node` may hold, one entry per mailbox
+/// and kind.
+fn held_on(core: &Core, node: NodeId) -> Vec<(MailboxId, SubKind)> {
+    push_state(core)
+        .held()
+        .flat_map(|(key, b)| {
+            let here = b.nodes.iter().filter(|(n, _)| *n == node).count();
+            std::iter::repeat_n(*key, here)
+        })
+        .collect()
+}
+
+/// The receipt came, so the mailbox where it was awaited is wanted no more,
+/// but a node holding its subscription is down: the subscription still
+/// counts as held there, and the next syncs cancel it.
+#[tokio::test(start_paused = true)]
+async fn unreached_cancel_of_an_unwanted_mailbox_is_kept_and_retried() {
+    let (_dir, mut core, ack) = subject_with_ack(NOW);
+    let mut net = setup_with(&mut core);
+    let (reply, _) = core.awaited_ack_mailboxes(NOW).unwrap()[0];
+    let key = (reply, SubKind::Acks);
+    sync(&mut core, &net, push_opts()).await;
+    let holder = push_state(&core).subs[&key].nodes[0].0;
+    net.mailbox_items.entry(reply).or_default().push(ack);
+    net.down.insert(holder);
+    for _ in 0..2 {
+        sync(&mut core, &net, push_opts()).await;
+        assert!(core.awaited_ack_mailboxes(NOW).unwrap().is_empty());
+        assert!(held_on(&core, holder).contains(&key), "still held there");
+        let elsewhere = push_state(&core)
+            .held()
+            .filter(|(k, _)| **k == key)
+            .flat_map(|(_, b)| b.nodes.clone())
+            .filter(|(n, _)| *n != holder)
+            .count();
+        assert_eq!(elsewhere, 0, "the others acknowledged");
+    }
+    // The node is back: cancelled, then nothing is left to do.
+    net.down.clear();
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert!(unsubscribes(&net.calls()).contains(&(holder, reply)));
+    assert!(!held_on(&core, holder).contains(&key));
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert!(unsubscribes(&net.calls()).is_empty());
+}
+
+/// A new token while a node is down: its subscriptions made with the old
+/// configuration still count, are cancelled once it answers, and only then
+/// is it subscribed again.
+#[tokio::test(start_paused = true)]
+async fn unreached_cancel_after_a_new_token_is_kept_and_retried() {
+    let (_dir, mut core, mut net) = setup();
+    sync(&mut core, &net, push_opts()).await;
+    let holder = push_state(&core).subs.values().next().unwrap().nodes[0].0;
+    let old = held_on(&core, holder);
+    assert!(!old.is_empty());
+    let new_token = || SyncOptions {
+        push: Some(PushConfig {
+            apns_token: vec![0xCD; 32],
+            ..push_config()
+        }),
+        ..opts()
+    };
+    net.down.insert(holder);
+    for _ in 0..2 {
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, new_token()).await;
+        let st = push_state(&core);
+        assert_eq!(
+            st.config_hash,
+            new_token().push.as_ref().map(PushState::config_hash_of)
+        );
+        assert_eq!(held_on(&core, holder), old, "still held there");
+        assert!(subscribes(&net.calls()).iter().all(|(n, _)| *n != holder));
+        // The push relay of the new configuration is never named to it.
+        assert!(!st.subscribed_nodes().contains(&holder));
+    }
+    net.down.clear();
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, new_token()).await;
+    let calls = net.calls();
+    let cancelled = positions_of(
+        &calls,
+        |c| matches!(c, Call::Unsubscribe(n, _) if *n == holder),
+    );
+    let again = positions_of(
+        &calls,
+        |c| matches!(c, Call::Subscribe(n, ..) if *n == holder),
+    );
+    assert_eq!(cancelled.len(), old.len());
+    assert!(again.iter().all(|s| cancelled.iter().all(|c| c < s)));
+    // One subscription at most per mailbox and kind on a node.
+    let mut now_held = held_on(&core, holder);
+    let all = now_held.len();
+    now_held.dedup();
+    assert_eq!((now_held.len(), all), (again.len(), again.len()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn push_stage_leaves_scores_and_log_alone() {
     let (_dir, mut core, mut net) = setup();

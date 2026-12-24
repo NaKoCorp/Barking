@@ -56,8 +56,10 @@
 //!    rate limit or the end of the proof budget ends the stage. With push
 //!    on, skipped while no view entry has a record (a cold start: no
 //!    ranking to go by); with push off, the subscriptions are
-//!    cancelled all the same, and those whose node could not be reached are
-//!    kept, to be cancelled by a later sync. Skipped, like maintenance, when
+//!    cancelled all the same. Whatever the reason of a cancel (push off, a
+//!    new configuration, a mailbox no longer wanted), a subscription whose
+//!    node could not be reached is kept, to be cancelled by a later sync,
+//!    until it expires. Skipped, like maintenance, when
 //!    nodes were tried and none answered. The push state is saved after
 //!    each response. Neither scores nor the transparency log are touched,
 //!    and nothing about it is logged but local errors.
@@ -2232,7 +2234,9 @@ where
             now,
         );
         // Push off or a new configuration: every stored subscription is
-        // cancelled, then the state starts afresh.
+        // cancelled, then the state starts afresh. A cancel its node did not
+        // acknowledge (not reached) is kept for a later sync, whatever asked
+        // for it, until the subscription expires.
         let reset = push.config_hash != cfg.map(PushState::config_hash_of);
         let mut skipped: HashSet<NodeId> = HashSet::new();
         let Some(all_sent) = self
@@ -2243,19 +2247,19 @@ where
         };
         // Stopped half-way: the next sync plans the rest from what is left.
         if all_sent {
+            let today = day_of(now);
+            push.leaving
+                .retain(|(_, kind), b| crate::push::expires_day(b.day, *kind) >= today);
             if cfg.is_none() {
-                // Push off: what is left could not be cancelled (node not
-                // reached); kept for a later sync unless already expired.
-                let today = day_of(now);
                 push.config_hash = None;
                 push.subs.retain(|(_, kind), b| {
                     !b.nodes.is_empty() && crate::push::expires_day(b.day, *kind) >= today
                 });
             } else if reset {
-                push.apply_config(cfg);
+                push.apply_config(cfg, today);
             } else {
                 for m in &plan.forget {
-                    push.subs.remove(m);
+                    push.set_aside(m, today);
                 }
             }
         }
@@ -2508,11 +2512,11 @@ where
                     return Some(false);
                 }
                 Ok(()) => {
-                    push.note_unsubscribed(&mailbox, kind, &node);
+                    push.note_unsubscribed(&mailbox, kind, &node, &secret);
                     self.report.unsubscribed += 1;
                 }
                 // Any other refusal: nothing left to cancel there.
-                Err(_) => push.note_unsubscribed(&mailbox, kind, &node),
+                Err(_) => push.note_unsubscribed(&mailbox, kind, &node, &secret),
             }
             if !self.save_push(push) {
                 return None;

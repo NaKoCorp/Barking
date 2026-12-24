@@ -142,7 +142,8 @@ pub struct NodeInfo {
     pub in_use: bool,
     /// The hosting its last report declared, checked against the IP base.
     pub origin: Option<OriginView>,
-    /// My wake subscriptions (mailbox and kind) it holds.
+    /// My wake subscriptions (mailbox and kind) it holds, or may still hold
+    /// (cancel not acknowledged yet).
     pub my_subscriptions: u32,
     pub kind: NodeOriginKind,
 }
@@ -422,7 +423,7 @@ impl Context {
             .collect();
         let push = PushState::load(core)?;
         let mut subscriptions: HashMap<NodeId, u32> = HashMap::new();
-        for subs in push.subs.values() {
+        for (_, subs) in push.held() {
             let nodes: HashSet<NodeId> = subs.nodes.iter().map(|(n, _)| *n).collect();
             for n in nodes {
                 *subscriptions.entry(n).or_default() += 1;

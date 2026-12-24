@@ -122,7 +122,8 @@ impl Device {
     }
 
     /// Where the wake subscriptions stand: whether the settings are set, and
-    /// the nodes holding a subscription for this device.
+    /// the nodes holding a subscription for this device, those that did not
+    /// acknowledge its cancel yet included.
     pub fn wake_status(&self) -> Result<WakeStatus, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
@@ -228,10 +229,11 @@ pub struct WakeStatus {
     pub nodes: Vec<WakeNode>,
 }
 
-/// The subscriptions of `state`, grouped by node and sorted by node.
+/// The subscriptions a node holds or may still hold (`PushState::held`),
+/// grouped by node and sorted by node.
 fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
     let mut by_node: BTreeMap<String, WakeNode> = BTreeMap::new();
-    for ((_, kind), subs) in &state.subs {
+    for ((_, kind), subs) in state.held() {
         let expires = expires_day(subs.day, *kind);
         for (id, _) in &subs.nodes {
             let name: String = id.0[..4].iter().map(|b| format!("{b:02x}")).collect();
@@ -340,5 +342,15 @@ mod tests {
         assert_eq!(nodes[1].node, "bbbbbbbb");
         assert_eq!(nodes[1].mailboxes, 1);
         assert!(!nodes[1].messages && nodes[1].acks);
+        // A subscription whose cancel was not acknowledged counts too.
+        state
+            .leaving
+            .insert((MailboxId([3; 16]), SubKind::Messages), held(day, &[0xcc]));
+        let nodes = wake_nodes(&state);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(
+            (nodes[2].node.as_str(), nodes[2].mailboxes),
+            ("cccccccc", 1)
+        );
     }
 }
