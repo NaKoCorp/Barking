@@ -542,6 +542,20 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertTrue(m.days.allSatisfy { $0.relayList == nil })
     }
 
+    /// "Nothing yet" is never above a line.
+    func testAListLineAloneIsNotNothing() async {
+        let d = FakeDevice()
+        let m = model(d, now: noon)
+        await m.load()
+        XCTAssertTrue(m.isEmpty)
+        d.listUsage = [RelayListUsage(day: noonDay, contacts: 1)]
+        await m.load()
+        XCTAssertEqual(m.days.map(\.relayList), ["Relay list: site contacted 1 time"])
+        XCTAssertFalse(m.isEmpty)
+        await m.setFilter(.keysAndDevices)
+        XCTAssertTrue(m.isEmpty)
+    }
+
     func testNoLineWithoutContact() async {
         let d = FakeDevice()
         d.logEntries = [entry(noon)]

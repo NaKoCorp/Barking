@@ -243,7 +243,8 @@ final class TransparencyModel {
         self.now = now
     }
 
-    var isEmpty: Bool { rows.isEmpty }
+    /// Nothing to list: neither an event nor a day's count.
+    var isEmpty: Bool { days.isEmpty }
     /// The oldest row loaded: showing it asks for the next page.
     var oldestID: Int64? { cursor }
 
