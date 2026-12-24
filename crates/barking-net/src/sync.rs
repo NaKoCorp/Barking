@@ -47,13 +47,15 @@
 //!    when the ack arrives or the message expires unacked), planned by
 //!    `plan_push` on the responsibles by score, those met this sync that
 //!    speak protocol 3 last (`prefer_long_lived`); an acks subscription no
-//!    longer awaited is cancelled. First the cancels, for the nodes with an
-//!    open session and those about to take a subscription, all at once and
-//!    within `CANCEL_TIME`; then the subscriptions, nearest day first, on
-//!    the connections of the sync; the other cancels wait for the end
-//!    (stage 9). A node that still owes a cancel (silent, failing or
-//!    rate-limiting) takes no subscription, the next responsible takes its
-//!    place, and nothing else depends on it. A node that does not take
+//!    longer awaited is cancelled. First cancels, for the nodes with an
+//!    open session and those about to take a subscription, `CANCEL_NODES`
+//!    at a time, for `CANCEL_FIRST_ROUND`; then the subscriptions, nearest
+//!    day first, on the connections of the sync; the other cancels wait for
+//!    the end (stage 9). A node that fails, rate-limits or leaves a cancel
+//!    without an answer (`CANCEL_SILENCE`) takes no subscription: the next
+//!    responsible takes its place, and nothing else depends on it. One that
+//!    answers takes its subscriptions even with cancels left: the node
+//!    tells them apart by their secrets. A node that does not take
 //!    wake-ups is left out (`PushState::note_no_wake`) and not replaced
 //!    before the next sync. `Full` (spec §7) hands the place to the next
 //!    responsible in the same run: `NodeFull` leaves the node out as a
@@ -84,9 +86,9 @@
 //!    only behind. When it brings an admission section that this sync did
 //!    not have (the first sync, a gate newly listed), the token request of
 //!    the deposit stage runs again right after it.
-//! 9. **Remaining wake cancels**, with the time left and within
-//!    `CANCEL_TIME`: the nodes that owe one and were not asked at stage 6,
-//!    dialled all at once.
+//! 9. **Remaining wake cancels**, with the time left and for
+//!    `CANCEL_LAST_ROUND`: every node that owes one and did not fail at
+//!    stage 6, `CANCEL_NODES` at a time.
 //! 10. `mark_polled` only if every session mailbox was fetched in full.
 //! 11. **Cover read** of my contacts backup's slot (`slots::cover_read`),
 //!     once the state is saved, when due (at most daily, on the device that
@@ -185,6 +187,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::RouteStep;
@@ -200,7 +203,7 @@ use barking_proto::{ErrorReason, NodeId, NodeRecord};
 use tokio::time::Instant;
 
 use crate::admission::{AdmissionCost, AdmissionStatus, Batch, Reserve};
-use crate::discover::{self, DialError, Dialer};
+use crate::discover::{self, DIAL_TIMEOUT, DialError, Dialer};
 use crate::plan::{self, plan_packet_deposits, record_outcome};
 use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
@@ -270,11 +273,18 @@ pub const CONFIRMS_PER_SYNC: usize = 8;
 /// Longest ping of a candidate: running out of it is neither a failure nor
 /// a success for the node.
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
-/// Time a sync gives, in each of its two rounds, to the cancels of wake
-/// subscriptions, dial included and all nodes together: a node that no
-/// longer answers would otherwise take the whole dial timeout, longer than
-/// the app's sync, every time until the subscription expires.
-pub const CANCEL_TIME: Duration = Duration::from_secs(2);
+/// Silence (a dial or one request without an answer) after which a node that
+/// owes the cancel of a wake subscription is given up for this sync. The
+/// whole dial timeout is longer than the app's sync.
+pub const CANCEL_SILENCE: Duration = Duration::from_secs(2);
+/// Time during which the first round of cancels starts new requests, at
+/// most a quarter of what is left of the sync: the new subscriptions and the
+/// bulletin come after it.
+pub const CANCEL_FIRST_ROUND: Duration = Duration::from_secs(2);
+/// The same for the last round, at the end of the sync.
+pub const CANCEL_LAST_ROUND: Duration = Duration::from_secs(5);
+/// Nodes sent cancels at the same time.
+pub const CANCEL_NODES: usize = 12;
 /// Reachable nodes below which the sync bootstraps first.
 pub const MIN_REACHABLE: usize = 3;
 /// Syncs in a row in which a node answered but none of its session fetches
@@ -622,7 +632,7 @@ impl<'a, D: Connector> Run<'a, D> {
             limited: HashSet::new(),
             cut: HashSet::new(),
             unused: HashSet::new(),
-            cancel_asked: HashSet::new(),
+            cancel_failed: HashSet::new(),
             answerers: HashSet::new(),
             dial_failed: HashSet::new(),
             pending_failures: Vec::new(),
@@ -681,8 +691,9 @@ struct Run<'a, D: Connector> {
     conns: HashMap<NodeId, D::Conn>,
     /// Kept connections on which no request was made yet (the seed probe's).
     unused: HashSet<NodeId>,
-    /// Nodes already sent the wake cancels they owe during this sync.
-    cancel_asked: HashSet<NodeId>,
+    /// Nodes that failed, rate-limited or did not answer a wake cancel
+    /// during this sync: no more wake request to them.
+    cancel_failed: HashSet<NodeId>,
     /// Nodes that answered during this sync (refusals included).
     answerers: HashSet<NodeId>,
     /// Nodes whose dial failed or timed out this sync: those a network-down
@@ -2245,13 +2256,14 @@ where
         };
         let view = &self.state.view;
         let short = &self.short_lived;
+        let owing = push.owing_nodes();
         // Nodes met this sync that speak protocol 3 hold no 7-day packet:
         // newer ones first (`prefer_long_lived`), for both kinds.
         let plan = plan_push(
             &push,
             cfg,
             &wanted,
-            |m| prefer_long_lived(view.responsibles_by_score(m, now), short),
+            |m| prefer_long_lived(view.responsibles_by_score(m, now), short, &owing),
             now,
         );
         // Everything to cancel is set aside first: whatever its node does,
@@ -2262,21 +2274,19 @@ where
         }
         // Then cancelled at once where a session is open, and where a new
         // subscription is about to go; elsewhere at the end of the sync.
-        let needed: HashSet<NodeId> = plan.subscribe.iter().map(|t| t.2).collect();
-        if !self
-            .cancel_round(&mut push, |open, n| open || needed.contains(n))
-            .await
-        {
+        let planned: HashSet<SubTask> = plan.subscribe.iter().copied().collect();
+        if !self.cancel_round(&mut push, Some(&planned)).await {
             return;
         }
         let Some(cfg) = cfg else {
             return;
         };
-        // A node that still owes a cancel takes no subscription (at most
-        // once per mailbox, kind and node): another responsible takes its
-        // place.
-        let owing = push.owing_nodes();
-        let mut skipped = owing.clone();
+        // A node that did not take its cancels takes no subscription: another
+        // responsible takes its place. One that answers takes it, whatever
+        // it still owes: a missing wake-up is worse than a double one, and
+        // no rule of the node forbids both (each has its own secret).
+        let mut given_up = self.cancel_failed.clone();
+        let mut skipped = given_up.clone();
         let mut days: HashMap<(MailboxId, SubKind), u32> = HashMap::new();
         for &(m, d, k) in &wanted {
             days.entry((m, k)).or_insert(d);
@@ -2299,8 +2309,8 @@ where
             let Some(&day) = days.get(&(mailbox, kind)) else {
                 continue;
             };
-            if full_nodes.contains(&node) || owing.contains(&node) {
-                // Found full on an earlier mailbox, or still owing a cancel:
+            if full_nodes.contains(&node) || given_up.contains(&node) {
+                // Found full on an earlier mailbox, or its cancels failed:
                 // its place goes on.
                 self.queue_next_responsible(
                     &push,
@@ -2317,9 +2327,18 @@ where
             }
             let mut redialled = false;
             let outcome = loop {
-                let Some((mut conn, fresh)) = self.push_conn(node, &skipped).await else {
+                let dial = if push.owing_nodes().contains(&node) {
+                    CANCEL_SILENCE
+                } else {
+                    DIAL_TIMEOUT
+                };
+                let Some((mut conn, fresh)) = self.push_conn(node, &skipped, dial).await else {
                     if !self.over() {
                         skipped.insert(node);
+                        if push.owing_nodes().contains(&node) {
+                            given_up.insert(node);
+                            queue.push_front((mailbox, kind, node));
+                        }
                     }
                     continue 'stage;
                 };
@@ -2474,29 +2493,31 @@ where
         }
     }
 
-    /// The cancels still owed (`PushState::leaving`) by the nodes not asked
-    /// yet during this sync: last, since nothing else waits for them.
+    /// The cancels still owed (`PushState::leaving`), but by the nodes that
+    /// failed one during this sync: last, since nothing else waits for them.
     async fn cancel_stage(&mut self) {
         match PushState::load(self.core) {
             Ok(mut push) => {
-                self.cancel_round(&mut push, |_, _| true).await;
+                self.cancel_round(&mut push, None).await;
             }
             Err(e) => tracing::warn!("push state not read, cancels left for later: {e}"),
         }
     }
 
-    /// Sends their `leaving` cancels to the nodes `pick` chooses (given
-    /// whether a session to the node is open), all nodes at once, within
-    /// `CANCEL_TIME` in all: however many are silent, they cost that once.
-    /// Each node is asked in one round per sync at most, and never one that
-    /// failed, was rate-limited or is blocked. A node that fails, runs out
-    /// of time or answers `RateLimited` keeps what it still owes; any other
-    /// refusal means it holds nothing to cancel. False if the state could
-    /// not be saved.
+    /// Sends their `leaving` cancels to the nodes that owe some,
+    /// `CANCEL_NODES` at a time. `planned`, in the first round: only to
+    /// those with an open session or about to take one of these
+    /// subscriptions, the cancels on the same mailbox first. No request
+    /// starts once the round's time is over, but one already sent may still
+    /// be answered; what is left then goes in a later round, and the node
+    /// is as good as before. One that fails, rate-limits or stays silent
+    /// goes to `cancel_failed`, and is not asked again during this sync.
+    /// Nodes that failed, were rate-limited or are blocked are not asked.
+    /// False if the state could not be saved.
     async fn cancel_round(
         &mut self,
         push: &mut PushState,
-        pick: impl Fn(bool, &NodeId) -> bool,
+        planned: Option<&HashSet<SubTask>>,
     ) -> bool {
         let mut owed: BTreeMap<NodeId, Vec<Cancel>> = BTreeMap::new();
         for ((mailbox, kind), b) in &push.leaving {
@@ -2506,11 +2527,12 @@ where
                     .push((*mailbox, *kind, *secret));
             }
         }
-        let mut tasks = Vec::new();
-        for (node, list) in owed {
+        let needed: Option<HashSet<NodeId>> = planned.map(|p| p.iter().map(|t| t.2).collect());
+        let mut tasks: Vec<CancelTask<D::Conn>> = Vec::new();
+        for (node, mut list) in owed {
             let open = self.conns.contains_key(&node);
-            if !pick(open, &node)
-                || self.cancel_asked.contains(&node)
+            if needed.as_ref().is_some_and(|n| !open && !n.contains(&node))
+                || self.cancel_failed.contains(&node)
                 || self.failed.contains(&node)
                 || self.limited.contains(&node)
                 || self.blocked(&node)
@@ -2526,28 +2548,53 @@ where
             if !open && addrs.is_empty() {
                 continue;
             }
-            self.cancel_asked.insert(node);
-            let kept = self.conns.remove(&node);
-            let unused = self.unused.remove(&node);
-            tasks.push((node, addrs, kept.map(|c| (c, unused)), list));
+            if let Some(p) = planned {
+                list.sort_by_key(|(m, k, _)| !p.contains(&(*m, *k, node)));
+            }
+            let fresh = self.unused.remove(&node);
+            tasks.push(CancelTask {
+                node,
+                addrs,
+                session: self.conns.remove(&node),
+                fresh,
+                list,
+            });
         }
         if tasks.is_empty() {
             return true;
         }
-        let until = self.deadline.min(Instant::now() + CANCEL_TIME);
+        // Sessions already open first.
+        tasks.sort_by_key(|t| t.session.is_none());
+        let now = Instant::now();
+        let time = match planned {
+            Some(_) => CANCEL_FIRST_ROUND.min(self.deadline.saturating_duration_since(now) / 4),
+            None => CANCEL_LAST_ROUND,
+        };
+        let (stop, deadline) = (now + time, self.deadline);
         let dialer = self.dialer;
-        let done =
-            slots::join_all(tasks.into_iter().map(|(node, addrs, kept, list)| {
-                cancel_on(dialer, node, addrs, kept, list, until)
-            }))
-            .await;
-        let mut changed = false;
-        for (node, conn, gone) in done {
-            if let Some(conn) = conn {
-                self.keep_conn(node, conn);
+        let lanes = tasks.len().min(CANCEL_NODES);
+        let queue = Mutex::new(VecDeque::from(tasks));
+        let done = slots::join_all((0..lanes).map(|_| async {
+            let mut done = Vec::new();
+            loop {
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some(task) = next else {
+                    return done;
+                };
+                done.push(cancel_on(dialer, task, stop, deadline).await);
             }
-            for ((mailbox, kind, secret), acknowledged) in gone {
-                push.note_unsubscribed(&mailbox, kind, &node, &secret);
+        }))
+        .await;
+        let mut changed = false;
+        for c in done.into_iter().flatten() {
+            if let Some(conn) = c.session {
+                self.keep_conn(c.node, conn);
+            }
+            if c.failed {
+                self.cancel_failed.insert(c.node);
+            }
+            for ((mailbox, kind, secret), acknowledged) in c.gone {
+                push.note_unsubscribed(&mailbox, kind, &c.node, &secret);
                 self.report.unsubscribed += usize::from(acknowledged);
                 changed = true;
             }
@@ -2558,11 +2605,12 @@ where
     /// The kept connection to `id`, or a new one, and whether it was just
     /// opened. Unlike `take_conn`, nothing here touches the scores: `None`
     /// when the node failed or was rate-limited this sync, is in `skipped`,
-    /// cannot be dialled, or the deadline is over.
+    /// cannot be dialled within `dial`, or the deadline is over.
     async fn push_conn(
         &mut self,
         id: NodeId,
         skipped: &HashSet<NodeId>,
+        dial: Duration,
     ) -> Option<(D::Conn, bool)> {
         if self.over()
             || skipped.contains(&id)
@@ -2584,7 +2632,8 @@ where
         if addrs.is_empty() {
             return None;
         }
-        match tokio::time::timeout_at(self.deadline, self.dialer.connect(id, &addrs)).await {
+        let until = self.deadline.min(Instant::now() + dial);
+        match tokio::time::timeout_at(until, self.dialer.connect(id, &addrs)).await {
             Ok(Ok(conn)) => {
                 self.note_rtt(id, &conn);
                 Some((conn, true))
@@ -2610,53 +2659,85 @@ where
 /// A subscription to cancel: mailbox, kind, secret.
 type Cancel = (MailboxId, SubKind, [u8; 32]);
 
-/// Sends `list`, the cancels `node` owes, until `until`: on the session
-/// `kept` (and whether it has served no request yet), dialled anew once if
-/// it proves dead, or on a new one. Gives back the session, if it still
-/// works, and what the node no longer holds: acknowledged (true), or
-/// refused because it held nothing.
-async fn cancel_on<D: Subscriber>(
-    dialer: &D,
+/// The cancels `node` owes, with the session open to it, if any (`fresh`: it
+/// has served no request yet).
+struct CancelTask<C> {
     node: NodeId,
     addrs: Vec<SocketAddr>,
-    kept: Option<(D::Conn, bool)>,
+    session: Option<C>,
+    fresh: bool,
     list: Vec<Cancel>,
-    until: Instant,
-) -> (NodeId, Option<D::Conn>, Vec<(Cancel, bool)>) {
-    let mut gone = Vec::new();
+}
+
+/// What became of a `CancelTask`.
+struct Cancelled<C> {
+    node: NodeId,
+    /// The session, if it still works.
+    session: Option<C>,
+    /// What the node no longer holds: acknowledged (true), or refused
+    /// because it held nothing.
+    gone: Vec<(Cancel, bool)>,
+    /// The node failed, rate-limited or left a request without an answer.
+    failed: bool,
+}
+
+/// Sends the cancels of `task`, on its session, dialled anew once if it
+/// proves dead, or on a new one. Nothing starts after `stop`; each dial and
+/// each request gets `CANCEL_SILENCE`, until `deadline` at most.
+async fn cancel_on<D: Subscriber>(
+    dialer: &D,
+    task: CancelTask<D::Conn>,
+    stop: Instant,
+    deadline: Instant,
+) -> Cancelled<D::Conn> {
     // A session that served an earlier request may be dead by now.
-    let mut may_redial = kept.as_ref().is_some_and(|(_, unused)| !unused);
-    let mut session = kept.map(|(c, _)| c);
-    for cancel in list {
+    let mut may_redial = task.session.is_some() && !task.fresh;
+    let mut out = Cancelled {
+        node: task.node,
+        session: task.session,
+        gone: Vec::new(),
+        failed: false,
+    };
+    let silence = || deadline.min(Instant::now() + CANCEL_SILENCE);
+    let mut list = task.list.into_iter().peekable();
+    while let Some(&cancel) = list.peek() {
+        if Instant::now() >= stop {
+            return out;
+        }
         let (mailbox, _, secret) = cancel;
-        loop {
-            let mut conn = match session.take() {
-                Some(c) => c,
-                None if addrs.is_empty() => return (node, None, gone),
-                None => match tokio::time::timeout_at(until, dialer.connect(node, &addrs)).await {
+        let mut conn = match out.session.take() {
+            Some(c) => c,
+            None => {
+                let dial = dialer.connect(task.node, &task.addrs);
+                match tokio::time::timeout_at(silence(), dial).await {
                     Ok(Ok(c)) => c,
-                    _ => return (node, None, gone),
-                },
-            };
-            let request = dialer.unsubscribe(&mut conn, mailbox, secret);
-            let Ok(result) = tokio::time::timeout_at(until, request).await else {
-                return (node, None, gone);
-            };
-            match result {
-                Err(DialError::Refused(ErrorReason::RateLimited)) => {
-                    return (node, Some(conn), gone);
+                    _ => {
+                        out.failed = true;
+                        return out;
+                    }
                 }
-                Ok(()) | Err(DialError::Refused(_)) => {
-                    gone.push((cancel, result.is_ok()));
-                    session = Some(conn);
-                    break;
-                }
-                Err(e) if may_redial && dead_session(&e) => may_redial = false,
-                Err(_) => return (node, None, gone),
+            }
+        };
+        let request = dialer.unsubscribe(&mut conn, mailbox, secret);
+        match tokio::time::timeout_at(silence(), request).await {
+            Ok(Err(DialError::Refused(ErrorReason::RateLimited))) => {
+                out.session = Some(conn);
+                out.failed = true;
+                return out;
+            }
+            Ok(result @ (Ok(()) | Err(DialError::Refused(_)))) => {
+                out.session = Some(conn);
+                out.gone.push((cancel, result.is_ok()));
+                list.next();
+            }
+            Ok(Err(e)) if may_redial && dead_session(&e) => may_redial = false,
+            _ => {
+                out.failed = true;
+                return out;
             }
         }
     }
-    (node, session, gone)
+    out
 }
 
 /// A failure that a session kept from an earlier request may owe to its own

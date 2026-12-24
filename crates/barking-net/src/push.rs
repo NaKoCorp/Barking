@@ -254,9 +254,10 @@ pub struct PushState {
     /// mailbox no longer wanted or a node no longer chosen, or made with an
     /// earlier configuration. The node may still hold them, so they are
     /// kept, and their cancel sent again by each sync, until it is
-    /// acknowledged or they expire (`expires_day`). Bounded: a node still
-    /// owing a cancel is sent no subscription, so a mailbox and kind is at
-    /// most once on a node, here and in `subs` together.
+    /// acknowledged or they expire (`expires_day`). A node may be here and
+    /// in `subs` for one mailbox and kind, and here more than once (one
+    /// configuration after the other): each subscription has its own secret.
+    /// Bounded: a node that does not take its cancels gets no subscription.
     pub leaving: BTreeMap<(MailboxId, SubKind), BoxSubs>,
     /// End of the time a node is left out, by node.
     pub no_wake: BTreeMap<NodeId, u64>,
@@ -558,11 +559,23 @@ impl PushState {
 /// `WAKE_NODES`. Such a node never holds a 7-day packet (deposits skip
 /// it), so it would never wake for one; it only fills in when too few
 /// newer responsibles are known. A node not met yet counts as newer.
-pub fn prefer_long_lived(ranked: Vec<NodeId>, short: &HashSet<NodeId>) -> Vec<NodeId> {
+///
+/// The nodes that owe a cancel (`owing`) go last of all and do not count: one
+/// that never acknowledges it is replaced at each run, by an older node if
+/// need be, which must then stay in the list at the next.
+pub fn prefer_long_lived(
+    ranked: Vec<NodeId>,
+    short: &HashSet<NodeId>,
+    owing: &HashSet<NodeId>,
+) -> Vec<NodeId> {
+    let (mut last, ranked): (Vec<NodeId>, Vec<NodeId>) =
+        ranked.into_iter().partition(|n| owing.contains(n));
     let (old, mut out): (Vec<NodeId>, Vec<NodeId>) =
         ranked.into_iter().partition(|n| short.contains(n));
     let room = WAKE_NODES.saturating_sub(out.len());
     out.extend(old.into_iter().take(room));
+    last.sort_by_key(|n| short.contains(n));
+    out.extend(last);
     out
 }
 

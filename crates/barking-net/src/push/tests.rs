@@ -892,17 +892,26 @@ fn prefer_long_lived_puts_old_nodes_last_and_only_to_fill() {
     let n = |b: u8| NodeId([b; 32]);
     let ranked = vec![n(1), n(2), n(3), n(4), n(5)];
     let short: HashSet<NodeId> = [n(1), n(2), n(3)].into_iter().collect();
+    let none = HashSet::new();
     // Protocol 4 (or not met) first, in score order; old ones only up to
     // WAKE_NODES, best first.
     assert_eq!(
-        prefer_long_lived(ranked.clone(), &short),
+        prefer_long_lived(ranked.clone(), &short, &none),
         vec![n(4), n(5), n(1)]
     );
     // Nothing known: unchanged.
-    assert_eq!(prefer_long_lived(ranked.clone(), &HashSet::new()), ranked);
+    assert_eq!(prefer_long_lived(ranked.clone(), &none, &none), ranked);
     // All old: the best WAKE_NODES of them.
     let all: HashSet<NodeId> = ranked.iter().copied().collect();
-    assert_eq!(prefer_long_lived(ranked, &all), vec![n(1), n(2), n(3)]);
+    assert_eq!(
+        prefer_long_lived(ranked.clone(), &all, &none),
+        vec![n(1), n(2), n(3)]
+    );
+    // A node owing a cancel goes last and does not count.
+    assert_eq!(
+        prefer_long_lived(ranked, &[n(1), n(2)].into(), &[n(3)].into()),
+        vec![n(4), n(5), n(1), n(3)]
+    );
 }
 
 #[test]
