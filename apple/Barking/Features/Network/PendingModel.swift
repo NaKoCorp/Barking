@@ -163,6 +163,8 @@ final class PendingModel {
     }
     /// The clock (tests set it).
     var now: () -> Date = { .now }
+    /// Waits so many seconds (tests move their clock instead).
+    var sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /// Posts a VoiceOver announcement (tests record it).
     var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
@@ -230,7 +232,7 @@ final class PendingModel {
     /// after its expiry.
     func followExpiries() async {
         while let due = messages.map({ $0.expiresAt.addingTimeInterval(1) }).filter({ $0 > now() }).min() {
-            do { try await Task.sleep(for: .seconds(due.timeIntervalSince(now()))) } catch { return }
+            do { try await sleep(due.timeIntervalSince(now())) } catch { return }
             await load()
         }
     }

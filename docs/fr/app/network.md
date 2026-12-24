@@ -8,7 +8,7 @@ L'onglet Réseau montre comment circulent vos messages : si le réseau répond, 
 > [!WARNING]
 > Barking est un prototype. Il n'a fait l'objet d'aucun audit externe. Les relais voient l'adresse IP des clients qui s'y connectent : un relais qui garde la boîte aux lettres d'une conversation peut relier l'adresse qui dépose un paquet à celle qui vient le chercher. Un client continue de demander chaque boîte quotidienne pendant 10 jours. Voir [Limites](../start/limits.md#ce-que-voit-un-relais).
 
-![L'onglet Réseau : Internet injoignable, 4 paquets en attente, Synchroniser, et aucun relais avec + Ajouter un relais](../../assets/screens/fr/network-light.png)
+![L'onglet Réseau : un dessin de l'iPhone avec ce qui attend à côté et des chemins allumés vers quatre relais, Le réseau répond avec Synchroniser, un message en attente pour Sam qui expire dans 5 heures, et les relais utilisés](../../assets/screens/fr/network-light.png)
 
 ## État et synchronisation
 
@@ -30,6 +30,8 @@ La carte sous **Synchroniser** dit combien de messages attendent, et montre les 
 
 - **Vos messages** : chaque message, avec son destinataire, depuis combien de temps il attend et quand il expire. Faites-en glisser un, ou touchez **Sélectionner**, pour le supprimer, ou touchez **Tout annuler** pour tous. Supprimer un message ici l'annule : votre contact ne le recevra pas.
 - **Synchronisation** : les accusés de réception pour vos contacts, les copies et mises à jour pour vos autres appareils, votre carte pour vos contacts. Barking les envoie seul, et ils ne se suppriment pas d'ici.
+
+![En attente : un dessin de l'iPhone avec ce qui attend à côté, un message pour Sam avec le temps qu'il lui reste, les paquets de synchronisation, et Tout annuler](../../assets/screens/fr/pending-light.png)
 
 ## Relais utilisés
 

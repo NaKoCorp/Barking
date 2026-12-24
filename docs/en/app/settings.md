@@ -69,7 +69,7 @@ The rescue key lets your contacts reach you after you change phones without a ba
 
 **Transparency** shows what this phone did, and who could see it. It stays on this iPhone and is never sent.
 
-![Transparency: where your data is, and the state of wake-ups](../../assets/screens/en/transparency-light.png)
+![Transparency: the map Who sees what, its seven points with the media service, Apple and the wake-up relay off, and the card of the relays, with what they see, do not see and can work out](../../assets/screens/en/transparency-light.png)
 
 - **Who sees what**: a map of seven points: you, the relays, your contact, the wake-up relay, Apple, the media service and NakoCorp's [admission desk](../server/admission.md#what-the-gate-sees). Touch one to read what it sees, does not see, can work out and keeps. A point you turned off is dim and marked **off**; if its setting could not be read, it is marked **unavailable**. At the largest text sizes, the seven cards replace the map.
 - **Where my data is**: an encrypted database on this iPhone (SQLCipher), its key protected by the Secure Enclave or the keychain, nothing in clear on the nodes, and the journal kept 30 days.

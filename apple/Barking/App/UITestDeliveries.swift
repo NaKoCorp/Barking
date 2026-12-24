@@ -389,8 +389,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         }
 
         var nodes: [NodeInfo] {
-            let hosts = [("OVH SAS", "FR"), ("Hetzner Online GmbH", "DE"), ("netcup GmbH", "DE"), ("", ""),
-                         ("Scaleway", "FR"), ("Infomaniak Network SA", "CH")]
+            // Invented hosts: these relays are in the documentation's pictures.
+            let hosts = [("Example Hosting", "FR"), ("Sample Networks GmbH", "DE"), ("Demo Cloud", "DE"), ("", ""),
+                         ("Test Servers", "FR"), ("Specimen Telecom SA", "CH")]
             let kinds: [Reliability] = [.good, .fair, .new, .weak, .good, .avoided(until: start + 7 * 86_400, reason: .unreachable)]
             return (0..<relays + known).map { i in
                 let (host, country) = hosts[i % hosts.count]
@@ -408,9 +409,9 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         var pending: PendingPackets {
             let names = ["Sam", "Maximilienne-Alexandrine de La Tour d’Auvergne", "Alice"]
             let waiting: [PendingMessage] = (0..<messages).map { i in
-                let expires = i == 0 ? start + 5 * 3_600 + 60 : start + UInt64(min(i, 13)) * 86_400 + 60
+                let expires = i == 0 ? start + 5 * 3_600 + 60 : start + UInt64(min(i, 6)) * 86_400 + 60
                 return PendingMessage(messageId: Int64(i + 1), contact: "sam", name: names[i % names.count], body: Self.body,
-                                      sealedAt: expires - 14 * 86_400, expiresAt: expires, packets: 1, devices: 1, devicesLeft: 0)
+                                      sealedAt: expires - messageLifetimeSecs(), expiresAt: expires, packets: 1, devices: 1, devicesLeft: 0)
             }
             return PendingPackets(messages: waiting, sync: sync > 0 ? [PendingSync(kind: .ownCopy, packets: UInt32(sync), names: [])] : [],
                                   packets: UInt32(messages + sync))

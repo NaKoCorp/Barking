@@ -55,7 +55,7 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 
 - The app seals its push token to the hybrid X25519 and ML-KEM-768 key of a push relay (`barking-push`) and leaves it on the relay that holds its mailbox. That relay cannot open the token.
 - When a packet arrives, the relay forwards the sealed token to the push relay, at most once a minute per subscription. The push relay, which accepts tokens only from relays, opens it and asks Apple's push service (APNs) to wake the phone.
-- The push relay sees your device's push token and when it is woken. It stores nothing and logs no address, mailbox or token.
+- The push relay sees your device's push token, when it is woken, and whether it is for a message or a receipt. It stores nothing and logs no address, mailbox or token.
 - Apple sees that your phone is woken, and when, under at most two labels per device and day (messages and receipts), which name no mailbox. The notification carries no message content: the phone fetches and decrypts the packet itself.
 
 ## GIFs, stickers, clips and memes (iPhone, off by default)
