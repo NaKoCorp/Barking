@@ -120,6 +120,24 @@ final class FormComponentTests: XCTestCase {
         XCTAssertLessThanOrEqual(size.width, 200.5, "tag overflows: \(size)")
     }
 
+    // MARK: List header
+
+    /// The title of a tab is one word: at the largest text size, on the
+    /// narrowest iPhone, it gets smaller rather than break inside the word.
+    func testAListTitleNeverBreaksInsideItsWord() {
+        func height(_ title: LocalizedStringKey, _ size: DynamicTypeSize) -> CGFloat {
+            let header = ListHeader(title: title, icon: "pencil", actionLabel: "New message", query: .constant("")) {}
+                .dynamicTypeSize(size)
+            return UIHostingController(rootView: header).sizeThatFits(in: CGSize(width: 375, height: 3000)).height
+        }
+        for size in [DynamicTypeSize.large, .xxxLarge, .accessibility3, .accessibility5] {
+            for title: LocalizedStringKey in ["Discussions", "Contacts", "Chats"] {
+                // One line, or less when it had to shrink.
+                XCTAssertLessThanOrEqual(height(title, size), height("A", size) + 0.5, "\(title) at \(size)")
+            }
+        }
+    }
+
     // MARK: PDF password
 
     /// The meter follows the gate: whatever the gate refuses reads "too

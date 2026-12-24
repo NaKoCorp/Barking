@@ -59,7 +59,7 @@
 "Made in France" = "Projet français";
 "Message" = "Message";
 "Messages that get through. Even when the internet doesn't." = "Des messages qui passent. Même quand Internet ne passe plus.";
-"Messages wait and leave as soon as one is." = "Les messages attendent et partent dès qu’il y en a un.";
+"Messages wait here until one answers. They expire after about 7 days." = "Les messages attendent ici qu’un relais réponde. Ils expirent au bout de 7 jours environ.";
 "My code" = "Mon code";
 "My identity" = "Mon identité";
 "NEW_MESSAGE" = "Nouveau message";
@@ -1393,7 +1393,7 @@
 "Opens what waits." = "Ouvre ce qui attend.";
 "Nothing waits on this iPhone" = "Rien n’attend sur cet iPhone";
 "What waits could not be read" = "Impossible de lire ce qui attend";
-"Not up to date: the last read failed." = "Pas à jour : la dernière lecture a échoué.";
+"This may have changed: the last read failed." = "Cela a pu changer : la dernière lecture a échoué.";
 "Reading what waits…" = "Lecture de ce qui attend…";
 "waiting for %@" = "attend depuis %@";
 "expired" = "expiré";

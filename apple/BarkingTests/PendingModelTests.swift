@@ -54,27 +54,46 @@ final class PendingModelTests: XCTestCase {
 
     /// A message goes from the sky, the rows and the counts at once when its
     /// lifetime ends, each in its turn, with nothing else to say so.
+    /// The test's own clock: the model sleeps by moving it, so the machine's
+    /// load changes nothing.
     func testAnExpiryReadsAgain() async {
         let d = FakeDevice()
         d.pendingInfo = info([msg(1, expiresIn: 0), msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)])
         let m = make(d)
-        let start = Date()
-        m.now = { [now] in now.addingTimeInterval(Date().timeIntervalSince(start)) }
+        var clock = now
+        m.now = { clock }
         await m.load()
         XCTAssertEqual(m.nextExpiry, now)
-        let following = Task { await m.followExpiries() }
-        d.pendingInfo = info([msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)])
-        try? await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(m.messages.count, 3, "never early")
-        try? await Task.sleep(for: .milliseconds(1_000))
-        XCTAssertEqual(m.messages.map(\.id), [2, 3])
-        d.pendingInfo = info([msg(3, expiresIn: 90_000)])
-        try? await Task.sleep(for: .milliseconds(1_000))
-        XCTAssertEqual(m.messages.map(\.id), [3])
-        XCTAssertEqual(m.packets?.messages.count, 1, "the sky's")
-        XCTAssertEqual(m.messagePackets, 1)
-        following.cancel()
-        await following.value
+        // What the core still has at each waking, and what the screen shows
+        // until then.
+        var left = [[msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)], [msg(3, expiresIn: 90_000)], []]
+        var slept: [TimeInterval] = [], shown: [[Int64]] = [], packets: [Int] = []
+        m.sleep = { seconds in
+            slept.append(seconds)
+            shown.append(m.messages.map(\.id))
+            packets.append(m.messagePackets)
+            XCTAssertEqual(m.packets?.messages.count, m.messages.count, "the sky's")
+            clock += seconds
+            d.pendingInfo = self.info(left.removeFirst())
+        }
+        await m.followExpiries()
+        XCTAssertEqual(slept, [1, 1, 89_999], "the second after each expiry, never early")
+        XCTAssertEqual(shown, [[1, 2, 3], [2, 3], [3]])
+        XCTAssertEqual(packets, [3, 2, 1])
+        XCTAssertTrue(m.isEmpty)
+        XCTAssertEqual(m.packets?.messages.count, 0)
+    }
+
+    /// The screen gone, its wait is cancelled: nothing is read again.
+    func testACancelledWaitReadsNothing() async {
+        let d = FakeDevice()
+        d.pendingInfo = info([msg(1, expiresIn: 10)])
+        let m = make(d)
+        await m.load()
+        d.pendingInfo = info([])
+        m.sleep = { _ in throw CancellationError() }
+        await m.followExpiries()
+        XCTAssertEqual(m.messages.map(\.id), [1])
     }
 
     func testWarnUnderADay() throws {

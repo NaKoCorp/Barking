@@ -87,7 +87,7 @@ struct ChatsView: View {
                 }
                 if model.offline {
                     Banner(kind: .info, title: "No relay reachable.",
-                           message: "Messages wait and leave as soon as one is.")
+                           message: "Messages wait here until one answers. They expire after about 7 days.")
                         .listRowSeparator(.hidden).listRowBackground(Color.surface)
                 }
                 if model.hiddenCount > 0 {

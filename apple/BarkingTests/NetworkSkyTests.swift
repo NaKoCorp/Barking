@@ -320,6 +320,29 @@ final class NetworkSkyTests: XCTestCase {
         }
     }
 
+    /// Offline, Chats says that a message waits, and that it expires: never
+    /// that it will leave. The days are the core's.
+    func testTheOfflineBannerPromisesNoDeparture() {
+        let key = "Messages wait here until one answers. They expire after about 7 days."
+        XCTAssertEqual(messageLifetimeSecs(), 7 * 86_400, "the sentence says 7 days")
+        XCTAssertEqual(text(key, en), key)
+        XCTAssertEqual(text(key, fr), "Les messages attendent ici qu’un relais réponde. Ils expirent au bout de 7 jours environ.")
+        XCTAssertEqual(text("Messages wait and leave as soon as one is.", fr), "none")
+    }
+
+    /// Beside "Up to date", a failed read must not say the opposite.
+    func testAFailedReadSaysWhatMayHaveChanged() {
+        let key = "This may have changed: the last read failed."
+        XCTAssertEqual(text(key, en), key)
+        XCTAssertEqual(text(key, fr), "Cela a pu changer : la dernière lecture a échoué.")
+        XCTAssertEqual(text("Not up to date: the last read failed.", fr), "none")
+    }
+
+    private func text(_ key: String, _ locale: Locale) -> String {
+        Bundle.strings(for: locale).localizedString(forKey: key, value: "none", table: nil)
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
     func testDurationsInDaysFromTwo() {
         func expires(_ left: UInt64, _ l: Locale) -> String {
             PendingModel.meta(for: PendingModel.Row(msg(1, left: left)), now: now, bundle: .strings(for: l), locale: l).expires

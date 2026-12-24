@@ -229,7 +229,8 @@
 "Opens what waits." = "Opens what waits.";
 "Nothing waits on this iPhone" = "Nothing waits on this iPhone";
 "What waits could not be read" = "What waits could not be read";
-"Not up to date: the last read failed." = "Not up to date: the last read failed.";
+"This may have changed: the last read failed." = "This may have changed: the last read failed.";
+"Messages wait here until one answers. They expire after about 7 days." = "Messages wait here until one answers. They expire after about 7 days.";
 "Reading what waits…" = "Reading what waits…";
 "waiting for %@" = "waiting for %@";
 "expired" = "expired";

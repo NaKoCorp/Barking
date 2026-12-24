@@ -238,7 +238,7 @@ struct NetworkView: View {
                     if model.queueFailed {
                         if let queue {
                             separator.padding(.top, queue.syncPackets > 0 ? Space.s3 : 0)
-                            Text("Not up to date: the last read failed.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                            Text("This may have changed: the last read failed.").font(.bBodySmall).foregroundStyle(Color.fgMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.top, Space.s3)
                                 .accessibilityIdentifier("network.pending.failed")
