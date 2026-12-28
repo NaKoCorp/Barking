@@ -94,6 +94,7 @@ pub(super) fn on_ack(
     }
     let leave = q.get_meta::<DeviceId>(META_LEAVE_AFTER_TRANSFER)? == Some(p.target);
     super::root_lock::delete_seed(q)?;
+    super::backup::on_root_gone(q)?;
     q.delete_meta(super::rescue::META_RESCUE_CERT)?;
     forget(q)?;
     q.put_meta(META_ROOT_HOLDER, &p.target)?;

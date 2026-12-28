@@ -1422,25 +1422,3 @@ async fn a_retry_looks_for_the_nodes_it_does_not_know() {
         assert_eq!(net.holds(id), None);
     }
 }
-
-/// Turned on again while a retry is under way: the deletion that lands
-/// after the new write is below it, and removes nothing.
-#[tokio::test]
-async fn a_retry_under_way_never_removes_a_new_backup() {
-    let net = SlotNet::new();
-    let (_dir, mut core, _) = erased_on_none(&net).await;
-    let late = core.erase_due(NOW + 60).unwrap().unwrap();
-    core.enable_backup(NOW + 60, &mut rand::rng()).unwrap();
-    let again = core.backup_due(NOW + 60).unwrap().expect("due at once");
-    let held = write_slot(&mut core, &net, &again, opts_at(NOW + 60)).await;
-    assert_eq!(held.len(), 5);
-    assert_eq!(
-        delete_slot(&mut core, &net, &late, opts_at(NOW + 61))
-            .await
-            .taken,
-        Vec::<String>::new()
-    );
-    for id in responsibles_of(&mut core, &late.slot) {
-        assert_eq!(net.holds(&id), Some(again.seq));
-    }
-}

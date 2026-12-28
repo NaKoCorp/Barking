@@ -2,6 +2,8 @@
 //! known on every device of the account, goes with the root, is tried again
 //! by itself and ends.
 
+use std::collections::HashMap;
+
 use super::*;
 use crate::content::BackupSync;
 use crate::core::backup::{
@@ -502,11 +504,13 @@ fn an_earlier_version_never_turns_the_backup_on_by_mistake() {
     };
     let seq = a.erase_backup(NOW + 10, &mut rng).unwrap().seq;
     pump(&mut a, &mut t, NOW + 10, &mut rng);
-    let off = from_old(&a, false, NOW + 20, None, Vec::new(), seq + 1);
+    // It dates each state after the one it was told.
+    let told = t.store.get_meta::<u64>("backup_state_at").unwrap().unwrap();
+    let off = from_old(&a, false, told + 1, None, Vec::new(), seq + 1);
     assert!(backup::apply_sync(&t.store, &off, NOW + 20).unwrap());
     assert_eq!(left(&t), None);
     assert!(!t.backup_status().unwrap().enabled);
-    let on = from_old(&a, true, NOW + 30, Some(NOW), names(&[3]), seq + 1);
+    let on = from_old(&a, true, told + 2, Some(NOW), names(&[3]), seq + 1);
     assert!(backup::apply_sync(&t.store, &on, NOW + 30).unwrap());
     let s = t.backup_status().unwrap();
     assert!(s.enabled && s.erase.is_none());
@@ -550,8 +554,508 @@ fn a_write_under_way_is_erased_too() {
     assert_eq!(left(&a), Some(names(&[0, 1])));
     a.record_backup_failed(BackupError::Unreachable, NOW + 3)
         .unwrap();
-    assert!(del.seq >= w.seq);
-    assert_eq!(a.erase_due(NOW + 4).unwrap(), Some(del));
+    // At the seq of the deletion sent before the write was known, or above.
+    let again = a.erase_due(NOW + 4).unwrap().unwrap();
+    assert!(again.seq > w.seq && again.seq >= del.seq);
     exchange(&mut a, &mut t, NOW + 4, &mut rng);
     assert_eq!(left(&t), Some(names(&[0, 1])));
+}
+
+/// The nodes, as they treat a slot (`barking-node`): a write must be above
+/// what they hold, a deletion at it or above.
+#[derive(Default)]
+struct Nodes(HashMap<String, (u64, bool)>);
+
+impl Nodes {
+    fn put(&mut self, on: &[String], seq: u64) -> Vec<String> {
+        let took = |n: &&String| self.0.get(*n).is_none_or(|(held, _)| seq > *held);
+        let taken: Vec<String> = on.iter().filter(took).cloned().collect();
+        for n in &taken {
+            self.0.insert(n.clone(), (seq, true));
+        }
+        taken
+    }
+
+    /// Those that took the deletion or hold nothing.
+    fn delete(&mut self, on: &[String], seq: u64) -> Vec<String> {
+        let mut taken = Vec::new();
+        for n in on {
+            match self.0.get(n) {
+                Some((held, _)) if seq < *held => continue,
+                Some(_) => drop(self.0.insert(n.clone(), (seq, false))),
+                None => {}
+            }
+            taken.push(n.clone());
+        }
+        taken
+    }
+
+    /// The nodes that hold a copy, and its seq.
+    fn holding(&self) -> Vec<(String, u64)> {
+        let mut held: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(_, (_, live))| *live)
+            .map(|(n, (seq, _))| (n.clone(), *seq))
+            .collect();
+        held.sort();
+        held
+    }
+}
+
+/// Where the new admin writes: some of the nodes of the old one, and others.
+fn far() -> Vec<String> {
+    names(&[3, 4, 5, 6, 7])
+}
+
+/// A handover not acked yet: A and T both hold the root, U is linked. The
+/// clock of A is `skew` seconds off.
+struct Handover {
+    _dir: TempDir,
+    a: Core,
+    t: Core,
+    u: Core,
+    rng: StdRng,
+    nodes: Nodes,
+    skew: i64,
+}
+
+/// The databases of a handover, made once and copied for each case.
+struct Ready {
+    dir: TempDir,
+    seq: u64,
+}
+
+const DEVICES: [(&str, [u8; 32]); 3] = [("a", [1; 32]), ("t", [2; 32]), ("u", [3; 32])];
+
+impl Ready {
+    fn new() -> Ready {
+        let (dir, mut a, mut t, mut rng) = linked();
+        let offer = a.link_offer(NOW, &mut rng).unwrap();
+        let path = dir.path().join("u");
+        let (mut u, req) = Core::begin_link(&path, &[3; 32], &offer, "u", NOW, &mut rng).unwrap();
+        let out = a.link_device(&req, false, NOW, &mut rng).unwrap();
+        u.finish_link(&out.bundle, None, NOW).unwrap();
+        a.enable_backup(NOW, &mut rng).unwrap();
+        let seq = write_backup(&mut a, NOW, &mut rng).seq;
+        for _ in 0..4 {
+            let sent = [&mut a, &mut t, &mut u].map(|c| c.pending_outbox(NOW).unwrap());
+            for c in [&mut a, &mut t, &mut u] {
+                hear(c, &sent.concat(), NOW, &mut rng);
+            }
+        }
+        a.transfer_admin(this_device(&t), NOW + 1, &mut rng)
+            .unwrap();
+        let sent = a.pending_outbox(NOW + 1).unwrap();
+        hear(&mut t, &sent, NOW + 1, &mut rng);
+        hear(&mut u, &sent, NOW + 1, &mut rng);
+        assert!(a.holds_root() && t.holds_root() && !u.holds_root());
+        assert_eq!(u.backup_status().unwrap().nodes, five_nodes());
+        Ready { dir, seq }
+    }
+
+    fn start(&self, skew: i64) -> Handover {
+        let dir = tempfile::tempdir().unwrap();
+        for f in std::fs::read_dir(self.dir.path()).unwrap() {
+            let f = f.unwrap();
+            std::fs::copy(f.path(), dir.path().join(f.file_name())).unwrap();
+        }
+        let [a, t, u] =
+            DEVICES.map(|(name, key)| Core::open(&dir.path().join(name), &key, NOW + 1).unwrap());
+        let mut nodes = Nodes::default();
+        assert_eq!(nodes.put(&five_nodes(), self.seq), five_nodes());
+        Handover {
+            _dir: dir,
+            a,
+            t,
+            u,
+            rng: StdRng::seed_from_u64(79),
+            nodes,
+            skew,
+        }
+    }
+}
+
+impl Handover {
+    /// `at` on the clock of A.
+    fn a_at(&self, at: u64) -> u64 {
+        at.saturating_add_signed(self.skew)
+    }
+
+    /// A (or T) erases; of the nodes it asks, those in `reached` answer.
+    fn erases(&mut self, by_a: bool, at: u64, reached: &[usize]) {
+        let at = if by_a { self.a_at(at) } else { at };
+        let c = if by_a { &mut self.a } else { &mut self.t };
+        let asked = c.backup_status().unwrap().nodes;
+        let del = c.erase_backup(at, &mut self.rng).unwrap();
+        let reached: Vec<String> = names(reached);
+        let on: Vec<String> = asked
+            .iter()
+            .filter(|n| reached.contains(n))
+            .cloned()
+            .collect();
+        let taken = self.nodes.delete(&on, del.seq);
+        c.record_erase(asked, taken, at, &mut self.rng).unwrap();
+    }
+
+    /// The automatic write of T (of A: `by_a`), due, sent to `on`.
+    fn writes(&mut self, by_a: bool, at: u64, on: &[String]) {
+        let at = if by_a { self.a_at(at) } else { at };
+        let c = if by_a { &mut self.a } else { &mut self.t };
+        c.store
+            .transaction(|tx| backup::mark_dirty(tx, NOW))
+            .unwrap();
+        // Not due by a clock that is behind.
+        let Some(w) = c.backup_due(at).unwrap() else {
+            assert!(self.skew < 0, "no automatic write");
+            return;
+        };
+        let on = self.nodes.put(on, w.seq);
+        c.record_backup_written(w.seq, w.generation, on, w.size_bucket, at, &mut self.rng)
+            .unwrap();
+    }
+
+    /// A device that holds the root sends the pending deletion again, and
+    /// every node asked answers.
+    fn retries(&mut self, by_a: bool, at: u64) {
+        let at = if by_a { self.a_at(at) } else { at };
+        let c = if by_a { &mut self.a } else { &mut self.t };
+        let Some(del) = c.erase_due(at).unwrap() else {
+            return;
+        };
+        let mut asked = c.backup_status().unwrap().nodes;
+        if asked.is_empty() {
+            asked = far();
+        }
+        let taken = self.nodes.delete(&asked, del.seq);
+        c.record_erase(asked, taken, at, &mut self.rng).unwrap();
+    }
+
+    /// Every message still to deliver, heard by all, `reverse`: the last
+    /// first.
+    fn exchange(&mut self, at: u64, reverse: bool) {
+        let a_at = self.a_at(at);
+        for _ in 0..4 {
+            let mut sent = self.a.pending_outbox(a_at).unwrap();
+            sent.extend(self.t.pending_outbox(at).unwrap());
+            sent.extend(self.u.pending_outbox(at).unwrap());
+            if sent.is_empty() {
+                return;
+            }
+            if reverse {
+                sent.reverse();
+            }
+            hear(&mut self.a, &sent, a_at, &mut self.rng);
+            hear(&mut self.t, &sent, at, &mut self.rng);
+            hear(&mut self.u, &sent, at, &mut self.rng);
+        }
+    }
+
+    fn all(&self) -> [(&str, &Core); 3] {
+        [("a", &self.a), ("t", &self.t), ("u", &self.u)]
+    }
+}
+
+/// `c` receives those of `sent` that are for it.
+fn hear(c: &mut Core, sent: &[Vec<u8>], now: u64, rng: &mut StdRng) {
+    for p in sent {
+        let _ = c.receive(p, "t", now, rng);
+    }
+}
+
+/// Clocks of the old admin: right, and off both ways, up to what a message
+/// may be (a day).
+const SKEWS: [i64; 3] = [0, -20 * 3_600, 20 * 3_600];
+
+/// The old admin erases while the new one, not told yet, writes by itself,
+/// once or several times, before the erase or after, or fails to: the erase
+/// stands on every device, in any order of the messages, and it is over only
+/// once no node holds a copy.
+#[test]
+fn an_automatic_write_never_beats_an_erase() {
+    // `w`: T writes, `v`: on other nodes, `f`: its write fails, `e`: A erases, `g`: its write fails, `h`: it hears of the last write, `r`:
+    // it asks the nodes it knows of again. `W`, `E`: A writes, T erases.
+    let stories = [
+        "ew", "we", "ewr", "ewww", "wew", "wwe", "ef", "wef", "fwe", "wwwwwwe", "gew", "ewhrv",
+        "WE", "EW", "WWE", "EWW", "gE",
+    ];
+    // The messages the last first or not, who asks the nodes first, the time
+    // between two steps (within a step of the seq clock, or beyond), and the
+    // nodes that take the first deletion.
+    let orders = [
+        (false, true, 3_601, &[0, 1][..]),
+        (true, false, 3_601, &[0, 1, 2, 3, 4]),
+        (false, false, 3_601, &[0, 1, 2, 3, 4]),
+        (false, false, 7 * 3_600, &[0, 1, 2, 3, 4]),
+        (true, true, 7 * 3_600, &[0, 1]),
+    ];
+    let ready = Ready::new();
+    for skew in SKEWS {
+        for story in stories {
+            for (reverse, a_first, gap, reached) in orders {
+                let case = format!("{story} {skew} {reached:?} {reverse} {a_first} {gap}");
+                let mut h = ready.start(skew);
+                let mut at = NOW + 30_000;
+                for step in story.chars() {
+                    match step {
+                        'e' => h.erases(true, at, reached),
+                        'w' => h.writes(false, at, &far()),
+                        'v' => h.writes(false, at, &names(&[8, 9])),
+                        'W' => h.writes(true, at, &far()),
+                        'E' => h.erases(false, at, reached),
+                        'g' => {
+                            let at = h.a_at(at);
+                            h.a.record_backup_failed(BackupError::Unreachable, at)
+                                .unwrap();
+                        }
+                        'h' => {
+                            let (sent, at) = (h.t.pending_outbox(at).unwrap(), h.a_at(at));
+                            // The last message, one packet for each device: without
+                            // the ack of the transfer, sent before.
+                            hear(&mut h.a, &sent[sent.len() - 2..], at, &mut h.rng);
+                            assert!(h.a.holds_root());
+                            let known = h.a.backup_status().unwrap().nodes;
+                            assert!(known.contains(&"node5".into()), "not heard, {case}");
+                        }
+                        'f' => {
+                            h.t.record_backup_failed(BackupError::Unreachable, at)
+                                .unwrap()
+                        }
+                        _ => h.retries(true, at),
+                    }
+                    at += gap;
+                }
+                h.exchange(at, reverse);
+                for (who, c) in h.all() {
+                    assert!(!c.backup_status().unwrap().enabled, "{who} on, {case}");
+                }
+                // Whoever may ask the nodes knows all that hold a copy.
+                for c in [&h.a, &h.t].into_iter().filter(|c| c.holds_root()) {
+                    let left = c.backup_status().unwrap().nodes;
+                    for (n, _) in h.nodes.holding() {
+                        assert!(left.contains(&n), "{n} forgotten, {case}");
+                    }
+                }
+                for i in 0..3 {
+                    at += 7 * 3_600;
+                    h.retries(a_first == (i % 2 == 0), at);
+                    h.exchange(at, reverse);
+                }
+                assert_eq!(h.nodes.holding(), [], "{case}");
+                for (who, c) in h.all() {
+                    let s = c.backup_status().unwrap();
+                    assert!(!s.enabled, "{who} on, {case}");
+                    assert_eq!((s.erase, s.last_written), (None, None), "{who}, {case}");
+                }
+            }
+        }
+    }
+}
+
+/// The reverse: the new admin hears of the erase and the person turns the
+/// backup on there. Whatever the old admin has heard of and sends since, the
+/// new backup stays on its nodes, and on every device.
+#[test]
+fn no_late_deletion_removes_a_backup_turned_on_by_hand() {
+    let ready = Ready::new();
+    for skew in SKEWS {
+        for story in ["e", "ew", "we", "eww", "wwe", "wwew", "ef", "wef"] {
+            for heard in 0..4 {
+                let case = format!("{story} {skew} {heard}");
+                let mut h = ready.start(skew);
+                let mut at = NOW + 30_000;
+                for step in story.chars() {
+                    match step {
+                        'e' => h.erases(true, at, &[0]),
+                        'w' => h.writes(false, at, &far()),
+                        _ => {
+                            h.t.record_backup_failed(BackupError::Unreachable, at)
+                                .unwrap()
+                        }
+                    }
+                    at += 7 * 3_600;
+                }
+                let from_a = h.a.pending_outbox(h.a_at(at)).unwrap();
+                let before = h.t.pending_outbox(at).unwrap();
+                hear(&mut h.t, &from_a, at, &mut h.rng);
+                assert!(!h.t.backup_status().unwrap().enabled, "{case}");
+                h.t.enable_backup(at, &mut h.rng).unwrap();
+                // All that the old admin may hear of the writes before.
+                let a_at = h.a_at(at);
+                match heard {
+                    0 => {}
+                    1 => hear(&mut h.a, &before, a_at, &mut h.rng),
+                    2 => hear(&mut h.a, &before[..before.len() / 2], a_at, &mut h.rng),
+                    _ => {
+                        let mut last_first = before.clone();
+                        last_first.reverse();
+                        hear(&mut h.a, &last_first, a_at, &mut h.rng);
+                    }
+                }
+                let w = h.t.backup_due(at).unwrap().expect("at once");
+                let on = h.nodes.put(&far(), w.seq);
+                assert_eq!(on, far(), "refused by a node, {case}");
+                h.t.record_backup_written(w.seq, w.generation, on, w.size_bucket, at, &mut h.rng)
+                    .unwrap();
+                // The old admin goes on, asking the nodes of the new write too.
+                for wait in [0, 60, 7 * 3_600] {
+                    let a_at = h.a_at(at + wait);
+                    if let Some(del) = h.a.erase_due(a_at).unwrap() {
+                        assert!(del.seq < w.seq, "{case}");
+                        let taken = h.nodes.delete(&far(), del.seq);
+                        h.a.record_erase(far(), taken, a_at, &mut h.rng).unwrap();
+                    }
+                }
+                h.exchange(at + 8 * 3_600, heard % 2 == 0);
+                for n in far() {
+                    assert!(h.nodes.holding().contains(&(n, w.seq)), "{case}");
+                }
+                for (who, c) in h.all() {
+                    let s = c.backup_status().unwrap();
+                    assert!(s.enabled && s.erase.is_none(), "{who}, {case}: {s:?}");
+                    assert_eq!(s.nodes, far(), "{who}, {case}");
+                }
+            }
+        }
+    }
+}
+
+/// The same while a write of the old admin was under way when it erased: it
+/// learns of the nodes of that write, and raises its deletion above it, once
+/// the new admin has turned the backup on.
+#[test]
+fn a_deletion_raised_for_a_write_under_way_stays_below_the_new_backup() {
+    let (_dir, mut a, mut t, mut rng) = both_admins();
+    let at = NOW + 30_000;
+    a.store
+        .transaction(|tx| backup::mark_dirty(tx, NOW))
+        .unwrap();
+    let w = a.backup_due(at).unwrap().unwrap();
+    let del = a.erase_backup(at, &mut rng).unwrap();
+    pump(&mut a, &mut t, at, &mut rng);
+    t.enable_backup(at, &mut rng).unwrap();
+    let again = write_backup(&mut t, at, &mut rng);
+    a.record_backup_written(
+        w.seq,
+        w.generation,
+        names(&[7]),
+        w.size_bucket,
+        at,
+        &mut rng,
+    )
+    .unwrap();
+    let raised = a.erase_due(at).unwrap().unwrap();
+    assert!(del.seq < raised.seq, "{} {}", del.seq, raised.seq);
+    assert!(raised.seq < again.seq, "{} {}", raised.seq, again.seq);
+    exchange(&mut a, &mut t, at, &mut rng);
+    for c in [&a, &t] {
+        let s = c.backup_status().unwrap();
+        assert!(s.enabled && s.erase.is_none());
+    }
+}
+
+/// Both erase, one after a write the other had not heard of: off on every
+/// device, the nodes of that write are all asked, and it ends everywhere.
+#[test]
+fn an_erase_on_each_admin_ends_everywhere() {
+    let ready = Ready::new();
+    for gap in [3_601, 7 * 3_600] {
+        for reverse in [false, true] {
+            let mut h = ready.start(0);
+            let mut at = NOW + 30_000;
+            h.writes(false, at, &far());
+            at += gap;
+            h.t.erase_backup(at, &mut h.rng).unwrap();
+            at += gap;
+            h.erases(true, at, &[0, 1, 2]);
+            h.exchange(at, reverse);
+            let left = h.t.backup_status().unwrap().nodes;
+            for (n, _) in h.nodes.holding() {
+                assert!(left.contains(&n), "{n} forgotten, {gap} {reverse}");
+            }
+            for _ in 0..3 {
+                at += 7 * 3_600;
+                h.retries(false, at);
+                h.exchange(at, reverse);
+            }
+            assert_eq!(h.nodes.holding(), []);
+            for (who, c) in h.all() {
+                let s = c.backup_status().unwrap();
+                assert!(!s.enabled && s.erase.is_none(), "{who}, {gap} {reverse}");
+            }
+        }
+    }
+}
+
+/// Two states of the same date: the erase stands, on both.
+#[test]
+fn at_the_same_date_the_erase_stands() {
+    let (_dir, a, t, _rng) = written();
+    let state = |enabled, last_written, nodes, seq| {
+        let s = BackupSync {
+            enabled,
+            at: NOW + 50,
+            last_written,
+            nodes,
+            size_bucket: 0,
+            last_error: None,
+            seq,
+            sig: [0; 64],
+        };
+        signed(&a, s)
+    };
+    // The seq after that of the write both know of.
+    let seq = a.backup_due(NOW + 40 * 86_400).unwrap().unwrap().seq;
+    let seq = seq + seq % 2;
+    let off = state(false, Some(NOW), names(&[0]), seq);
+    let on = state(true, Some(NOW + 40), names(&[7]), seq);
+    for (c, order) in [(&a, [&off, &on]), (&t, [&on, &off])] {
+        for s in order {
+            backup::apply_sync(&c.store, s, NOW + 60).unwrap();
+        }
+        assert_eq!(left(c), Some(names(&[0, 7])));
+    }
+}
+
+/// An earlier version kept its erase on the admin. Handed over since, the
+/// former admin has no say in it: what the new one told stands.
+#[test]
+fn a_former_admin_does_not_bring_an_old_erase_back() {
+    let (dir, mut a, mut t, mut rng) = both_admins();
+    exchange(&mut a, &mut t, NOW + 2, &mut rng);
+    assert!(!a.holds_root());
+    t.erase_backup(NOW + 10, &mut rng).unwrap();
+    record(&mut t, &[0, 1, 2, 3, 4], NOW + 11, &mut rng);
+    exchange(&mut a, &mut t, NOW + 12, &mut rng);
+    let old = (five_nodes(), names(&[0, 1]));
+    a.store.put_meta("backup_erase", &old).unwrap();
+    drop(a);
+    let a = Core::open(&dir.path().join("a"), &[1; 32], NOW + 20).unwrap();
+    assert_eq!((left(&a), left(&t)), (None, None));
+    assert_eq!(
+        a.store
+            .get_meta::<(Vec<String>, Vec<String>)>("backup_erase")
+            .unwrap(),
+        None
+    );
+}
+
+/// The date of the last write is capped as the others: a clock a year ahead
+/// does not keep the erase pending for a year.
+#[test]
+fn a_last_write_far_ahead_is_capped() {
+    let (_dir, a, t, _rng) = written();
+    let s = BackupSync {
+        enabled: false,
+        at: NOW + 10,
+        last_written: Some(NOW + 365 * 86_400),
+        nodes: names(&[0]),
+        size_bucket: 0,
+        last_error: None,
+        seq: u64::MAX,
+        sig: [0; 64],
+    };
+    assert!(backup::apply_sync(&t.store, &signed(&a, s), NOW + 10).unwrap());
+    let until = t.backup_status().unwrap().erase.unwrap().until;
+    assert_eq!(until, NOW + 10 + 30 * 86_400 + SLOT_RETENTION_SECS);
 }
