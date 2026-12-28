@@ -920,6 +920,31 @@ fn no_late_deletion_removes_a_backup_turned_on_by_hand() {
     }
 }
 
+/// The new admin has begun to erase its own write when it hears, late, that
+/// the erase is over for the old one, which never knew of that write: it is
+/// not over.
+#[test]
+fn an_end_told_without_my_write_does_not_end_the_erase() {
+    let (_dir, mut a, mut t, mut rng) = both_admins();
+    let at = NOW + 30_000;
+    t.store
+        .transaction(|tx| backup::mark_dirty(tx, NOW))
+        .unwrap();
+    let w = t.backup_due(at).unwrap().unwrap();
+    t.record_backup_written(w.seq, w.generation, far(), w.size_bucket, at, &mut rng)
+        .unwrap();
+    a.erase_backup(at, &mut rng).unwrap();
+    pump(&mut a, &mut t, at, &mut rng);
+    t.record_erase(five_nodes(), five_nodes(), at + 1, &mut rng)
+        .unwrap();
+    assert_eq!(left(&t), Some(names(&[5, 6, 7])));
+    assert_eq!(record(&mut a, &[0, 1, 2, 3, 4], at + 2, &mut rng), None);
+    pump(&mut a, &mut t, at + 2, &mut rng);
+    assert_eq!(left(&t), Some(names(&[5, 6, 7])));
+    exchange(&mut a, &mut t, at + 3, &mut rng);
+    assert_eq!(left(&a), Some(names(&[5, 6, 7])));
+}
+
 /// The same while a write of the old admin was under way when it erased: it
 /// learns of the nodes of that write, and raises its deletion above it, once
 /// the new admin has turned the backup on.
