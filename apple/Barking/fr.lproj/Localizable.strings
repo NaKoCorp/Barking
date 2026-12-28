@@ -930,7 +930,9 @@
 "If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies." = "Si tu changes de téléphone sans sauvegarde, tes contacts peuvent encore te joindre : leurs messages t’arrivent en copie de secours. Qui a ta phrase peut lire ces copies.";
 "Too large" = "Trop volumineuse";
 "Your contact list is over 1 MB and can’t be backed up." = "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.";
-"Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write." = "Désactivée. Aucun nœud n’a pu être joint : ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.";
+"Being erased" = "En cours d’effacement";
+"A node that never answers cannot confirm. It drops its copy by itself, on %@ at the latest." = "Un nœud qui ne répond jamais ne peut pas confirmer. Il supprime sa copie de lui-même, le %@ au plus tard.";
+"The app tries again by itself while it is open on the iPhone that holds your phrase." = "L’app réessaie d’elle-même quand elle est ouverte sur l’iPhone qui détient ta phrase.";
 "Retry erasing" = "Réessayer l’effacement";
 
 /* My code: the identity is sealed and its key is gone (the 24 words seal it again). */
@@ -1372,6 +1374,8 @@
 "A sealed token, if there is one: 9 days at most after your iPhone last left it." = "Un jeton scellé, s’il y en a un : 9 jours au plus après le dernier dépôt par ton iPhone.";
 "Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "The contacts backup: 90 days after the last write." = "La sauvegarde des contacts : 90 jours après la dernière écriture.";
+"Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : en cours d’effacement. Un nœud qui n’a pas confirmé peut encore la garder. Ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
+"The contacts backup being erased: 90 days at most after the last write." = "La sauvegarde des contacts en cours d’effacement : 90 jours au plus après la dernière écriture.";
 "Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : son état est indisponible. S’il y en a une, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "Contacts backup: managed from the device that holds your phrase. If a node keeps a copy, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : gérée depuis l’appareil qui détient ta phrase. Si un nœud en garde une copie, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "A contacts backup, if there is one: 90 days after the last write." = "Une sauvegarde des contacts, s’il y en a une : 90 jours après la dernière écriture.";

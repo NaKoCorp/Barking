@@ -63,17 +63,9 @@ struct BackupView: View {
     /// the risk; then the one button.
     private var activation: some View {
         Group {
-            if model.pendingErase != nil {
+            if let erase = model.pendingErase {
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    if let partial = model.erasePartial {
-                        // R57: some nodes of the last write may still hold it.
-                        Banner(kind: .warning, verbatim: BackupModel.erasePartialLine(partial))
-                            .accessibilityIdentifier("backup.erasePartial")
-                    } else {
-                        // R48: off here, still on the network until it expires.
-                        Banner(kind: .warning, title: "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write.")
-                            .accessibilityIdentifier("backup.eraseUndelivered")
-                    }
+                    erasing(erase)
                     TextLink("Retry erasing", glyph: "›") { Task { await model.retryErase() } }
                         .disabled(model.busy)
                         .accessibilityIdentifier("backup.retryErase")
@@ -88,6 +80,20 @@ struct BackupView: View {
             PrimaryButton("Turn on backup", isLoading: model.busy, identifier: "backup.enable") {
                 Task { await model.enable() }
             }
+        }
+    }
+
+    /// Off here, still on some nodes (R48, R57): how many are left, what
+    /// becomes of one that never answers, and that nothing has to be done.
+    private func erasing(_ erase: EraseSummary) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Banner(kind: .warning, verbatim: BackupModel.erasingLine(erase))
+                .accessibilityIdentifier("backup.erasing")
+            Text(verbatim: BackupModel.erasingNote(erase))
+                .font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            // The deletion needs the root, open only while the app is in front.
+            note("The app tries again by itself while it is open on the iPhone that holds your phrase.")
         }
     }
 
@@ -192,7 +198,9 @@ struct BackupView: View {
     private var linked: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             paragraph("Backup is managed from the device that holds your phrase")
-            if let status = model.status {
+            if let erase = model.pendingErase {
+                erasing(erase)
+            } else if let status = model.status {
                 if let line = BackupModel.statusLine(status, now: .now) ?? BackupModel.subtitle(status, now: .now) {
                     Text(verbatim: line).font(BarkingFont.sans(.footnote, size: 13)).foregroundStyle(Color.fgMuted)
                         .fixedSize(horizontal: false, vertical: true)

@@ -40,6 +40,8 @@ enum Call {
     /// A slot part written, read.
     PutSlot(NodeId),
     GetSlot(NodeId),
+    /// A slot deletion.
+    DeleteSlot(NodeId),
     /// A moderation bulletin asked for.
     Bulletin(NodeId),
 }
@@ -134,10 +136,14 @@ struct Net {
     fail_unsubscribe: HashSet<NodeId>,
     /// Cancels on these nodes never get an answer.
     hang_unsubscribe: HashSet<NodeId>,
+    /// Slot deletions on these nodes never get an answer.
+    hang_delete: HashSet<NodeId>,
     /// Time each subscription or cancel takes.
     wake_delay: Duration,
     /// The same on that node.
     wake_delay_on: HashMap<NodeId, Duration>,
+    /// Time this device takes for the proof of work of a subscription.
+    proof_delay: Duration,
     /// Time each connection takes.
     connect_delay: Duration,
     /// Subscriptions and cancels go through a node's default request limit
@@ -197,6 +203,8 @@ struct Conn {
     n: usize,
     /// The address dialled: what the node is seen answering on.
     addr: Option<SocketAddr>,
+    /// Round trip times of the wake requests, without their proofs of work.
+    rtt: Vec<Duration>,
 }
 
 impl Net {
@@ -217,9 +225,16 @@ impl Net {
         self.on_conn.lock().unwrap().clone()
     }
 
-    async fn wake_time(&self, id: NodeId) {
-        let delay = self.wake_delay_on.get(&id).unwrap_or(&self.wake_delay);
+    async fn wake_time(&self, conn: &mut Conn) {
+        let delay = self.wake_delay_on.get(&conn.id).unwrap_or(&self.wake_delay);
         tokio::time::sleep(*delay).await;
+        conn.rtt.push(*delay);
+    }
+
+    /// What a subscription's proof counts: never nothing, as in the client
+    /// (`Session::prove`).
+    fn proof_cost(&self) -> u64 {
+        self.pow_cost.max(1)
     }
 
     /// One more wake request on `id`: false when it is over its limit.
@@ -315,6 +330,7 @@ impl Connector for Net {
                 id,
                 n,
                 addr: addrs.first().copied(),
+                rtt: Vec::new(),
             })
         } else {
             Err(DialError::Unreachable)
@@ -332,7 +348,7 @@ impl Connector for Net {
     }
 
     fn rtt_samples(&self, conn: &Conn) -> Vec<Duration> {
-        self.rtt.get(&conn.id).cloned().unwrap_or_default()
+        self.rtt.get(&conn.id).unwrap_or(&conn.rtt).clone()
     }
 
     fn info_supported(&self, conn: &Conn) -> bool {
@@ -586,9 +602,13 @@ impl Slotter for Net {
 
     async fn delete_slot(
         &self,
-        _conn: &mut Conn,
+        conn: &mut Conn,
         _del: &barking_core::core::SlotDelete,
     ) -> Result<Result<(), ErrorReason>, DialError> {
+        self.log(Call::DeleteSlot(conn.id));
+        if self.hang_delete.contains(&conn.id) {
+            std::future::pending::<()>().await;
+        }
         Ok(Ok(()))
     }
 }
@@ -606,7 +626,8 @@ impl Subscriber for Net {
     ) -> SubscribeReply {
         self.log(Call::Subscribe(conn.id, sub.mailbox, sub.kind));
         self.log_on(conn.n, Call::Subscribe(conn.id, sub.mailbox, sub.kind));
-        self.wake_time(conn.id).await;
+        tokio::time::sleep(self.proof_delay).await;
+        self.wake_time(conn).await;
         if self.dead(conn) {
             return SubscribeReply {
                 outcome: Err(DialError::Unreachable),
@@ -630,7 +651,7 @@ impl Subscriber for Net {
         };
         SubscribeReply {
             outcome: Ok(DepositOutcome::Answered(result)),
-            pow_spent: self.pow_cost,
+            pow_spent: self.proof_cost(),
         }
     }
 
@@ -666,7 +687,7 @@ impl Subscriber for Net {
             .map_or(Ok(()), |reason| Err(*reason));
         SubscribeReply {
             outcome: Ok(DepositOutcome::Answered(result)),
-            pow_spent: self.pow_cost,
+            pow_spent: self.proof_cost(),
         }
     }
 
@@ -678,7 +699,7 @@ impl Subscriber for Net {
     ) -> Result<(), DialError> {
         self.log(Call::Unsubscribe(conn.id, mailbox));
         self.log_on(conn.n, Call::Unsubscribe(conn.id, mailbox));
-        self.wake_time(conn.id).await;
+        self.wake_time(conn).await;
         if self.hang_unsubscribe.contains(&conn.id) {
             std::future::pending::<()>().await;
         }
@@ -3471,7 +3492,7 @@ async fn a_node_that_never_acknowledges_a_cancel_is_replaced() {
         let state = load(&mut core);
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
-        run.push_stage(Some(&new)).await;
+        run.push_stage(Some(&new), false).await;
         assert!(!run.over(), "case {case}: time left for the other stages");
         run.cancel_stage().await;
         assert!(!run.over(), "case {case}");
@@ -3555,10 +3576,12 @@ async fn a_long_cancel_list_never_costs_a_healthy_node_its_subscriptions() {
             };
             let report = sync(&mut core, &net, options()).await;
             let wanted = wanted_count(&core);
-            assert_eq!(report.subscribed, wanted * healthy.len(), "{case}");
+            // Nobody can replace the silent one, which still takes
+            // subscriptions: it gets its own at the end.
+            assert_eq!(report.subscribed, wanted * nodes.len(), "{case}");
             for b in push_state(&core).subs.values() {
                 let on: HashSet<NodeId> = b.nodes.iter().map(|(n, _)| *n).collect();
-                assert_eq!(on, healthy.iter().copied().collect(), "{case}");
+                assert_eq!(on, nodes.iter().copied().collect(), "{case}");
             }
             let calls = net.calls();
             assert!(
@@ -3636,6 +3659,76 @@ async fn slow_nodes_are_subscribed_last_and_never_cost_the_bulletin() {
             }
         }
     }
+}
+
+/// The proof of work is this device's time: a slow phone does not make the
+/// nodes slow, whatever is left of the sync.
+#[tokio::test(start_paused = true)]
+async fn a_long_proof_does_not_make_a_node_slow() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(10);
+    net.proof_delay = Duration::from_millis(1_100);
+    let state = load(&mut core);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.push_stage(Some(&push_config()), false).await;
+    assert!(run.wake_slow.is_empty());
+    assert_eq!(run.report.subscribed, wanted_count(run.core) * nodes.len());
+}
+
+/// Every responsible takes 2.5 s per request and owes cancels, which it
+/// never answers in time: with nobody to replace them, they are subscribed
+/// all the same, some at each of the app's syncs, once the bulletin was
+/// asked.
+#[tokio::test(start_paused = true)]
+async fn slow_nodes_that_owe_cancels_are_subscribed_when_nobody_else_is_left() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(2_500);
+    old_subscriptions(&mut core, &nodes, 60);
+    let mut held = 0;
+    for round in 0..4 {
+        net.calls.lock().unwrap().clear();
+        let options = SyncOptions {
+            deadline: Duration::from_secs(8),
+            ..push_opts()
+        };
+        let report = sync(&mut core, &net, options).await;
+        let calls = net.calls();
+        assert!(report.subscribed > 0, "sync {round}");
+        let asked = positions_of(&calls, |c| matches!(c, Call::Bulletin(_)));
+        let made = positions_of(&calls, |c| matches!(c, Call::Subscribe(..)));
+        assert!(!asked.is_empty(), "sync {round}");
+        assert!(made.len() < 2 || asked[0] < made[1], "sync {round}");
+        let now_held: usize = push_state(&core).subs.values().map(|b| b.nodes.len()).sum();
+        assert!(now_held > held, "sync {round}: what was made stays");
+        held = now_held;
+    }
+}
+
+/// The same with a node that no longer answers at all: it does not take the
+/// time of the others.
+#[tokio::test(start_paused = true)]
+async fn a_dead_node_does_not_take_the_last_tries_of_the_slow_ones() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(2_500);
+    net.hang_connect.insert(nodes[0]);
+    old_subscriptions(&mut core, &nodes, 60);
+    let state = load(&mut core);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.push_stage(Some(&push_config()), false).await;
+    run.cancel_stage().await;
+    assert_eq!(run.report.subscribed, 0);
+    let start = Instant::now();
+    run.push_stage(Some(&push_config()), true).await;
+    assert!(run.report.subscribed > 0);
+    assert!(run.bulletin_asked);
+    // A bounded round: what it began may still be answered.
+    let most = WAKE_LAST_ROUND + WAKE_LAST_SILENCE;
+    assert!(start.elapsed() <= most, "{:?}", start.elapsed());
 }
 
 /// The round's time is checked again after a dial: a slow one is not
@@ -3721,7 +3814,7 @@ async fn an_older_replacement_is_kept_by_the_next_sync() {
         let deadline = Instant::now() + Duration::from_secs(25);
         let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
         run.short_lived.extend(old);
-        run.push_stage(Some(&push_config())).await;
+        run.push_stage(Some(&push_config()), false).await;
         run.cancel_stage().await;
         drop(run);
         assert_all_subscribed(&core, &[stuck]);
@@ -3752,9 +3845,9 @@ async fn push_stage_leaves_scores_and_log_alone() {
     let log_before = core.transparency_log(10_000).unwrap().len();
     let cfg = push_config();
     let mut run = run_on(&mut core, &net);
-    run.push_stage(Some(&cfg)).await;
+    run.push_stage(Some(&cfg), false).await;
     assert!(run.report.subscribed > 0);
-    run.push_stage(None).await;
+    run.push_stage(None, false).await;
     assert!(run.report.unsubscribed > 0);
     run.save();
     drop(run);
@@ -5285,6 +5378,7 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::Info(n, _)
             | Call::Close(n)
             | Call::PutSlot(n)
+            | Call::DeleteSlot(n)
             | Call::GetSlot(n)
             | Call::Bulletin(n) => *n == node,
         })
@@ -5795,6 +5889,110 @@ async fn sync_cover_reads_the_backup_after_a_write() {
     net.on_conn.lock().unwrap().clear();
     sync(&mut core, &net, later).await;
     assert!(slot_read_sessions(&net).is_empty());
+}
+
+/// `core`'s backup was on the nodes of `asked`, and `taken` alone took its
+/// deletion.
+fn erase_pending(core: &mut Core, asked: &[NodeId], taken: &[NodeId]) {
+    let names = |ids: &[NodeId]| ids.iter().map(short_id).collect::<Vec<_>>();
+    let rng = &mut rand::rng();
+    core.enable_backup(NOW - 200, rng).unwrap();
+    let w = core.backup_due(NOW - 200).unwrap().unwrap();
+    core.record_backup_written(
+        w.seq,
+        w.generation,
+        names(asked),
+        w.size_bucket,
+        NOW - 200,
+        rng,
+    )
+    .unwrap();
+    core.erase_backup(NOW - 100, rng).unwrap();
+    core.record_erase(names(asked), names(taken), NOW - 100, rng)
+        .unwrap();
+}
+
+fn deletions(calls: &[Call]) -> HashSet<NodeId> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::DeleteSlot(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A full sync of the device that holds the root sends the deletion again to
+/// the nodes left, and to them only, after everything else; then no more. A
+/// quick sync, a locked root, a sync without time left: nothing.
+#[tokio::test(start_paused = true)]
+async fn sync_finishes_a_pending_erase() {
+    let (_dir, mut core, net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    let left = |core: &Core| core.backup_status().unwrap().erase.map(|e| e.left);
+    quick_sync(&mut core, &net, quick_opts()).await;
+    core.protect_root(&[4; 32]).unwrap();
+    core.lock_root().unwrap();
+    sync(&mut core, &net, push_opts()).await;
+    core.unlock_root(&[4; 32], NOW, &mut rand::rng()).unwrap();
+    let short = SyncOptions {
+        deadline: ERASE_RETRY_MIN_TIME - Duration::from_millis(1),
+        ..opts()
+    };
+    sync(&mut core, &net, short).await;
+    assert_eq!(left(&core), Some(2));
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+    net.calls.lock().unwrap().clear();
+    assert!(sync(&mut core, &net, push_opts()).await.network_up);
+    let calls = net.calls();
+    assert_eq!(deletions(&calls), nodes[3..].iter().copied().collect());
+    let first = positions_of(&calls, |c| matches!(c, Call::DeleteSlot(_)))[0];
+    let last = positions_of(&calls, |c| {
+        !matches!(c, Call::DeleteSlot(_) | Call::Connect(_) | Call::Close(_))
+    });
+    assert!(last.iter().all(|i| *i < first));
+    assert_eq!(left(&core), None);
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+}
+
+/// A node that never answers a deletion, on a short sync: my message, the
+/// fetches and the wake subscriptions are done as without it, the sync ends
+/// in time, and the node is left alone for a while.
+#[tokio::test(start_paused = true)]
+async fn a_node_silent_to_an_erase_holds_no_sync() {
+    let short = |now: u64| SyncOptions {
+        deadline: Duration::from_secs(8),
+        now: Some(now),
+        ..push_opts()
+    };
+    let (_dir, mut core, net) = setup();
+    let (bytes, _) = message(&mut core);
+    let expected = sync(&mut core, &net, short(NOW)).await;
+    let deposits = deposits_of(&net, &bytes);
+    assert!(deposits > 0 && expected.subscribed > 0);
+    let (_dir, mut core, mut net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    net.hang_delete.insert(nodes[4]);
+    let (bytes, _) = message(&mut core);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, short(NOW)).await;
+    let took = start.elapsed();
+    assert!(took <= ERASE_RETRY_TIME, "{took:?}");
+    assert_eq!(deposits_of(&net, &bytes), deposits);
+    assert!(report.polled_all_sessions);
+    assert_eq!(report.subscribed, expected.subscribed);
+    let status = core.backup_status().unwrap();
+    assert_eq!(status.nodes, [short_id(&nodes[4])]);
+    // Not asked again before the back-off ends.
+    for (now, asked) in [(NOW + 59, 0), (NOW + 60, 1)] {
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, short(now)).await;
+        assert_eq!(deletions(&net.calls()).len(), asked);
+    }
 }
 
 // Moderation bulletin (anti-abuse plan lot 5.3, spec §6.5).

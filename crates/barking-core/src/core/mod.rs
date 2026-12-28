@@ -87,7 +87,8 @@ pub use backup::{
     BACKUP_BUCKETS, BACKUP_MIN_INTERVAL_SECS, BACKUP_NODES, BACKUP_REFRESH_SECS, BackedContact,
     BackupError, BackupKeys, BackupStatus, ContactsBackup, EraseProgress, NO_READABLE_BACKUP,
     RESTORE_INVITE_MAX_SPACING_SECS, RESTORE_INVITE_SPACING_SECS, RESTORE_INVITES_PER_CALL,
-    RestoreLookup, RestoreOutcome, SEQ_CLOCK_STEP_SECS, SlotCandidate, SlotDelete, SlotWrite,
+    RestoreLookup, RestoreOutcome, SEQ_CLOCK_STEP_SECS, SLOT_RETENTION_SECS, SlotCandidate,
+    SlotDelete, SlotWrite,
 };
 pub use contacts::{ContactSummary, parse_fingerprint};
 pub use delivery::{AwaitingVerdict, DeleteOutcome, MAX_NOTED_CHANGES};
@@ -589,6 +590,7 @@ impl Core {
             link::purge_expired_offer(tx, now)?;
             admin::purge_expired(tx, now)?;
             requests::purge_requests(tx, now)?;
+            backup::carry_over_erase(tx)?;
             sweep_skipped(tx, now)
         })?;
         Ok(core)

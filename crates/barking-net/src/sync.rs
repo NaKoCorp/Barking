@@ -53,7 +53,8 @@
 //!    day first, on the connections of the sync; the other cancels wait for
 //!    the end (stage 9). A node that fails or leaves a cancel
 //!    without an answer (`CANCEL_SILENCE`) takes no subscription: the next
-//!    responsible takes its place, and nothing else depends on it. One that
+//!    responsible takes its place, and nothing else depends on it; when
+//!    none is left, it is asked again at the very end (stage 9). One that
 //!    answers takes its subscriptions even with cancels left: the node
 //!    tells them apart by their secrets. A slow one (`WAKE_SLOW`) takes
 //!    them after the others, while time is left for the bulletin. A node that does not take
@@ -90,7 +91,11 @@
 //!    the deposit stage runs again right after it.
 //! 9. **Remaining wake cancels**, with the time left and for
 //!    `CANCEL_LAST_ROUND`: every node that owes one and did not fail at
-//!    stage 6, `CANCEL_NODES` at a time.
+//!    stage 6, `CANCEL_NODES` at a time. Then, for `WAKE_LAST_ROUND`, the
+//!    places nobody could take at stage 6 go to the nodes whose cancels
+//!    failed: too slow for `CANCEL_SILENCE`, they may still take a
+//!    subscription. If no session was left for stage 8, the bulletin is
+//!    asked on the first one that takes one.
 //! 10. `mark_polled` only if every session mailbox was fetched in full.
 //! 11. **Cover read** of my contacts backup's slot (`slots::cover_read`),
 //!     once the state is saved, when due (at most daily, on the device that
@@ -98,6 +103,12 @@
 //!     `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
 //!     read of the slot is then no longer a signal. Its own dials, as a
 //!     restore's.
+//! 12. **Retry of an erase** of that backup (`slots::retry_erase`), when some
+//!     of its nodes did not take the deletion yet (on the device that holds
+//!     the root, unlocked; its back-off is the core's), a node having
+//!     answered and `ERASE_RETRY_MIN_TIME` left, within `ERASE_RETRY_TIME`:
+//!     everything else is done and saved, so a silent node delays nothing
+//!     but the end of this sync. Never in a quick sync.
 //!
 //! **Latency.** The round trip times each session measured
 //! (`Connector::rtt_samples`) are recorded once per session at the end of
@@ -211,7 +222,10 @@ use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
 use crate::score::ScoreEvent;
-use crate::slots::{self, COVER_READ_MIN_TIME, COVER_READ_TIME, SlotOptions, Slotter};
+use crate::slots::{
+    self, COVER_READ_MIN_TIME, COVER_READ_TIME, ERASE_RETRY_MIN_TIME, ERASE_RETRY_TIME,
+    SlotOptions, Slotter,
+};
 use crate::state::{CachedInfo, NetState};
 use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 
@@ -287,12 +301,17 @@ pub const CANCEL_FIRST_ROUND: Duration = Duration::from_secs(2);
 /// requests (50 at once, then 20 per second by default), and the new
 /// subscriptions come under the same limit.
 pub const CANCEL_FIRST_MOST: usize = 20;
-/// A node that takes this long to answer is subscribed after the others,
-/// and only while twice `CANCEL_SILENCE` is left for the rest of the sync.
+/// A node that takes this long to answer (the proof of work apart: it is
+/// this device's time) is subscribed after the others, and only while twice `CANCEL_SILENCE` is left for the rest of the sync.
 pub const WAKE_SLOW: Duration = Duration::from_secs(1);
 /// The same as `CANCEL_FIRST_ROUND` for the last round, at the end of the
 /// sync.
 pub const CANCEL_LAST_ROUND: Duration = Duration::from_secs(5);
+/// Time during which the last subscriptions are made, on the nodes given up
+/// for their cancels and that nobody could replace.
+pub const WAKE_LAST_ROUND: Duration = Duration::from_secs(10);
+/// Silence after which a node is given up in that round.
+pub const WAKE_LAST_SILENCE: Duration = Duration::from_secs(5);
 /// Nodes sent cancels at the same time.
 pub const CANCEL_NODES: usize = 12;
 /// Reachable nodes below which the sync bootstraps first.
@@ -548,18 +567,26 @@ where
     run.message_cutoff = deadline - INTRO_RESERVE.min(opts.deadline / 4);
     run.run(&opts).await;
     let report = run.finish().await;
-    // Once the sync's state is saved: the slot call keeps its own.
-    let left = deadline.saturating_duration_since(Instant::now());
-    if report.network_up && left >= COVER_READ_MIN_TIME {
-        let slot_opts = SlotOptions {
-            deadline: left.min(COVER_READ_TIME),
-            allow_private: opts.allow_private,
-            builtin: opts.builtin.clone(),
-            now: opts.now,
-            // A read: no slot proof.
-            proof: barking_proto::slot::ProofParams::SLOT,
-        };
-        let _ = slots::cover_read(core, dialer, slot_opts).await;
+    if !report.network_up {
+        return report;
+    }
+    // Once the sync's state is saved: the slot calls keep their own.
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let slot_opts = |time: Duration| SlotOptions {
+        deadline: time,
+        allow_private: opts.allow_private,
+        builtin: opts.builtin.clone(),
+        now: opts.now,
+        // Reads and deletions: no slot proof.
+        proof: barking_proto::slot::ProofParams::SLOT,
+    };
+    if left() >= COVER_READ_MIN_TIME {
+        let time = left().min(COVER_READ_TIME);
+        let _ = slots::cover_read(core, dialer, slot_opts(time)).await;
+    }
+    if left() >= ERASE_RETRY_MIN_TIME {
+        let time = left().min(ERASE_RETRY_TIME);
+        let _ = slots::retry_erase(core, dialer, slot_opts(time)).await;
     }
     report
 }
@@ -644,6 +671,8 @@ impl<'a, D: Connector> Run<'a, D> {
             unused: HashSet::new(),
             cancel_failed: HashSet::new(),
             wake_slow: HashSet::new(),
+            wake_unplaced: HashSet::new(),
+            bulletin_asked: false,
             answerers: HashSet::new(),
             dial_failed: HashSet::new(),
             pending_failures: Vec::new(),
@@ -702,11 +731,17 @@ struct Run<'a, D: Connector> {
     conns: HashMap<NodeId, D::Conn>,
     /// Kept connections on which no request was made yet (the seed probe's).
     unused: HashSet<NodeId>,
-    /// Nodes that failed or did not answer a wake cancel during this sync:
-    /// no more wake request to them.
+    /// Nodes that owe a wake cancel and failed or stayed silent during this
+    /// sync: no more wake request to them, but in the last round
+    /// (`wake_unplaced`).
     cancel_failed: HashSet<NodeId>,
     /// Nodes that took `WAKE_SLOW` to answer a wake request during this sync.
     wake_slow: HashSet<NodeId>,
+    /// Mailboxes (and kinds) with a place that no responsible was left to
+    /// take, once the nodes of `cancel_failed` were given up.
+    wake_unplaced: HashSet<(MailboxId, SubKind)>,
+    /// A node had an open session to be asked for the bulletin.
+    bulletin_asked: bool,
     /// Nodes that answered during this sync (refusals included).
     answerers: HashSet<NodeId>,
     /// Nodes whose dial failed or timed out this sync: those a network-down
@@ -906,6 +941,7 @@ where
         ids.sort_unstable_by_key(|id| id.0);
         rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
         ids.truncate(BULLETIN_NODES);
+        self.bulletin_asked |= !ids.is_empty();
         let mut best: Option<barking_proto::bulletin::Bulletin> = None;
         for id in ids {
             if self.over() {
@@ -2189,7 +2225,7 @@ where
         }
 
         if !self.over() && (self.network_up() || !self.tried) {
-            self.push_stage(opts.push.as_ref()).await;
+            self.push_stage(opts.push.as_ref(), false).await;
         }
 
         if !self.over() {
@@ -2211,6 +2247,9 @@ where
 
         if !self.over() && (self.network_up() || !self.tried) {
             self.cancel_stage().await;
+            if !self.wake_unplaced.is_empty() && !self.over() {
+                self.push_stage(opts.push.as_ref(), true).await;
+            }
         }
 
         // With no session mailbox, "all polled" also needs a node that
@@ -2227,8 +2266,10 @@ where
             && self.report.receive_errors == 0;
     }
 
-    /// Wake subscriptions (stage 6 of the module documentation).
-    async fn push_stage(&mut self, cfg: Option<&PushConfig>) {
+    /// Wake subscriptions (stage 6 of the module documentation). `last`: the
+    /// round at the end of the sync, only for the places of `wake_unplaced`
+    /// on the nodes of `cancel_failed`.
+    async fn push_stage(&mut self, cfg: Option<&PushConfig>, last: bool) {
         let now = self.now;
         // Cold start: without a single record there is no responsible to
         // rank, and a new configuration would cancel everything for nothing.
@@ -2270,13 +2311,29 @@ where
         let view = &self.state.view;
         let short = &self.short_lived;
         let owing = push.owing_nodes();
+        // Last round: those given up earlier, the ones that answered
+        // something during this sync first, beside those that hold it.
+        let given_up = &self.cancel_failed;
+        let answered = &self.answerers;
+        let ranked = |m: &MailboxId| {
+            let mut nodes = view.responsibles_by_score(m, now);
+            if last {
+                let holds = |n: &NodeId| {
+                    let mut boxes = push.subs.iter().filter(|((b, _), _)| b == m);
+                    boxes.any(|(_, b)| b.nodes.iter().any(|(h, _)| h == n))
+                };
+                nodes.retain(|n| given_up.contains(n) || holds(n));
+                nodes.sort_by_key(|n| !answered.contains(n));
+            }
+            nodes
+        };
         // Nodes met this sync that speak protocol 3 hold no 7-day packet:
         // newer ones first (`prefer_long_lived`), for both kinds.
         let plan = plan_push(
             &push,
             cfg,
             &wanted,
-            |m| prefer_long_lived(view.responsibles_by_score(m, now), short, &owing),
+            |m| prefer_long_lived(ranked(m), short, &owing),
             now,
         );
         // Everything to cancel is set aside first: whatever its node does,
@@ -2288,7 +2345,7 @@ where
         // Then cancelled at once where a session is open, and where a new
         // subscription is about to go; elsewhere at the end of the sync.
         let planned: HashSet<SubTask> = plan.subscribe.iter().copied().collect();
-        if !self.cancel_round(&mut push, Some(&planned)).await {
+        if !last && !self.cancel_round(&mut push, Some(&planned)).await {
             return;
         }
         let Some(cfg) = cfg else {
@@ -2298,13 +2355,28 @@ where
         // responsible takes its place. One that answers takes it, whatever
         // it still owes: a missing wake-up is worse than a double one, and
         // no rule of the node forbids both (each has its own secret).
-        let mut given_up = self.cancel_failed.clone();
+        let mut given_up = if last {
+            HashSet::new()
+        } else {
+            self.cancel_failed.clone()
+        };
         let mut skipped = given_up.clone();
+        let (silence, until) = if last {
+            let until = self.deadline.min(Instant::now() + WAKE_LAST_ROUND);
+            (WAKE_LAST_SILENCE, until)
+        } else {
+            (DIAL_TIMEOUT, self.deadline)
+        };
         let mut days: HashMap<(MailboxId, SubKind), u32> = HashMap::new();
         for &(m, d, k) in &wanted {
             days.entry((m, k)).or_insert(d);
         }
         let mut queue: VecDeque<SubTask> = plan.subscribe.into_iter().collect();
+        if last {
+            let unplaced = &self.wake_unplaced;
+            queue
+                .retain(|(m, k, n)| unplaced.contains(&(*m, *k)) && self.cancel_failed.contains(n));
+        }
         // (mailbox, kind, node) refused with `MailboxFull` (the node's cap
         // is per mailbox and kind), and nodes that answered `NodeFull`,
         // during this run.
@@ -2315,7 +2387,7 @@ where
         // (spec B3), never this device's long-term keys.
         let mut owned_tried: HashSet<(MailboxId, NodeId)> = HashSet::new();
         'stage: while let Some((mailbox, kind, node)) = queue.pop_front() {
-            if self.over() {
+            if self.over() || Instant::now() >= until {
                 break;
             }
             let left_out = push.no_wake.get(&node).is_some_and(|until| *until > now);
@@ -2325,7 +2397,7 @@ where
             if full_nodes.contains(&node) || given_up.contains(&node) {
                 // Found full on an earlier mailbox, or its cancels failed:
                 // its place goes on.
-                self.queue_next_responsible(
+                let replaced = self.queue_next_responsible(
                     &push,
                     &mut queue,
                     &full_boxes,
@@ -2333,12 +2405,15 @@ where
                     (mailbox, kind),
                     now,
                 );
+                if !replaced {
+                    self.wake_unplaced.insert((mailbox, kind));
+                }
                 continue;
             }
             if left_out || skipped.contains(&node) {
                 continue;
             }
-            if self.wake_slow.contains(&node) {
+            if !last && self.wake_slow.contains(&node) {
                 if queue.iter().any(|(_, _, n)| !self.wake_slow.contains(n)) {
                     queue.push_back((mailbox, kind, node));
                     continue;
@@ -2350,15 +2425,16 @@ where
             }
             let mut redialled = false;
             let outcome = loop {
-                let dial = if push.owing_nodes().contains(&node) {
+                let dial = if !last && push.owing_nodes().contains(&node) {
                     CANCEL_SILENCE
                 } else {
-                    DIAL_TIMEOUT
+                    silence
                 };
                 let Some((mut conn, fresh)) = self.push_conn(node, &skipped, dial).await else {
                     if !self.over() {
                         skipped.insert(node);
-                        if push.owing_nodes().contains(&node) {
+                        if !last && push.owing_nodes().contains(&node) {
+                            self.cancel_failed.insert(node);
                             given_up.insert(node);
                             queue.push_front((mailbox, kind, node));
                         }
@@ -2372,13 +2448,23 @@ where
                 let collapse = push.collapse_for(crate::push::wake_reason(kind), day);
                 let (sub, secret) =
                     build_subscription(cfg, mailbox, day, kind, collapse, &mut rand::rng());
-                let asked = Instant::now();
                 let request = self.dialer.subscribe(&mut conn, &sub, self.pow_left);
-                let Ok(reply) = tokio::time::timeout_at(self.deadline, request).await else {
+                let cut = if last {
+                    until.min(Instant::now() + silence)
+                } else {
+                    self.deadline
+                };
+                let Ok(reply) = tokio::time::timeout_at(cut, request).await else {
+                    if last {
+                        skipped.insert(node);
+                        continue 'stage;
+                    }
                     break 'stage;
                 };
-                // A proof of work is this device's time, not the node's.
-                if reply.pow_spent == 0 && asked.elapsed() >= WAKE_SLOW {
+                // The request's own round trip: the proof of work is this
+                // device's time, not the node's.
+                let rtt = self.dialer.rtt_samples(&conn).last().copied();
+                if reply.outcome.is_ok() && rtt.is_some_and(|t| t >= WAKE_SLOW) {
                     self.wake_slow.insert(node);
                 }
                 self.pow_left = self.pow_left.saturating_sub(reply.pow_spent);
@@ -2475,6 +2561,11 @@ where
             if !self.save_push(&push) || stop {
                 break;
             }
+            // The cancels that failed took every session: the bulletin goes
+            // on the first one open again.
+            if last && !self.bulletin_asked {
+                self.bulletin_stage().await;
+            }
         }
     }
 
@@ -2498,7 +2589,7 @@ where
     /// Puts first in `queue` the best-ranked responsible of `mailbox` that
     /// neither holds nor is about to receive its subscription of `kind`, is
     /// not left out, was not skipped and did not refuse it as full during
-    /// this run.
+    /// this run. False if there is none.
     fn queue_next_responsible(
         &self,
         push: &PushState,
@@ -2507,7 +2598,7 @@ where
         skipped: &HashSet<NodeId>,
         (mailbox, kind): (MailboxId, SubKind),
         now: u64,
-    ) {
+    ) -> bool {
         let holds = |n: &NodeId| {
             push.subs
                 .get(&(mailbox, kind))
@@ -2527,6 +2618,7 @@ where
         if let Some(n) = next {
             queue.push_front((mailbox, kind, n));
         }
+        next.is_some()
     }
 
     /// The cancels still owed (`PushState::leaving`), but by the nodes that

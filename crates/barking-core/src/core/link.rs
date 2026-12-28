@@ -805,6 +805,7 @@ impl Core {
             }
             // The GIF settings register too, once it was ever written.
             super::media::send_settings(tx, me, now, rng)?;
+            super::backup::send_pending_erase(tx, me, root, now, rng)?;
             log(tx, now, None, &event)?;
             // And for each of my contacts (spec §3.2).
             packets.extend(sync::send_card_update(tx, me, &card, now, rng)?);

@@ -1003,7 +1003,9 @@ async fn restore_after_a_partial_erase_finds_no_backup() {
     let r = responsibles_of(&mut core, &w.slot);
     assert_eq!(write_slot(&mut core, &net, &w, opts()).await.len(), 5);
     net.down.extend([r[3], r[4]]);
-    let taken = delete_slot(&mut core, &net, &deletion(SEQ + 23), opts()).await;
+    let taken = delete_slot(&mut core, &net, &deletion(SEQ + 23), opts())
+        .await
+        .taken;
     assert_eq!(taken.len(), 3);
     net.down.clear();
     assert_eq!(
@@ -1095,7 +1097,9 @@ async fn delete_counts_the_nodes_left_without_it() {
         all.insert(r[0], Held::whole(SEQ + 123, &[b"newer"]));
         all.remove(&r[1]);
     }
-    let taken = delete_slot(&mut core, &net, &deletion(SEQ + 23), opts()).await;
+    let taken = delete_slot(&mut core, &net, &deletion(SEQ + 23), opts())
+        .await
+        .taken;
     assert_eq!(taken, r[1..].iter().map(short_id).collect::<Vec<_>>());
     assert_eq!(net.holds(&r[0]), Some(SEQ + 123));
     assert_eq!(net.holds(&r[2]), None);
@@ -1347,4 +1351,74 @@ async fn restore_with_one_older_node_reachable_is_unreachable() {
             && c.iter().all(|c| c.seq == SEQ + 43)),
         "{found:?}"
     );
+}
+
+/// An admin whose backup is on its 5 nodes, erased on none yet, with the
+/// deletion.
+async fn erased_on_none(net: &SlotNet) -> (tempfile::TempDir, Core, SlotDelete) {
+    let (dir, mut core, w) = admin_with_backup(net);
+    let held = write_slot(&mut core, net, &w, opts()).await;
+    assert_eq!(held.len(), 5);
+    let rng = &mut rand::rng();
+    core.record_backup_written(w.seq, w.generation, held, w.size_bucket, NOW, rng)
+        .unwrap();
+    let del = core.erase_backup(NOW, rng).unwrap();
+    (dir, core, del)
+}
+
+/// The nodes that took the write are asked for the deletion even when others
+/// came closer to the slot since; a retry asks those left only.
+#[tokio::test]
+async fn an_erase_asks_the_nodes_left_wherever_they_rank() {
+    let net = SlotNet::new();
+    let (_dir, mut core, w) = admin_with_backup(&net);
+    let state = NetState::load(&mut core, NOW, true).unwrap();
+    let ranked = state.view.closest(&slot_mailbox(&w.slot), 11, NOW);
+    let far: Vec<String> = ranked[6..].iter().map(short_id).collect();
+    let rng = &mut rand::rng();
+    core.record_backup_written(w.seq, w.generation, far.clone(), w.size_bucket, NOW, rng)
+        .unwrap();
+    let del = core.erase_backup(NOW, rng).unwrap();
+    let set = |names: &[String]| names.iter().cloned().collect::<HashSet<_>>();
+    let retried = retry_erase(&mut core, &net, opts()).await.unwrap();
+    assert_eq!(set(&retried.asked), set(&far));
+    assert_eq!(core.backup_status().unwrap().erase, None);
+    // By hand, before any answer: the closest ones too.
+    core.enable_backup(NOW, rng).unwrap();
+    core.record_backup_written(del.seq + 1, 0, far.clone(), w.size_bucket, NOW, rng)
+        .unwrap();
+    let del = core.erase_backup(NOW, rng).unwrap();
+    let asked = delete_slot(&mut core, &net, &del, opts()).await.asked;
+    let near: Vec<String> = ranked[..5].iter().map(short_id).collect();
+    assert_eq!(set(&asked), &set(&far) | &set(&near));
+}
+
+/// A device that has just taken the root may not know the nodes left: it
+/// looks for them, and the back-off holds between two tries.
+#[tokio::test]
+async fn a_retry_looks_for_the_nodes_it_does_not_know() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core, del) = erased_on_none(&net).await;
+    let r = responsibles_of(&mut core, &del.slot);
+    // Two of them out of the view and down.
+    net.down.extend([r[0], r[1]]);
+    let mut state = NetState::new(true);
+    for (id, record) in net.records.iter().filter(|(id, _)| !r[..2].contains(id)) {
+        state.view.insert(record.clone(), NOW);
+        state.view.confirm(id, NOW);
+    }
+    state.save(&mut core).unwrap();
+    retry_erase(&mut core, &net, opts()).await.unwrap();
+    assert_eq!(core.backup_status().unwrap().erase.unwrap().left, 2);
+    assert_eq!(retry_erase(&mut core, &net, opts_at(NOW + 59)).await, None);
+    net.down.clear();
+    let done = retry_erase(&mut core, &net, opts_at(NOW + 60))
+        .await
+        .unwrap();
+    let asked: HashSet<String> = done.asked.into_iter().collect();
+    assert_eq!(asked, r[..2].iter().map(short_id).collect());
+    assert_eq!(core.backup_status().unwrap().erase, None);
+    for id in &r {
+        assert_eq!(net.holds(id), None);
+    }
 }

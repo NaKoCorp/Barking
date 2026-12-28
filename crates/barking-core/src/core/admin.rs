@@ -94,6 +94,7 @@ pub(super) fn on_ack(
     }
     let leave = q.get_meta::<DeviceId>(META_LEAVE_AFTER_TRANSFER)? == Some(p.target);
     super::root_lock::delete_seed(q)?;
+    super::backup::on_root_gone(q)?;
     q.delete_meta(super::rescue::META_RESCUE_CERT)?;
     forget(q)?;
     q.put_meta(META_ROOT_HOLDER, &p.target)?;
@@ -190,6 +191,8 @@ impl Core {
             {
                 return Err(CoreError::Malformed("unknown target device"));
             }
+            // An erase of the backup still pending goes with the root.
+            super::backup::send_pending_erase(tx, device, root, now, rng)?;
             let mut id = [0u8; 16];
             rng.fill_bytes(&mut id);
             let message_id = MessageId(id);

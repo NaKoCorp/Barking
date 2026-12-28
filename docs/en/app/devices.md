@@ -37,7 +37,7 @@ If something goes wrong, the app says why and offers **Start again**: the code e
 
 ## Move the admin role
 
-On the admin device, **Make admin** next to another device hands the root key over to it. This device loses the admin key once the other one has received it; until then, the device shows **Transfer pending**.
+On the admin device, **Make admin** next to another device hands the root key over to it. This device loses the admin key once the other one has received it; until then, the device shows **Transfer pending**. Your contacts backup goes with the role: an erase that is not finished goes on from the new admin device.
 
 ## Remove a device
 

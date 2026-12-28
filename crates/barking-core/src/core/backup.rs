@@ -29,11 +29,21 @@
 //! certificate marks the backup dirty (`mark_dirty`, called by the helpers of
 //! `contacts.rs` and `rescue.rs`, whichever device the change came from).
 //!
+//! Turning the backup off asks the nodes to delete it (`erase_backup`). Until
+//! every node of the last write took the deletion, the state shared with my
+//! devices says so: off, still with the date of that write (`last_written`),
+//! `nodes` being those left. The erase is thus known on every device and goes
+//! with the root (an admin transfer): whichever holds it signs the same
+//! deletion again (`erase_due`) and records the answers (`record_erase`). It
+//! ends when no node is left, when the backup is turned on again, or once the
+//! nodes dropped the copy by themselves (`SLOT_RETENTION_SECS`).
+//!
 //! After `Core::recover`, `backup_restore_pending` keeps the backup from being
 //! written or turned on until `finish_restore` says what the nodes hold: a
 //! restore that could not reach them must never overwrite the good backup
 //! with an empty list.
 
+use core::cmp::Ordering;
 use core::fmt;
 use std::collections::HashSet;
 
@@ -57,8 +67,11 @@ use crate::{CoreError, Result};
 /// Least time between two writes of the backup after a change.
 pub const BACKUP_MIN_INTERVAL_SECS: u64 = 3_600;
 /// The backup is written again after this long even without a change, so
-/// that the nodes keep it (they drop a slot 90 days after its last write).
+/// that the nodes keep it (they drop a slot `SLOT_RETENTION_SECS` after its
+/// last write).
 pub const BACKUP_REFRESH_SECS: u64 = 30 * 86_400;
+/// How long a node keeps a slot after its last write or its deletion.
+pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
 /// Sizes of the sealed block, in bytes: the smallest that fits is used.
 /// Beyond the largest: `TooLarge`.
 pub const BACKUP_BUCKETS: [u32; 4] = [16 << 10, 64 << 10, 256 << 10, 1 << 20];
@@ -122,11 +135,20 @@ const META_SIZE_BUCKET: &str = "backup_size_bucket";
 const META_LAST_ERROR: &str = "backup_last_error";
 /// Date of the backup state, last writer wins with `SyncBackup`.
 const META_STATE_AT: &str = "backup_state_at";
-/// The back-off of a due write that failed (`Retry`, ruling R54): absent
-/// after a write, on turning the backup on or off.
+/// The back-off of a due write that failed (`Retry`, ruling R54), or of an
+/// erase some nodes did not take: absent after a write, on turning the backup
+/// on or off.
 const META_RETRY: &str = "backup_retry";
-/// An erase not done yet (`PendingErase`, ruling R57).
+/// An erase not done yet, as earlier versions kept it, on the admin only
+/// (`carry_over_erase`).
 const META_ERASE: &str = "backup_erase";
+/// Set (`UnheardWrite`) where an erase made on another device that holds the
+/// root stands over a write of this one, which its author had not heard of:
+/// what is told of the erase at the seq I know may leave out the nodes of my
+/// write (`apply_sync`). Cleared with my first answer, told one seq above
+/// (`record_erase`), by a decision of the person, and with the root
+/// (`on_root_gone`).
+const META_UNHEARD_WRITE: &str = "backup_unheard_write";
 /// Set by `recover`, cleared by `finish_restore`.
 pub(super) const META_RESTORE_PENDING: &str = "backup_restore_pending";
 
@@ -283,7 +305,10 @@ pub struct SlotWrite {
 ///
 /// `NotFound` from a node counts as success: it holds nothing (ruling R21;
 /// a node that never held the slot keeps no tombstone, R20). `StaleSeq`
-/// means it holds a newer write, which a later deletion covers.
+/// means it holds a newer write: the backup was turned on again since. A
+/// retry (`Core::erase_due`) is the same deletion, at the same seq (or just
+/// above a write learnt of since), which a node that took it accepts again:
+/// it is below every write made once the backup is turned on again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotDelete {
     pub slot: [u8; 32],
@@ -363,60 +388,36 @@ pub struct BackupStatus {
     /// Restored from the phrase, the backup not read yet
     /// (`Core::finish_restore`).
     pub restore_pending: bool,
-    /// When the backup was last stored on a node, Unix seconds.
+    /// When the backup was last stored on a node, Unix seconds. While an
+    /// erase is pending, the date its end counts from (`EraseProgress::until`).
     pub last_written: Option<u64>,
-    /// The nodes that confirmed the last write.
+    /// The nodes that confirmed the last write; while an erase is pending,
+    /// those that still have to take the deletion.
     pub nodes: Vec<String>,
     /// Size of the last block, in bytes (0: none).
     pub size_bucket: u32,
     pub last_error: Option<BackupError>,
     /// An erase that did not reach every node of the last write yet
-    /// (ruling R57), on the device that holds the root; `None` otherwise.
+    /// (ruling R57), on every device of the account; `None` otherwise.
     pub erase: Option<EraseProgress>,
 }
 
-/// How far an erase got (`Core::record_erase`, ruling R57).
+/// An erase not done yet (`Core::record_erase`, ruling R57).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EraseProgress {
-    /// Nodes of the last write that took a deletion so far.
-    pub reached: u32,
-    /// Nodes of the last write (or, for a backup never written, those that
-    /// took it).
-    pub expected: u32,
-    /// Every one of them took it: the backup is gone from the network.
-    pub done: bool,
+    /// Nodes that still have to take the deletion; 0 while their names are
+    /// not known (a backup restored, or never confirmed, and no node asked
+    /// yet).
+    pub left: u32,
+    /// Unix seconds: by then the nodes dropped the copy by themselves, and
+    /// the erase is over.
+    pub until: u64,
 }
 
-/// An erase not done yet (`META_ERASE`): the nodes of the last write, and
-/// those that took a deletion so far.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct PendingErase {
-    expected: Vec<String>,
-    reached: Vec<String>,
-}
-
-impl PendingErase {
-    fn progress(&self) -> EraseProgress {
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        if self.expected.is_empty() {
-            return EraseProgress {
-                reached: count(self.reached.len()),
-                expected: count(self.reached.len()),
-                done: !self.reached.is_empty(),
-            };
-        }
-        let reached = self
-            .expected
-            .iter()
-            .filter(|n| self.reached.contains(n))
-            .count();
-        EraseProgress {
-            reached: count(reached),
-            expected: count(self.expected.len()),
-            done: reached == self.expected.len(),
-        }
-    }
-}
+/// `META_UNHEARD_WRITE`: where the author of the erase may have known of my
+/// write after all, or cannot hear of it (it failed), the date of the last
+/// write and the nodes left by its word.
+type UnheardWrite = Option<(Option<u64>, Vec<String>)>;
 
 /// The part of the state shared with my other devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -427,6 +428,47 @@ struct State {
     nodes: Vec<String>,
     size_bucket: u32,
     last_error: Option<BackupError>,
+}
+
+impl State {
+    /// The backup is off, and nodes may still hold its last write, of this
+    /// date: `nodes` are those left, empty while their names are not known.
+    fn erasing_since(&self) -> Option<u64> {
+        self.last_written.filter(|_| !self.enabled)
+    }
+
+    /// Where the pending erase stands.
+    fn erase(&self) -> Option<EraseProgress> {
+        self.erasing_since().map(|written| EraseProgress {
+            left: u32::try_from(self.nodes.len()).unwrap_or(u32::MAX),
+            until: written.saturating_add(SLOT_RETENTION_SECS),
+        })
+    }
+
+    /// When a node may last have taken a write: a write that no node
+    /// confirmed may have reached one all the same, `now` at the latest.
+    fn maybe_written(&self, now: u64) -> Option<u64> {
+        match self.last_error {
+            None | Some(BackupError::Partial) => self.last_written,
+            Some(_) => Some(self.last_written.map_or(now, |w| w.max(now))),
+        }
+    }
+
+    /// The erase waits for `nodes` too, that took a write of `written`.
+    fn wait_for(&mut self, nodes: &[String], written: u64) {
+        for n in nodes {
+            if !self.nodes.contains(n) {
+                self.nodes.push(n.clone());
+            }
+        }
+        self.last_written = self.last_written.max(Some(written));
+    }
+
+    /// Which of two states stands: the later one; of the same date, the one
+    /// that is off, then the later write.
+    fn rank(&self) -> (u64, bool, Option<u64>) {
+        (self.at, !self.enabled, self.last_written)
+    }
 }
 
 fn read_state(q: &impl Queries) -> Result<State> {
@@ -458,11 +500,30 @@ fn write_state(q: &impl Queries, s: &State) -> Result<()> {
     Ok(())
 }
 
-/// A date for a new local state: `now`, or just after the stored one, so
-/// that my other devices take it (last writer wins).
+/// The date of a state after an automatic write or an answer to an erase,
+/// one step after the state it follows and never the clock: it is no
+/// decision of the person, so an erase or an enable made meanwhile on
+/// another device that holds the root (an admin transfer) stands
+/// (`decided_at`).
+fn next_step(was: &State) -> u64 {
+    was.at.saturating_add(1)
+}
+
+/// A date for a restored state: `now`, or just after the stored one.
 fn stamp(q: &impl Queries, now: u64) -> Result<u64> {
     let at = q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0);
     Ok(now.max(at.saturating_add(1)))
+}
+
+/// How far, in seconds, a decision of the person (the backup turned on, or
+/// erased) is dated after the state it replaces, at least: beyond every step
+/// (`next_step`) another device can add to that state before it hears of the
+/// decision, whatever the clocks say. More than 40 days of hourly writes.
+const DECISION_STEPS: u64 = 1_024;
+
+/// The date of a decision of the person at `now`, after the state `was`.
+fn decided_at(was: &State, now: u64) -> u64 {
+    now.max(was.at.saturating_add(DECISION_STEPS))
 }
 
 /// At most `MAX_NODE_NAMES` names of at most `MAX_NODE_NAME_LEN` bytes.
@@ -495,13 +556,26 @@ fn seq_after_lost_device(q: &impl Queries, now: u64) -> Result<()> {
 /// The seq of the next write or deletion: `max(last + 1, now rounded down
 /// to SEQ_CLOCK_STEP_SECS)`.
 fn next_seq(q: &impl Queries, now: u64) -> Result<u64> {
-    let last = q.get_meta::<u64>(META_SEQ)?.unwrap_or(0);
+    let last = last_seq(q)?;
     Ok(last.saturating_add(1).max(now - now % SEQ_CLOCK_STEP_SECS))
+}
+
+/// How far turning the backup on moves the seq up. Another device that holds
+/// the root (an admin transfer) deletes at its own last seq: above mine by
+/// each write it made, and each it failed to make, that I have not heard of,
+/// and by one for its first answer (`record_erase`). The new write has to be
+/// above that deletion. Small beside the lead the nodes accept, so that
+/// turning the backup on and off does not come near it.
+const ENABLE_SEQ_MARGIN: u64 = 64;
+
+/// The highest seq used or heard of (0: none).
+fn last_seq(q: &impl Queries) -> Result<u64> {
+    Ok(q.get_meta::<u64>(META_SEQ)?.unwrap_or(0))
 }
 
 /// Raises the stored seq to at least `seq`.
 fn raise_seq(q: &impl Queries, seq: u64) -> Result<()> {
-    let last = q.get_meta::<u64>(META_SEQ)?.unwrap_or(0);
+    let last = last_seq(q)?;
     q.put_meta(META_SEQ, &last.max(seq))
 }
 
@@ -546,12 +620,15 @@ fn backing_off(q: &impl Queries, generation: u64, now: u64) -> Result<bool> {
         .is_some_and(|r| r.generation == generation && now < r.at))
 }
 
-/// Records one more failure of the due write at `now`: the next try waits
+/// The change generation of the back-off of an erase: no change ends it.
+const ERASE_GENERATION: u64 = u64::MAX;
+
+/// Records one more failure, at `now`, of the write due for `generation` (or
+/// of the erase, `ERASE_GENERATION`): the next try waits
 /// `BACKUP_RETRY_FIRST_SECS`, doubled with each failure in a row of the
 /// same change generation, at most `BACKUP_RETRY_MAX_SECS`; for `TooLarge`,
 /// until the next change.
-fn record_retry(q: &impl Queries, error: BackupError, now: u64) -> Result<()> {
-    let generation = dirty_generation(q)?;
+fn record_retry(q: &impl Queries, error: BackupError, generation: u64, now: u64) -> Result<()> {
     let failures = q
         .get_meta::<Retry>(META_RETRY)?
         .filter(|r| r.generation == generation)
@@ -822,6 +899,85 @@ fn collect(q: &impl Queries, now: u64) -> Result<ContactsBackup> {
     })
 }
 
+/// Clears an erase still pending at `now`, `SLOT_RETENTION_SECS` after the
+/// last write: the nodes dropped the copy. Each device does it by itself, so
+/// it is over even where no other device can tell it.
+pub(super) fn expire_erase(q: &impl Queries, now: u64) -> Result<()> {
+    let mut state = read_state(q)?;
+    if state.erase().is_none_or(|e| now < e.until) {
+        return Ok(());
+    }
+    state.last_written = None;
+    state.nodes = Vec::new();
+    write_state(q, &state)?;
+    q.delete_meta(META_RETRY).map(drop)
+}
+
+/// Stores the note of `META_UNHEARD_WRITE`: its type is checked here.
+fn put_unheard_write(q: &impl Queries, note: &UnheardWrite) -> Result<()> {
+    q.put_meta(META_UNHEARD_WRITE, note)
+}
+
+/// This device no longer holds the root: it cannot ask the nodes again, so
+/// the erase stands as told (`UnheardWrite`), unless its author did not know
+/// of my write: the device that holds the root hears of it itself.
+pub(super) fn on_root_gone(q: &impl Queries) -> Result<()> {
+    let unheard = q.get_meta::<UnheardWrite>(META_UNHEARD_WRITE)?;
+    q.delete_meta(META_UNHEARD_WRITE)?;
+    let mut state = read_state(q)?;
+    if !state.enabled
+        && let Some(Some((last_written, nodes))) = unheard
+    {
+        state.last_written = last_written;
+        state.nodes = nodes;
+        write_state(q, &state)?;
+    }
+    Ok(())
+}
+
+/// Moves an erase left pending by an earlier version (`META_ERASE`: the nodes
+/// expected, those that took the deletion) into the shared state. The date of
+/// its last write was not kept: the erase's own, the latest it can be. The
+/// seq goes up: my other devices were told that the erase of the former was
+/// over. Forgotten on a device without the root: what the new admin told
+/// stands.
+pub(super) fn carry_over_erase(q: &impl Queries) -> Result<()> {
+    let Some((expected, reached)) = q.get_meta::<(Vec<String>, Vec<String>)>(META_ERASE)? else {
+        return Ok(());
+    };
+    q.delete_meta(META_ERASE)?;
+    let mut state = read_state(q)?;
+    if !super::root_lock::holds_seed(q)? || state.enabled || state.last_written.is_some() {
+        return Ok(());
+    }
+    state.nodes = expected
+        .into_iter()
+        .filter(|n| !reached.contains(n))
+        .collect();
+    if state.nodes.is_empty() {
+        return Ok(());
+    }
+    state.last_written = Some(state.at);
+    state.at = next_step(&state);
+    write_state(q, &state)?;
+    raise_seq(q, last_seq(q)?.saturating_add(1))
+}
+
+/// Tells my other devices about an erase still pending, for the one that has
+/// just been linked, or is about to take the root.
+pub(super) fn send_pending_erase(
+    q: &impl Queries,
+    device: &DeviceKeys,
+    root: &RootIdentity,
+    now: u64,
+    rng: &mut impl CryptoRng,
+) -> Result<()> {
+    if read_state(q)?.erasing_since().is_none() {
+        return Ok(());
+    }
+    send_sync(q, device, root, now, rng)
+}
+
 /// Queues the backup state for my other devices (`SyncBackup`).
 fn send_sync(
     q: &impl Queries,
@@ -838,7 +994,7 @@ fn send_sync(
         nodes: s.nodes,
         size_bucket: s.size_bucket,
         last_error: s.last_error.map(BackupError::code),
-        seq: q.get_meta::<u64>(META_SEQ)?.unwrap_or(0),
+        seq: last_seq(q)?,
         sig: [0; 64],
     };
     sync.sig = root.sign(labels::BACKUP_SYNC, &sync.signed_bytes());
@@ -861,15 +1017,17 @@ fn send_sync(
 /// signed by my root (`BackupSync::sig`): only a device that holds the
 /// root changes the backup state, so a linked device (compromised, or a
 /// stolen phone not removed yet) can neither turn the backup on nor off
-/// for the account, which the user does behind Face ID. Its date is capped
+/// for the account, which the user does behind Face ID. Its dates are capped
 /// at `MAX_SEQ_LEAD_SECS` ahead of `now`, so that a forged or skewed one
 /// cannot pin the state. Its seq raises mine, at most `MAX_SEQ_LEAD_SECS` ahead of `now`,
 /// so that a device that becomes admin (an admin transfer) writes above
 /// the last write (rulings R26, R30). Its state is applied if newer than
-/// the one I hold, last writer wins on `at`, on every device, the admin
-/// included (ruling R31): during an admin transfer both devices hold the
-/// root, and an erase or an enable on either must stand. Returns whether
-/// the state was applied.
+/// the one I hold, last writer wins (`State::rank`), on every device, the
+/// admin included (ruling R31): during an admin transfer both devices hold
+/// the root, and an erase or an enable on either must stand. An erase that
+/// stands over a write its author had not heard of is for the nodes of that
+/// write too (`State::wait_for`), and two states of an erase are put together
+/// whatever their dates (`merge_erases`). Returns whether the state changed.
 pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<bool> {
     let Some(own) = super::OwnDevices::read(q)? else {
         return Ok(false);
@@ -883,23 +1041,147 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<b
         return Ok(false);
     }
     let lead = now.saturating_add(MAX_SEQ_LEAD_SECS);
-    raise_seq(q, s.seq.min(lead))?;
-    let at = s.at.min(lead);
-    if at <= q.get_meta::<u64>(META_STATE_AT)?.unwrap_or(0) {
-        return Ok(false);
-    }
-    write_state(
-        q,
-        &State {
+    let mine = Told {
+        state: read_state(q)?,
+        seq: last_seq(q)?,
+    };
+    let theirs = Told {
+        state: State {
             enabled: s.enabled,
-            at,
-            last_written: s.last_written,
+            at: s.at.min(lead),
+            last_written: s.last_written.map(|w| w.min(lead)),
             nodes: capped(s.nodes.clone()),
             size_bucket: s.size_bucket,
             last_error: s.last_error.and_then(BackupError::from_code),
         },
-    )?;
-    Ok(true)
+        seq: s.seq.min(lead),
+    };
+    let was = mine.state.clone();
+    let holds_seed = super::root_lock::holds_seed(q)?;
+    let mut next = if !mine.state.enabled && !theirs.state.enabled {
+        let unheard = q.get_meta::<UnheardWrite>(META_UNHEARD_WRITE)?;
+        let is_unheard = unheard.is_some();
+        if mine.seq < theirs.seq {
+            q.delete_meta(META_UNHEARD_WRITE)?;
+        } else if mine.seq == theirs.seq
+            && let Some(Some((last_written, nodes))) = unheard
+        {
+            let told = Told {
+                state: State {
+                    last_written,
+                    nodes,
+                    ..State::default()
+                },
+                seq: mine.seq,
+            };
+            let told = merge_erases(told, theirs.clone(), true, false).state;
+            put_unheard_write(q, &Some((told.last_written, told.nodes)))?;
+        }
+        merge_erases(mine, theirs, holds_seed, is_unheard)
+    } else {
+        let mine_stands = theirs.state.rank() <= mine.state.rank();
+        let (mut kept, other) = if mine_stands {
+            (mine, theirs)
+        } else {
+            (theirs, mine)
+        };
+        if other.state.enabled
+            && !kept.state.enabled
+            && let Some(written) = other.state.maybe_written(now)
+            && !erase_knows(&kept, written, other.seq, holds_seed)
+        {
+            if !mine_stands && holds_seed {
+                let told = (kept.state.last_written, kept.state.nodes.clone());
+                // A write that failed is told to nobody.
+                let failed = other.state.last_written != Some(written);
+                let may_know = failed || erase_knows(&kept, written, other.seq, false);
+                put_unheard_write(q, &may_know.then_some(told))?;
+            }
+            kept.state.wait_for(&other.state.nodes, written);
+        }
+        Told {
+            seq: kept.seq.max(other.seq),
+            ..kept
+        }
+    };
+    next.state.nodes = capped(next.state.nodes);
+    raise_seq(q, next.seq)?;
+    if next.state == was {
+        return Ok(false);
+    }
+    write_state(q, &next.state)?;
+    // Nothing waits behind the back-off of what came before.
+    if next.state.enabled != was.enabled || next.state.nodes.iter().any(|n| !was.nodes.contains(n))
+    {
+        q.delete_meta(META_RETRY)?;
+    }
+    // A date alone is nothing to show.
+    next.state.at = was.at;
+    Ok(next.state != was)
+}
+
+/// A state and the highest seq known with it.
+#[derive(Clone)]
+struct Told {
+    state: State,
+    seq: u64,
+}
+
+/// Whether the author of the erase `off` knew of the write of `written` at
+/// `seq`: it then erased its nodes too, and carries that very date. With a
+/// later date (a write of its own, or one it could not confirm, by its own
+/// clock), or over, the erase does not say: a device that holds the root asks
+/// the nodes again, the others take it at its word.
+fn erase_knows(off: &Told, written: u64, seq: u64, holds_seed: bool) -> bool {
+    off.seq > seq
+        && match off.state.last_written {
+            Some(erased) if erased <= written => erased == written,
+            _ => !holds_seed,
+        }
+}
+
+/// Two states of an erase (off on both), put together. The one at the higher
+/// seq knows more, except for a device without the root, where the later of
+/// the two is the last word of those that hold it. At the same seq: over if
+/// one saw it over, otherwise left with the nodes left on both, a list whose
+/// names are not known yielding to the other. `unheard`: mine is also for a
+/// write the other may not know of, so what it says at the same seq does not
+/// end mine. With a later write to erase than the one that stands: left with
+/// the nodes of both.
+fn merge_erases(mine: Told, theirs: Told, holds_seed: bool, unheard: bool) -> Told {
+    let at = mine.state.at.max(theirs.state.at);
+    let seq = mine.seq.max(theirs.seq);
+    let same_seq = mine.seq == theirs.seq;
+    let mine_stands = match mine.seq.cmp(&theirs.seq) {
+        Ordering::Less => false,
+        Ordering::Equal => true,
+        Ordering::Greater => holds_seed || theirs.state.at <= mine.state.at,
+    };
+    let (kept, other) = if mine_stands {
+        (mine.state, theirs.state)
+    } else {
+        (theirs.state, mine.state)
+    };
+    let mut state = State { at, ..kept };
+    match (state.last_written, other.last_written) {
+        (Some(k), Some(o)) if k < o || (same_seq && !unheard && k != o) => {
+            state.wait_for(&other.nodes, o);
+        }
+        _ if !same_seq || unheard => {}
+        (Some(_), Some(_)) if other.nodes.is_empty() => {}
+        (Some(_), Some(_)) if state.nodes.is_empty() => state.nodes = other.nodes,
+        (Some(_), Some(_)) => {
+            state.nodes.retain(|n| other.nodes.contains(n));
+            if state.nodes.is_empty() {
+                state.last_written = None;
+            }
+        }
+        _ => {
+            state.nodes.clear();
+            state.last_written = None;
+        }
+    }
+    Told { state, seq }
 }
 
 /// Writes the contents of `backup` (opened at `seq`) in `q`, through the
@@ -1179,10 +1461,23 @@ impl Core {
         let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
             raise_seq(tx, seq)?;
+            let was = read_state(tx)?;
+            let at = next_step(&was);
+            let (nodes, last_written) = if was.enabled {
+                (nodes, Some(now))
+            } else {
+                // Turned off while this write was under way: its nodes have
+                // to take the deletion too. Above what was told of the erase
+                // without them.
+                let mut off = was.clone();
+                off.wait_for(&nodes, now);
+                raise_seq(tx, last_seq(tx)?.saturating_add(1))?;
+                (off.nodes, off.last_written)
+            };
             let state = State {
-                enabled: read_state(tx)?.enabled,
-                at: stamp(tx, now)?,
-                last_written: Some(now),
+                enabled: was.enabled,
+                at,
+                last_written,
                 nodes: capped(nodes),
                 size_bucket,
                 last_error: partial.then_some(BackupError::Partial),
@@ -1208,25 +1503,29 @@ impl Core {
     /// reused, R21). The write stays due after a back-off (ruling R54):
     /// `BACKUP_RETRY_FIRST_SECS`, doubled with each failure in a row, at
     /// most `BACKUP_RETRY_MAX_SECS`; `TooLarge` waits for the next change.
-    /// A new change ends the back-off. Not sent to my other devices.
-    /// Without the root: `NotAdmin`.
+    /// A new change ends the back-off. Not sent to my other devices, so the
+    /// date of the state stays. Nothing if the backup was turned off
+    /// meanwhile: the deletion is at its seq or above. Without the root: `NotAdmin`.
     pub fn record_backup_failed(&mut self, error: BackupError, now: u64) -> Result<()> {
         if self.backup_keys()?.is_none() {
             return Err(self.no_root());
         }
         self.store.transaction(|tx| {
+            let mut state = read_state(tx)?;
+            if !state.enabled {
+                return Ok(());
+            }
             let seq = next_seq(tx, now)?;
             raise_seq(tx, seq)?;
-            let mut state = read_state(tx)?;
             state.last_error = Some(error);
-            state.at = stamp(tx, now)?;
             write_state(tx, &state)?;
-            record_retry(tx, error, now)
+            record_retry(tx, error, dirty_generation(tx)?, now)
         })
     }
 
     /// Turns the backup on (spec §8.4): written by the next `backup_due`,
-    /// at once. Told to my other devices. Without the root: `NotAdmin`.
+    /// at once, above every deletion. Ends a pending erase, on my other
+    /// devices too, which are told. Without the root: `NotAdmin`.
     /// Restored from the phrase and the backup not read yet:
     /// `RestorePending`.
     pub fn enable_backup(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<()> {
@@ -1245,13 +1544,20 @@ impl Core {
         let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
             let mut state = read_state(tx)?;
+            state.at = if state.enabled {
+                next_step(&state)
+            } else {
+                state.last_written = None;
+                state.nodes = Vec::new();
+                state.size_bucket = 0;
+                raise_seq(tx, last_seq(tx)?.saturating_add(ENABLE_SEQ_MARGIN))?;
+                tx.delete_meta(META_UNHEARD_WRITE)?;
+                decided_at(&state, now)
+            };
             state.enabled = true;
-            state.at = stamp(tx, now)?;
             state.last_error = None;
             write_state(tx, &state)?;
             tx.delete_meta(META_RETRY)?;
-            // The next write goes above the deletion: a pending erase is moot.
-            tx.delete_meta(META_ERASE)?;
             mark_dirty(tx, now)?;
             send_sync(tx, device, root, now, rng)
         })
@@ -1277,6 +1583,7 @@ impl Core {
     /// root, as the admin last told it.
     pub fn backup_status(&self) -> Result<BackupStatus> {
         let s = read_state(&self.store)?;
+        let erase = s.erase();
         Ok(BackupStatus {
             enabled: s.enabled,
             is_admin: self.holds_root(),
@@ -1285,34 +1592,94 @@ impl Core {
             nodes: s.nodes,
             size_bucket: s.size_bucket,
             last_error: s.last_error,
-            erase: self
-                .store
-                .get_meta::<PendingErase>(META_ERASE)?
-                .map(|e| e.progress()),
+            erase,
         })
     }
 
-    /// The nodes in `acked` took the deletion `erase_backup` returned (or
-    /// held nothing). The erase counts as done only once every node of the
-    /// last write before it took one (ruling R57); until then it is kept,
-    /// for the interface (`backup_status`) and for a retry (another
-    /// `erase_backup`, whose nodes add up). Without the root: `NotAdmin`.
-    pub fn record_erase(&mut self, acked: Vec<String>) -> Result<EraseProgress> {
+    /// The deletion to send again at `now`, if an erase is pending: the one
+    /// `erase_backup` returned, at the same seq, or just above once it is for
+    /// a write it did not know of (`record_erase`): below any write that
+    /// follows, whichever device turns the backup on. For the nodes left
+    /// (`backup_status`), without a word to the person: `None` on a device
+    /// whose root is not at hand (not the admin, or locked), while a restore
+    /// is pending, once the nodes dropped the copy, or while the last try
+    /// backs off (`record_erase`). The caller reports the answers with
+    /// `record_erase`.
+    pub fn erase_due(&self, now: u64) -> Result<Option<SlotDelete>> {
+        let Some(keys) = self.backup_keys()? else {
+            return Ok(None);
+        };
+        if read_state(&self.store)?
+            .erase()
+            .is_none_or(|e| now >= e.until)
+            || restore_pending(&self.store)?
+            || backing_off(&self.store, ERASE_GENERATION, now)?
+        {
+            return Ok(None);
+        }
+        self.pending_deletion(&keys).map(Some)
+    }
+
+    /// The deletion of the pending erase, at the last seq: while the backup
+    /// is off, only what is learnt of the erase raises it (`apply_sync`, a
+    /// write under way recorded).
+    fn pending_deletion(&self, keys: &BackupKeys) -> Result<SlotDelete> {
+        Ok(sign_delete(keys, last_seq(&self.store)?))
+    }
+
+    /// Of the nodes `asked` to take the deletion of `erase_backup` or
+    /// `erase_due`, those in `taken` took it (or held nothing). The erase is
+    /// over (`None`) only once every node of the last write did (ruling
+    /// R57); when these are not known (`EraseProgress::left`), once every
+    /// node asked did. A shorter list of nodes left is told to my other
+    /// devices. Without one, nothing is logged nor sent, and the next
+    /// `erase_due` waits longer: `BACKUP_RETRY_FIRST_SECS`, doubled each time,
+    /// at most `BACKUP_RETRY_MAX_SECS`. `None` too if the backup was turned
+    /// on again. Without the root: `NotAdmin`.
+    pub fn record_erase(
+        &mut self,
+        asked: Vec<String>,
+        taken: Vec<String>,
+        now: u64,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Option<EraseProgress>> {
         if self.backup_keys()?.is_none() {
             return Err(self.no_root());
         }
-        self.store.transaction(|tx| {
-            let mut pending = tx.get_meta::<PendingErase>(META_ERASE)?.unwrap_or_default();
-            for node in capped(acked) {
-                if !pending.reached.contains(&node) && pending.reached.len() < MAX_NODE_NAMES {
-                    pending.reached.push(node);
-                }
+        let Core {
+            store,
+            device,
+            root,
+            ..
+        } = self;
+        let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
+        store.transaction(|tx| {
+            let mut state = read_state(tx)?;
+            if state.erasing_since().is_none() {
+                return Ok(None);
             }
-            let progress = pending.progress();
-            if progress.done {
-                tx.delete_meta(META_ERASE)?;
-            } else {
-                tx.put_meta(META_ERASE, &pending)?;
+            let before = state.nodes.clone();
+            if state.nodes.is_empty() {
+                state.nodes = capped(asked);
+            }
+            let known = !state.nodes.is_empty();
+            state.nodes.retain(|n| !taken.contains(n));
+            if state.nodes != before || (known && state.nodes.is_empty()) {
+                state.at = next_step(&state);
+                if state.nodes.is_empty() {
+                    state.last_written = None;
+                }
+                write_state(tx, &state)?;
+                tx.delete_meta(META_RETRY)?;
+                // Told above what the others said without knowing of my write.
+                if tx.delete_meta(META_UNHEARD_WRITE)? {
+                    raise_seq(tx, last_seq(tx)?.saturating_add(1))?;
+                }
+                send_sync(tx, device, root, now, rng)?;
+            }
+            let progress = state.erase();
+            if progress.is_some() {
+                record_retry(tx, BackupError::Partial, ERASE_GENERATION, now)?;
             }
             Ok(progress)
         })
@@ -1335,14 +1702,23 @@ impl Core {
     /// (spec §8.4): the only way to stop it. The caller then reports which
     /// nodes took it (`record_erase`). Its seq is above every write,
     /// and the next write after turning it on again goes above it. The
-    /// state is forgotten, `BackupDeleted` logged and my other devices
-    /// told. Without the root: `NotAdmin`. Restored from the phrase and the
-    /// backup not read yet: `RestorePending` (ruling R24), since a deletion
-    /// now would go above the backup the restore is still to read.
+    /// nodes of the last write and its date are kept, for the erase to be
+    /// followed; `BackupDeleted` is logged and my other devices told. Again
+    /// while the erase is pending: the same deletion, without the wait of
+    /// `erase_due`, and nothing more to log or tell. Without the root:
+    /// `NotAdmin`. Restored from the phrase and the backup not read yet:
+    /// `RestorePending` (ruling R24), since a deletion now would go above the
+    /// backup the restore is still to read.
     pub fn erase_backup(&mut self, now: u64, rng: &mut impl CryptoRng) -> Result<SlotDelete> {
         let keys = self.backup_keys()?.ok_or_else(|| self.no_root())?;
         if restore_pending(&self.store)? {
             return Err(CoreError::RestorePending);
+        }
+        if read_state(&self.store)?
+            .erase()
+            .is_some_and(|e| now < e.until)
+        {
+            return self.pending_deletion(&keys);
         }
         let Core {
             store,
@@ -1352,23 +1728,18 @@ impl Core {
         } = self;
         let root = root.as_ref().ok_or(CoreError::NotAdmin)?;
         store.transaction(|tx| {
-            // The nodes the deletion must reach: those of the last write,
-            // kept until they all took it (R57), across retries.
-            let mut pending = tx.get_meta::<PendingErase>(META_ERASE)?.unwrap_or_default();
-            for node in read_state(tx)?.nodes {
-                if !pending.expected.contains(&node) && pending.expected.len() < MAX_NODE_NAMES {
-                    pending.expected.push(node);
-                }
-            }
-            tx.put_meta(META_ERASE, &pending)?;
             let seq = next_seq(tx, now)?;
             raise_seq(tx, seq)?;
+            let was = read_state(tx)?;
+            let written = was.maybe_written(now).unwrap_or(now);
             let state = State {
-                enabled: false,
-                at: stamp(tx, now)?,
+                at: decided_at(&was, now),
+                last_written: Some(written.min(now.saturating_add(MAX_SEQ_LEAD_SECS))),
+                nodes: was.nodes,
                 ..State::default()
             };
             write_state(tx, &state)?;
+            tx.delete_meta(META_UNHEARD_WRITE)?;
             mark_clean(tx, dirty_generation(tx)?, now)?;
             tx.delete_meta(META_RETRY)?;
             log(tx, now, None, &TransparencyEvent::BackupDeleted)?;
