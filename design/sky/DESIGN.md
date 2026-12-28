@@ -68,7 +68,7 @@ A sky is never wallpaper: text or a form never sits directly on dots.
 | Identity being prepared | 1 | none | no |
 | Message details | 1, with the path sky | the path sky | no |
 | Notifications | 1, a scene at the head | `wake-up`; none in a build without a wake-up relay, or when notifications are refused in iOS | no |
-| Contacts backup, before it is turned on | 1, a scene at the head | `contacts-copy`; none while an erase is pending, an amber banner says so in its place, on linked devices too | no |
+| Contacts backup, before it is turned on | 1, a scene at the head | `contacts-copy`; none while an erase is pending | no |
 | Safety code, before it is compared | 1, a scene at the head | `same-code`; none once the contact is verified, or when the codes did not match | no |
 | Media, in the settings | 1, a scene at the head | `media-direct`; none until the service is known | no |
 | An invitation | 1, a scene at the head | `invitation`; none when a warning is shown | no |
