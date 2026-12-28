@@ -945,6 +945,107 @@ fn an_end_told_without_my_write_does_not_end_the_erase() {
     assert_eq!(left(&a), Some(names(&[5, 6, 7])));
 }
 
+/// What `c` has queued since `before`.
+fn queued_since(c: &mut Core, before: &[Vec<u8>], now: u64) -> Vec<Vec<u8>> {
+    let mut sent = c.pending_outbox(now).unwrap();
+    sent.retain(|p| !before.contains(p));
+    sent
+}
+
+/// The new admin writes, then erases; the old one misses the write and hears
+/// the erase, an answer to it, then the ack of the transfer: it follows the
+/// erase and gives the root up.
+#[test]
+fn an_answer_heard_before_the_ack_does_not_hold_the_root() {
+    // Pending, then over.
+    for taken in [&[3, 4][..], &[3, 4, 5, 6, 7]] {
+        let (_dir, mut a, mut t, mut rng) = both_admins();
+        let at = NOW + 30_000;
+        let ack = t.pending_outbox(at).unwrap();
+        t.store
+            .transaction(|tx| backup::mark_dirty(tx, NOW))
+            .unwrap();
+        let w = t.backup_due(at).unwrap().unwrap();
+        t.record_backup_written(w.seq, w.generation, far(), w.size_bucket, at, &mut rng)
+            .unwrap();
+        let before = t.pending_outbox(at).unwrap();
+        t.erase_backup(at + 1, &mut rng).unwrap();
+        t.record_erase(far(), names(taken), at + 2, &mut rng)
+            .unwrap();
+        let told = queued_since(&mut t, &before, at + 2);
+        assert_eq!(told.len(), 2, "the erase, the answer");
+        for p in told.iter().chain(&ack) {
+            a.receive(p, "t", at + 3, &mut rng).unwrap();
+        }
+        assert!(!a.holds_root(), "{taken:?}");
+        assert_eq!(left(&a), left(&t), "{taken:?}");
+    }
+}
+
+/// The old admin used several seqs the new one never heard of, writes and
+/// failed ones, when the person erases and turns the backup on again there.
+/// It hears of the erase only: its deletion stays below the new write.
+#[test]
+fn a_deletion_above_unheard_seqs_stays_below_the_new_backup() {
+    let (_dir, mut a, mut t, mut rng) = both_admins();
+    let mut at = NOW + 30_000;
+    for _ in 0..3 {
+        a.store
+            .transaction(|tx| backup::mark_dirty(tx, NOW))
+            .unwrap();
+        write_backup(&mut a, at, &mut rng);
+        for _ in 0..8 {
+            a.record_backup_failed(BackupError::Unreachable, at)
+                .unwrap();
+        }
+        at += 3_601;
+    }
+    let before = t.pending_outbox(at).unwrap();
+    t.erase_backup(at, &mut rng).unwrap();
+    let told = queued_since(&mut t, &before, at);
+    t.enable_backup(at, &mut rng).unwrap();
+    let again = write_backup(&mut t, at, &mut rng);
+    for p in &told {
+        a.receive(p, "t", at, &mut rng).unwrap();
+    }
+    let first = a.erase_due(at).unwrap().unwrap();
+    record(&mut a, &[0], at, &mut rng);
+    let later = a.erase_due(at + 60).unwrap().unwrap();
+    for late in [first, later] {
+        assert!(late.seq < again.seq, "{} {}", late.seq, again.seq);
+    }
+    exchange(&mut a, &mut t, at + 61, &mut rng);
+    for c in [&a, &t] {
+        assert!(c.backup_status().unwrap().enabled);
+    }
+}
+
+/// From the highest seq another device can tell (`MAX_SEQ_LEAD_SECS`, 30
+/// days ahead), a hundred times off and on moves the writes by less than a
+/// day: far from what the nodes refuse (`SLOT_SEQ_MAX_LEAD_SECS`).
+#[test]
+fn turning_on_and_off_keeps_the_seq_near_the_cap() {
+    let (_dir, mut a, _t, mut rng) = written();
+    let far_ahead = BackupSync {
+        enabled: true,
+        at: NOW + 1,
+        last_written: Some(NOW),
+        nodes: five_nodes(),
+        size_bucket: 0,
+        last_error: None,
+        seq: u64::MAX,
+        sig: [0; 64],
+    };
+    backup::apply_sync(&a.store, &signed(&a, far_ahead), NOW + 1).unwrap();
+    for _ in 0..100 {
+        a.erase_backup(NOW + 1, &mut rng).unwrap();
+        a.enable_backup(NOW + 1, &mut rng).unwrap();
+    }
+    let w = a.backup_due(NOW + 1).unwrap().unwrap();
+    let ahead = w.seq - (NOW + 1);
+    assert!((30 * 86_400..31 * 86_400).contains(&ahead), "{ahead}");
+}
+
 /// The same while a write of the old admin was under way when it erased: it
 /// learns of the nodes of that write, and raises its deletion above it, once
 /// the new admin has turned the backup on.

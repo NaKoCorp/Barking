@@ -560,6 +560,14 @@ fn next_seq(q: &impl Queries, now: u64) -> Result<u64> {
     Ok(last.saturating_add(1).max(now - now % SEQ_CLOCK_STEP_SECS))
 }
 
+/// How far turning the backup on moves the seq up. Another device that holds
+/// the root (an admin transfer) deletes at its own last seq: above mine by
+/// each write it made, and each it failed to make, that I have not heard of,
+/// and by one for its first answer (`record_erase`). The new write has to be
+/// above that deletion. Small beside the lead the nodes accept, so that
+/// turning the backup on and off does not come near it.
+const ENABLE_SEQ_MARGIN: u64 = 64;
+
 /// The highest seq used or heard of (0: none).
 fn last_seq(q: &impl Queries) -> Result<u64> {
     Ok(q.get_meta::<u64>(META_SEQ)?.unwrap_or(0))
@@ -905,6 +913,11 @@ pub(super) fn expire_erase(q: &impl Queries, now: u64) -> Result<()> {
     q.delete_meta(META_RETRY).map(drop)
 }
 
+/// Stores the note of `META_UNHEARD_WRITE`: its type is checked here.
+fn put_unheard_write(q: &impl Queries, note: &UnheardWrite) -> Result<()> {
+    q.put_meta(META_UNHEARD_WRITE, note)
+}
+
 /// This device no longer holds the root: it cannot ask the nodes again, so
 /// the erase stands as told (`UnheardWrite`), unless its author did not know
 /// of my write: the device that holds the root hears of it itself.
@@ -1046,25 +1059,25 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<b
     let was = mine.state.clone();
     let holds_seed = super::root_lock::holds_seed(q)?;
     let mut next = if !mine.state.enabled && !theirs.state.enabled {
-        let mut unheard = q.get_meta::<UnheardWrite>(META_UNHEARD_WRITE)?;
+        let unheard = q.get_meta::<UnheardWrite>(META_UNHEARD_WRITE)?;
+        let is_unheard = unheard.is_some();
         if mine.seq < theirs.seq {
             q.delete_meta(META_UNHEARD_WRITE)?;
         } else if mine.seq == theirs.seq
-            && let Some(Some((last_written, nodes))) = &mut unheard
+            && let Some(Some((last_written, nodes))) = unheard
         {
             let told = Told {
                 state: State {
-                    last_written: *last_written,
-                    nodes: core::mem::take(nodes),
+                    last_written,
+                    nodes,
                     ..State::default()
                 },
                 seq: mine.seq,
             };
             let told = merge_erases(told, theirs.clone(), true, false).state;
-            (*last_written, *nodes) = (told.last_written, told.nodes);
-            q.put_meta(META_UNHEARD_WRITE, &unheard)?;
+            put_unheard_write(q, &Some((told.last_written, told.nodes)))?;
         }
-        merge_erases(mine, theirs, holds_seed, unheard.is_some())
+        merge_erases(mine, theirs, holds_seed, is_unheard)
     } else {
         let mine_stands = theirs.state.rank() <= mine.state.rank();
         let (mut kept, other) = if mine_stands {
@@ -1081,9 +1094,8 @@ pub(super) fn apply_sync(q: &impl Queries, s: &BackupSync, now: u64) -> Result<b
                 let told = (kept.state.last_written, kept.state.nodes.clone());
                 // A write that failed is told to nobody.
                 let failed = other.state.last_written != Some(written);
-                let unheard: UnheardWrite =
-                    (failed || erase_knows(&kept, written, other.seq, false)).then_some(told);
-                q.put_meta(META_UNHEARD_WRITE, &unheard)?;
+                let may_know = failed || erase_knows(&kept, written, other.seq, false);
+                put_unheard_write(q, &may_know.then_some(told))?;
             }
             kept.state.wait_for(&other.state.nodes, written);
         }
@@ -1538,9 +1550,7 @@ impl Core {
                 state.last_written = None;
                 state.nodes = Vec::new();
                 state.size_bucket = 0;
-                // Another device that holds the root may raise the deletion
-                // once (`record_erase`, a write under way): still below.
-                raise_seq(tx, last_seq(tx)?.saturating_add(1))?;
+                raise_seq(tx, last_seq(tx)?.saturating_add(ENABLE_SEQ_MARGIN))?;
                 tx.delete_meta(META_UNHEARD_WRITE)?;
                 decided_at(&state, now)
             };
