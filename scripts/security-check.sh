@@ -75,8 +75,11 @@ if [ "$mode" = range ] || [ "$mode" = all ]; then
 
   step "trivy: HIGH and CRITICAL findings"
   need trivy trivy
-  trivy fs --config trivy.yaml --quiet . >/dev/null || {
-    trivy fs --config trivy.yaml --quiet --format table . >&2 || true
+  # Local directories git ignores are not part of the repository.
+  skip="$(git ls-files --others --ignored --exclude-standard --directory | sed -n 's|/$||p' | paste -sd, -)"
+  skip="target,dist${skip:+,$skip}"
+  trivy fs --config trivy.yaml --skip-dirs "$skip" --quiet . >/dev/null || {
+    trivy fs --config trivy.yaml --skip-dirs "$skip" --quiet --format table . >&2 || true
     bad "trivy"
   }
 
