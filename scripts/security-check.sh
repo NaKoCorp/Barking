@@ -8,6 +8,7 @@
 #
 # Checks:
 #   files      no credential file (APNs key, certificates, provisioning, .env…)
+#   local      no local working file (private documents, tool settings)
 #   gitleaks   no secret in the commits (or the staged diff)
 #   (only with --range and --all: the CI catches them before a merge, and the
 #   hooks must stay fast)
@@ -54,6 +55,13 @@ esac
 step "files: no credential file"
 if found="$(printf '%s\n' "$files" | grep -E "$forbidden")"; then
   bad "credential files: $(echo "$found" | tr '\n' ' ')(move them out of the repository)"
+fi
+
+# Local working files: .gitignore hides them, this stops a forced add.
+working='(^|/)(CLAUDE(\.local)?\.md|\.claude|\.superpowers|\.moderation-keys)(/|$)|^(docs/superpowers|graphify-out)(/|$)|^(APP-REVIEW-NOTES|CLAUDE-SECURITY-)'
+step "local: no local working file"
+if found="$(printf '%s\n' "$files" | grep -E "$working")"; then
+  bad "local working files: $(echo "$found" | tr '\n' ' ')(remove them from the commit)"
 fi
 
 step "gitleaks: no secret"

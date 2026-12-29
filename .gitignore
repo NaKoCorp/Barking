@@ -39,3 +39,14 @@ Thumbs.db
 *.sec
 .env
 .env.*
+
+# Local working files: never in the repository (also refused by
+# scripts/security-check.sh). No trailing slash: some are links.
+/docs/superpowers
+/graphify-out
+/APP-REVIEW-NOTES*.md
+/CLAUDE-SECURITY-*
+CLAUDE.md
+.claude
+.superpowers
+.moderation-keys
