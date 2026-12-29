@@ -66,13 +66,13 @@ Each takes a second. The hooks keep only what cannot be undone once the commits 
 | Mode | When | What it covers |
 |---|---|---|
 | `--staged` | pre-commit | the changes about to be committed, files and gitleaks only |
-| `--push <a>..<b>` | pre-push | those commits, files and gitleaks only |
+| `--push <revs...>` | pre-push | those commits, files and gitleaks only |
 | `--range <a>..<b>` | pull requests | those commits |
 | `--all` | by hand | the whole history and tree |
 
 | Check | What it rejects | Modes |
 |---|---|---|
-| files | credential files (APNs keys, certificates, provisioning profiles, `.env`, SSH keys, `apple/Local.xcconfig`), encrypted ones included (`*.age`, `*.sops.*`), whatever their content, in every commit | all |
+| files | credential files (APNs keys, certificates, provisioning profiles, `.env`, SSH keys, `apple/Local.xcconfig`), encrypted ones included (`*.age`, `*.sops.*`), whatever their content; in every commit, except with `--all`, which looks at the current tree | all |
 | gitleaks | secrets in the commits or the staged diff, encrypted ones included ([`.gitleaks.toml`](../../../.gitleaks.toml)) | all |
 | shellcheck | warnings in the shell scripts that changed | `--range`, `--all` |
 | trivy | vulnerable dependencies, secrets and misconfigurations rated HIGH or CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |

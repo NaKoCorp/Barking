@@ -45,7 +45,15 @@ Thumbs.db
 *.kdbx
 *.sops.*
 mise.local.toml
+.mise.local.toml
+mise.*.local.toml
+.mise.*.local.toml
+mise/config*.local.toml
 fnox.toml
+.fnox.toml
 fnox.*.toml
+.fnox.*.toml
+.envrc
+*.env
 .env
 .env.*

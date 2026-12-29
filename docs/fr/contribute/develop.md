@@ -66,13 +66,13 @@ Chacun prend une seconde. Les hooks ne gardent que ce qui ne se rattrape pas une
 | Mode | Quand | Ce qu'il couvre |
 |---|---|---|
 | `--staged` | pre-commit | les changements sur le point d'être commités, fichiers et gitleaks seulement |
-| `--push <a>..<b>` | pre-push | ces commits, fichiers et gitleaks seulement |
+| `--push <revs...>` | pre-push | ces commits, fichiers et gitleaks seulement |
 | `--range <a>..<b>` | pull requests | ces commits |
 | `--all` | à la main | tout l'historique et toute l'arborescence |
 
 | Contrôle | Ce qu'il refuse | Modes |
 |---|---|---|
-| fichiers | les fichiers d'identifiants (clés APNs, certificats, profils de provisionnement, `.env`, clés SSH, `apple/Local.xcconfig`), même chiffrés (`*.age`, `*.sops.*`), quel que soit leur contenu, dans chaque commit | tous |
+| fichiers | les fichiers d'identifiants (clés APNs, certificats, profils de provisionnement, `.env`, clés SSH, `apple/Local.xcconfig`), même chiffrés (`*.age`, `*.sops.*`), quel que soit leur contenu ; dans chaque commit, sauf avec `--all`, qui regarde l'arborescence actuelle | tous |
 | gitleaks | les secrets dans les commits ou dans le diff indexé, même chiffrés ([`.gitleaks.toml`](../../../.gitleaks.toml)) | tous |
 | shellcheck | les avertissements dans les scripts shell modifiés | `--range`, `--all` |
 | trivy | les dépendances vulnérables, secrets et erreurs de configuration classés HIGH ou CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |

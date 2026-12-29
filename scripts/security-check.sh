@@ -2,7 +2,7 @@
 # Security checks of a public repository: the same ones in the git hooks
 # (.githooks/) and in the CI job `security`.
 # Usage: scripts/security-check.sh --staged          (pre-commit: what is about to be committed, files and gitleaks only)
-#        scripts/security-check.sh --push <a>..<b>   (pre-push: these commits, files and gitleaks only)
+#        scripts/security-check.sh --push <revs...>  (pre-push: these commits, files and gitleaks only)
 #        scripts/security-check.sh --range <a>..<b>  (pull request: these commits)
 #        scripts/security-check.sh --all             (whole history and tree)
 #
@@ -20,17 +20,24 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-# Names as they are: git quotes one with an accent, and the patterns below miss it.
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false
+# Names as they are (git quotes one with an accent, and the patterns below
+# miss it), and no colours, which hide a secret from gitleaks. Added to what
+# the caller sets the same way.
+n="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$n=core.quotePath" "GIT_CONFIG_VALUE_$n=false"
+export "GIT_CONFIG_KEY_$((n + 1))=color.ui" "GIT_CONFIG_VALUE_$((n + 1))=false"
+export GIT_CONFIG_COUNT=$((n + 2))
 
 usage() { sed -n 4,7p "$0" | sed 's/^# //'; }
 fail() { echo "error: $*" >&2; exit 1; }
 
 mode=""
 range=""
+revs=()
 case "${1:-}" in
   --staged) mode=staged ;;
-  --range|--push) [ $# -ge 2 ] || { usage; exit 2; }; mode="${1#--}"; range="$2" ;;
+  --range) [ $# -eq 2 ] || { usage; exit 2; }; mode=range; range="$2"; revs=("$2") ;;
+  --push) [ $# -ge 2 ] || { usage; exit 2; }; mode=push; shift; revs=("$@") ;;
   --all) mode=all ;;
   -h|--help) usage; exit 0 ;;
   *) usage; exit 2 ;;
@@ -45,31 +52,41 @@ step() { echo "── $*"; }
 bad() { echo "✗ $*" >&2; status=1; }
 
 # Files that hold credentials: never committed, whatever their content.
-forbidden='\.(p8|p12|pfx|mobileprovision|keystore|jks|key|pem|sec|age|gpg|kdbx)$|\.sops\.[^/]+$|(^|/)(mise\.local|fnox(\.[^/]+)?)\.toml$|(^|/)\.env($|\.)|(^|/)id_(rsa|ed25519|ecdsa)($|\.)|(^|/)\.netrc$|^apple/Local\.xcconfig$'
+forbidden='\.(p8|p12|pfx|mobileprovision|keystore|jks|key|pem|sec|age|gpg|kdbx)$|\.sops\.[^/]+$|(^|/)\.?(mise(\.[^/]+)?\.local|fnox(\.[^/]+)?)\.toml$|(^|/)\.?mise/(config|mise)(\.[^/]+)?\.local\.toml$|(^|/)\.env($|\.)|\.env$|(^|/)\.envrc$|(^|/)id_(rsa|ed25519|ecdsa)($|\.)|(^|/)\.netrc$|^apple/Local\.xcconfig$'
 
 case "$mode" in
   staged) files="$(git diff --cached --name-only --diff-filter=ACMR)" ;;
-  range|push) files="$(git diff --name-only --diff-filter=ACMR "$range")" ;;
+  range) files="$(git diff --name-only --diff-filter=ACMR "$range")" ;;
+  push) files="" ;; # only the scripts of --range need them
   all) files="$(git ls-files)" ;;
 esac
 # Every commit counts, not only the last tree: a file added then removed is
 # published too. -c: also what a merge commit itself adds.
 seen="$files"
 case "$mode" in
-  range|push) seen="$(git log -c --format= --name-only --diff-filter=ACMR "$range" | sort -u)" ;;
+  range|push) seen="$(git log -c --format= --name-only --diff-filter=ACMR "${revs[@]}" | sort -u)" ;;
 esac
 
 step "files: no credential file"
-if found="$(printf '%s\n' "$seen" | grep -E "$forbidden")"; then
+if found="$(printf '%s\n' "$seen" | grep -iE "$forbidden")"; then
   bad "credential files: $(echo "$found" | tr '\n' ' ')(move them out of the repository)"
 fi
 
 step "gitleaks: no secret"
 need gitleaks gitleaks
+# When git fails or warns, gitleaks prints it, skips the commit and reports no
+# leak: any output is a failure.
+leaks() { # <- arguments of gitleaks git
+  local out
+  if out="$(gitleaks git "$@" --redact --no-banner --log-level warn . 2>&1)" && [ -z "$out" ]; then return 1; fi
+  printf '%s\n' "$out" >&2
+}
+# Merges too, against their first parent: git log shows no diff for them.
+diffs="--text --no-renames --diff-merges=first-parent"
 case "$mode" in
-  staged) gitleaks git --pre-commit --staged --redact --no-banner --log-level warn . || bad "gitleaks found a secret in the staged changes" ;;
-  range|push) gitleaks git --log-opts="$range" --redact --no-banner --log-level warn . || bad "gitleaks found a secret in $range" ;;
-  all) gitleaks git --redact --no-banner --log-level warn . || bad "gitleaks found a secret in the history" ;;
+  staged) if leaks --pre-commit --staged; then bad "gitleaks: a secret in the staged changes, or an error"; fi ;;
+  range|push) if leaks --log-opts="$diffs ${revs[*]}"; then bad "gitleaks: a secret in ${revs[*]}, or an error"; fi ;;
+  all) if leaks --log-opts="$diffs --full-history --all"; then bad "gitleaks: a secret in the history, or an error"; fi ;;
 esac
 
 if [ "$mode" = range ] || [ "$mode" = all ]; then
