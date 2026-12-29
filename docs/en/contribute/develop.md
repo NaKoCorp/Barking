@@ -72,8 +72,8 @@ Each takes a second. The hooks keep only what cannot be undone once the commits 
 
 | Check | What it rejects | Modes |
 |---|---|---|
-| files | credential files (APNs keys, certificates, provisioning profiles, `.env`, SSH keys, `apple/Local.xcconfig`), whatever their content | all |
-| gitleaks | secrets in the commits or the staged diff | all |
+| files | credential files (APNs keys, certificates, provisioning profiles, `.env`, SSH keys, `apple/Local.xcconfig`), encrypted ones included (`*.age`, `*.sops.*`), whatever their content, in every commit | all |
+| gitleaks | secrets in the commits or the staged diff, encrypted ones included ([`.gitleaks.toml`](../../../.gitleaks.toml)) | all |
 | shellcheck | warnings in the shell scripts that changed | `--range`, `--all` |
 | trivy | vulnerable dependencies, secrets and misconfigurations rated HIGH or CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |
 | cargo-deny | RustSec advisories, licenses not compatible with the AGPL, sources other than crates.io ([`deny.toml`](../../../deny.toml)) | `--range`, `--all` |

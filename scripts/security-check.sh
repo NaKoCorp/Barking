@@ -20,6 +20,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+# Names as they are: git quotes one with an accent, and the patterns below miss it.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false
 
 usage() { sed -n 4,7p "$0" | sed 's/^# //'; }
 fail() { echo "error: $*" >&2; exit 1; }
@@ -43,16 +45,22 @@ step() { echo "── $*"; }
 bad() { echo "✗ $*" >&2; status=1; }
 
 # Files that hold credentials: never committed, whatever their content.
-forbidden='\.(p8|p12|pfx|mobileprovision|keystore|jks|key|pem)$|(^|/)\.env($|\.)|(^|/)id_(rsa|ed25519|ecdsa)($|\.)|(^|/)\.netrc$|^apple/Local\.xcconfig$'
+forbidden='\.(p8|p12|pfx|mobileprovision|keystore|jks|key|pem|sec|age|gpg|kdbx)$|\.sops\.[^/]+$|(^|/)(mise\.local|fnox(\.[^/]+)?)\.toml$|(^|/)\.env($|\.)|(^|/)id_(rsa|ed25519|ecdsa)($|\.)|(^|/)\.netrc$|^apple/Local\.xcconfig$'
 
 case "$mode" in
   staged) files="$(git diff --cached --name-only --diff-filter=ACMR)" ;;
   range|push) files="$(git diff --name-only --diff-filter=ACMR "$range")" ;;
   all) files="$(git ls-files)" ;;
 esac
+# Every commit counts, not only the last tree: a file added then removed is
+# published too. -c: also what a merge commit itself adds.
+seen="$files"
+case "$mode" in
+  range|push) seen="$(git log -c --format= --name-only --diff-filter=ACMR "$range" | sort -u)" ;;
+esac
 
 step "files: no credential file"
-if found="$(printf '%s\n' "$files" | grep -E "$forbidden")"; then
+if found="$(printf '%s\n' "$seen" | grep -E "$forbidden")"; then
   bad "credential files: $(echo "$found" | tr '\n' ' ')(move them out of the repository)"
 fi
 

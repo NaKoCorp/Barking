@@ -72,8 +72,8 @@ Chacun prend une seconde. Les hooks ne gardent que ce qui ne se rattrape pas une
 
 | Contrôle | Ce qu'il refuse | Modes |
 |---|---|---|
-| fichiers | les fichiers d'identifiants (clés APNs, certificats, profils de provisionnement, `.env`, clés SSH, `apple/Local.xcconfig`), quel que soit leur contenu | tous |
-| gitleaks | les secrets dans les commits ou dans le diff indexé | tous |
+| fichiers | les fichiers d'identifiants (clés APNs, certificats, profils de provisionnement, `.env`, clés SSH, `apple/Local.xcconfig`), même chiffrés (`*.age`, `*.sops.*`), quel que soit leur contenu, dans chaque commit | tous |
+| gitleaks | les secrets dans les commits ou dans le diff indexé, même chiffrés ([`.gitleaks.toml`](../../../.gitleaks.toml)) | tous |
 | shellcheck | les avertissements dans les scripts shell modifiés | `--range`, `--all` |
 | trivy | les dépendances vulnérables, secrets et erreurs de configuration classés HIGH ou CRITICAL ([`trivy.yaml`](../../../trivy.yaml)) | `--range`, `--all` |
 | cargo-deny | les avis RustSec, les licences incompatibles avec l'AGPL, les sources autres que crates.io ([`deny.toml`](../../../deny.toml)) | `--range`, `--all` |
