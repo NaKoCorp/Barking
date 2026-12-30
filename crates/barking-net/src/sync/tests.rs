@@ -5,11 +5,13 @@ use std::sync::Mutex;
 use barking_packet::Kind;
 use barking_proto::client::FetchResume;
 use barking_proto::push::{ApnsEnv, OwnerProof, RelayRef, SubKind, Subscription};
+use barking_proto::relay_list::SignerId;
 use barking_proto::{FillTier, NodeInfoReport};
 
 use barking_core::Core;
 use tempfile::TempDir;
 
+use super::silent::AT_ONCE_IN_TESTS;
 use super::*;
 use crate::push::{PushConfig, PushPrefs, PushState};
 use crate::score::Score;
@@ -44,6 +46,8 @@ enum Call {
     DeleteSlot(NodeId),
     /// A moderation bulletin asked for.
     Bulletin(NodeId),
+    /// A relay list asked for: node, signer, `have`.
+    RelayList(NodeId, SignerId, u64),
 }
 
 /// In-memory network of the test nodes; every call is logged.
@@ -126,6 +130,14 @@ struct Net {
     pages: Mutex<Vec<(NodeId, u32)>>,
     /// The moderation bulletin file that node serves.
     bulletins: HashMap<NodeId, Vec<u8>>,
+    /// Answers to the requests for a relay list, in the order they are made
+    /// whatever the node (those asked are drawn at random). `None`: never
+    /// answered. Past the last one: nothing newer.
+    relay_lists: Mutex<VecDeque<Option<ListReply>>>,
+    /// Time each of these answers takes, in the same order; then none.
+    list_delays: Mutex<VecDeque<Duration>>,
+    /// Nodes that speak protocol 9: no relay lists.
+    v9: HashSet<NodeId>,
     /// Nodes that do not announce wake support in their `Hello`.
     no_wake: HashSet<NodeId>,
     /// Subscriptions on that node are refused with this reason.
@@ -146,6 +158,8 @@ struct Net {
     proof_delay: Duration,
     /// Time each connection takes.
     connect_delay: Duration,
+    /// The same to that node.
+    connect_delay_on: HashMap<NodeId, Duration>,
     /// Subscriptions and cancels go through a node's default request limit
     /// (50 at first, 20 more per second, 100 at most).
     wake_limit: bool,
@@ -178,6 +192,8 @@ struct Net {
     /// The slot parts each node holds, as written (one slot, one seq).
     slot_parts: Mutex<HashMap<NodeId, Vec<barking_proto::slot::SlotPart>>>,
 }
+
+type ListReply = Result<Option<Vec<u8>>, DialError>;
 
 /// Counts a dial as going on until dropped (a cut dial never completes).
 struct Dialling<'a>(&'a Mutex<(usize, usize)>);
@@ -320,7 +336,8 @@ impl Connector for Net {
             let _dial = Dialling::new(&self.dialling);
             std::future::pending::<()>().await;
         }
-        tokio::time::sleep(self.connect_delay).await;
+        let delay = self.connect_delay_on.get(&id);
+        tokio::time::sleep(*delay.unwrap_or(&self.connect_delay)).await;
         if self.no_address.contains(&id) {
             Err(DialError::NoAddress)
         } else if self.refuse_connect.contains(&id) {
@@ -369,6 +386,23 @@ impl Connector for Net {
         self.log(Call::Bulletin(conn.id));
         self.log_on(conn.n, Call::Bulletin(conn.id));
         Ok(self.bulletins.get(&conn.id).cloned())
+    }
+
+    fn relay_list_supported(&self, conn: &Conn) -> bool {
+        !self.v9.contains(&conn.id)
+    }
+
+    async fn relay_list(&self, conn: &mut Conn, signer: SignerId, have: u64) -> ListReply {
+        self.log(Call::RelayList(conn.id, signer, have));
+        self.log_on(conn.n, Call::RelayList(conn.id, signer, have));
+        let reply = self.relay_lists.lock().unwrap().pop_front();
+        let delay = self.list_delays.lock().unwrap().pop_front();
+        tokio::time::sleep(delay.unwrap_or_default()).await;
+        match reply {
+            Some(Some(reply)) => reply,
+            Some(None) => std::future::pending().await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -752,6 +786,8 @@ fn opts() -> SyncOptions {
         allow_private: true,
         now: Some(NOW),
         push: None,
+        signer_keys: Vec::new(),
+        after_silence: AfterSilence::default(),
     }
 }
 
@@ -3731,6 +3767,61 @@ async fn a_dead_node_does_not_take_the_last_tries_of_the_slow_ones() {
     assert!(start.elapsed() <= most, "{:?}", start.elapsed());
 }
 
+/// A relay silent in one sync keeps the subscriptions it holds: others
+/// stand in for it, and it is not cancelled once it answers again.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_keeps_its_subscriptions() {
+    let (_dir, mut core, net) = setup();
+    sync(&mut core, &net, push_opts()).await;
+    let before = push_state(&core);
+    let silent = *before.subscribed_nodes().iter().min().unwrap();
+    let held = |push: &PushState| {
+        let nodes = push.subs.iter().flat_map(|(k, b)| {
+            let mine = b.nodes.iter().filter(|(n, _)| *n == silent);
+            mine.map(move |(_, secret)| (*k, *secret))
+        });
+        nodes.collect::<HashSet<_>>()
+    };
+    let kept = held(&before);
+    assert!(!kept.is_empty());
+    for left_out in [true, false] {
+        let state = load(&mut core);
+        let deadline = Instant::now() + SYNC_DEADLINE;
+        let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+        if left_out {
+            run.left_out.insert(silent);
+        }
+        run.push_stage(Some(&push_config()), false).await;
+        assert_eq!(run.report.subscribed > 0, left_out, "stand-ins, once");
+        let push = push_state(&core);
+        assert_eq!(held(&push), kept, "left out: {left_out}");
+        assert!(!push.owing_nodes().contains(&silent));
+    }
+    // The places are back to what one plan gives.
+    let total = |push: &PushState| push.subs.values().map(|b| b.nodes.len()).sum::<usize>();
+    assert_eq!(total(&push_state(&core)), total(&before));
+}
+
+/// A relay left out as silent is not dialled for its cancels either: it
+/// still owes them, for a later sync.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_keeps_its_cancels_for_later() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    old_subscriptions(&mut core, &nodes, 2);
+    let state = load(&mut core);
+    let mut push = push_state(&core);
+    push.apply_config(Some(&push_config()), barking_core::mailbox::day_of(NOW));
+    let deadline = Instant::now() + SYNC_DEADLINE;
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.left_out.insert(nodes[0]);
+    assert!(run.cancel_round(&mut push, None).await);
+    assert!(!run.cancel_failed.contains(&nodes[0]));
+    assert!(!net.calls().contains(&Call::Connect(nodes[0])));
+    assert!(net.calls().contains(&Call::Connect(nodes[1])));
+    assert_eq!(push.owing_nodes(), HashSet::from([nodes[0]]));
+}
+
 /// The round's time is checked again after a dial: a slow one is not
 /// followed by a request, and the session is kept.
 #[tokio::test(start_paused = true)]
@@ -5380,7 +5471,8 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::PutSlot(n)
             | Call::DeleteSlot(n)
             | Call::GetSlot(n)
-            | Call::Bulletin(n) => *n == node,
+            | Call::Bulletin(n)
+            | Call::RelayList(n, ..) => *n == node,
         })
         .cloned()
         .collect()
@@ -6003,9 +6095,14 @@ fn bulletin_signer() -> ed25519_dalek::SigningKey {
 
 /// A bulletin file excluding nobody, issued at `issued_at`.
 fn bulletin_file(issued_at: u64) -> Vec<u8> {
+    bulletin_with(issued_at, serde_json::Value::Null)
+}
+
+/// The same with this `admission` section.
+fn bulletin_with(issued_at: u64, admission: serde_json::Value) -> Vec<u8> {
     let payload = serde_json::json!({
         "schema": 1, "issued_at": issued_at, "expires_at": issued_at + 72 * 3600,
-        "exclusions": [], "stats": {}, "retired_keys": [], "admission": null
+        "exclusions": [], "stats": {}, "retired_keys": [], "admission": admission
     });
     barking_packet::bulletin::sign_file(
         &serde_json::to_vec(&payload).unwrap(),
@@ -6095,4 +6192,751 @@ async fn node_serving_a_bad_bulletin_is_scored_as_failing() {
         }
     }
     assert_eq!(core.bulletin_have().unwrap(), None);
+}
+
+// Signed relay lists asked of the relays.
+mod relay_list {
+    use barking_proto::bulletin::key_id;
+    use barking_proto::relay_list::{RelayEntry, sign};
+    use ed25519_dalek::SigningKey;
+
+    use super::*;
+    use crate::relay_lists::ListStore;
+
+    fn key(n: u8) -> SigningKey {
+        SigningKey::from_bytes(&[n; 32])
+    }
+
+    fn signer(n: u8) -> SignerId {
+        key_id(&key(n).verifying_key())
+    }
+
+    fn entry(port: u16) -> RelayEntry {
+        RelayEntry {
+            id: id_of(0),
+            addr: SocketAddr::from(([93, 184, 216, 34], port)),
+        }
+    }
+
+    /// A list of signer `n`, valid 30 days from `NOW`.
+    fn list(n: u8, seq: u64) -> Vec<u8> {
+        sign(&key(n), seq, NOW - 100, NOW + 30 * DAY, &[entry(4433)])
+    }
+
+    /// `opts()`, trusting signer 1.
+    fn list_opts() -> SyncOptions {
+        SyncOptions {
+            signer_keys: vec![key(1).verifying_key()],
+            ..opts()
+        }
+    }
+
+    /// The nodes answer the requests for a list with `replies`, in order.
+    fn script(net: &Net, replies: impl IntoIterator<Item = ListReply>) {
+        *net.relay_lists.lock().unwrap() = replies.into_iter().map(Some).collect();
+    }
+
+    /// These answers take that long, in milliseconds.
+    fn delays(net: &Net, ms: impl IntoIterator<Item = u64>) {
+        *net.list_delays.lock().unwrap() = ms.into_iter().map(Duration::from_millis).collect();
+    }
+
+    /// The requests for a list: node, signer, `have`.
+    fn asks(net: &Net) -> Vec<(NodeId, SignerId, u64)> {
+        let calls = net.calls();
+        let asks = calls.iter().filter_map(|c| match c {
+            Call::RelayList(n, s, have) => Some((*n, *s, *have)),
+            _ => None,
+        });
+        asks.collect()
+    }
+
+    /// The `seq` of each list held.
+    fn held(core: &Core) -> Vec<u64> {
+        let store = ListStore::load(core).unwrap();
+        store.valid(NOW).iter().map(|l| l.seq).collect()
+    }
+
+    fn due(core: &Core, now: u64) -> bool {
+        ListStore::load(core).unwrap().relays_due(now)
+    }
+
+    fn scores(core: &mut Core) -> Vec<f32> {
+        (0..NODES).map(|n| score_of(core, &id_of(n))).collect()
+    }
+
+    /// The nodes whose score a sync with these answers lowers, compared with
+    /// the same sync asking for no list, in the order they were asked (one
+    /// signer, so one request each).
+    async fn blamed(replies: Vec<ListReply>) -> Vec<bool> {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        let count = replies.len();
+        script(&net, replies);
+        sync(&mut core, &net, list_opts()).await;
+        let after = scores(&mut core);
+        let asked = asks(&net);
+        assert_eq!(asked.len(), count);
+        for n in (0..NODES).filter(|n| asked.iter().all(|(id, ..)| *id != id_of(*n))) {
+            assert_eq!(after[n], control[n], "{n} was not asked");
+        }
+        let lowered = asked.iter().map(|(id, ..)| {
+            let n = (0..NODES).find(|n| id_of(*n) == *id).unwrap();
+            after[n] < control[n]
+        });
+        lowered.collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_keeps_the_newest_list_of_three_relays() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = connects(&net.calls());
+
+        let (_dir, mut core, net) = setup();
+        script(&net, [5, 9, 7].map(|seq| Ok(Some(list(1, seq)))));
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(connects(&net.calls()), control, "no dial just for a list");
+        let asked = asks(&net);
+        let nodes: HashSet<NodeId> = asked.iter().map(|(n, ..)| *n).collect();
+        assert_eq!((asked.len(), nodes.len()), (3, 3), "{asked:?}");
+        assert_eq!(held(&core), [9]);
+        assert!(!due(&core, NOW));
+
+        // A day later the relays are told which list is held.
+        let net = setup_with(&mut core);
+        let later = SyncOptions {
+            now: Some(NOW + DAY),
+            ..list_opts()
+        };
+        sync(&mut core, &net, later).await;
+        let asked = asks(&net);
+        assert_eq!(asked.len(), 3);
+        assert!(asked.iter().all(|a| (a.1, a.2) == (signer(1), 9)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_relay_is_asked_for_each_signer() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        // The three are asked for signer 1's list at once; the second one
+        // answers with signer 2's, after the first one gave both.
+        let lists = [(1, 4), (2, 9), (1, 6), (2, 8)];
+        script(&net, lists.map(|(n, s)| Ok(Some(list(n, s)))));
+        delays(&net, [100, 200, 300]);
+        let two = SyncOptions {
+            signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
+            ..opts()
+        };
+        sync(&mut core, &net, two).await;
+        let asked = asks(&net);
+        assert!(asked[..3].iter().all(|a| (a.1, a.2) == (signer(1), 0)));
+        // Caught lying, the second one is asked nothing more. The third is
+        // told what the first one gave.
+        assert_eq!(
+            asked[3..],
+            [(asked[0].0, signer(2), 0), (asked[2].0, signer(2), 8)]
+        );
+        let mut seqs = held(&core);
+        seqs.sort_unstable();
+        assert_eq!(seqs, [6, 8]);
+        let liar = (0..NODES).find(|n| id_of(*n) == asked[1].0).unwrap();
+        let after = scores(&mut core);
+        let failure = crate::score::FAILURE_DELTA;
+        assert!(
+            (after[liar] - control[liar] - failure).abs() < 0.001,
+            "scored once"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_highest_seq_wins_whatever_the_arrival_order() {
+        for ms in [[100, 200, 300], [300, 200, 100], [200, 100, 300]] {
+            let (_dir, mut core, net) = setup();
+            script(&net, [5, 9, 7].map(|seq| Ok(Some(list(1, seq)))));
+            delays(&net, ms);
+            sync(&mut core, &net, list_opts()).await;
+            assert_eq!(held(&core), [9], "{ms:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lying_relay_is_scored_and_ignored() {
+        let mut forged: serde_json::Value = serde_json::from_slice(&list(1, 9)).unwrap();
+        let other: serde_json::Value = serde_json::from_slice(&list(1, 8)).unwrap();
+        forged["sig"] = other["sig"].clone();
+        let forged = serde_json::to_vec(&forged).unwrap();
+        let bad_entry = sign(&key(1), 9, NOW - 100, NOW + DAY, &[entry(0)]);
+
+        let garbage = b"not a list".to_vec();
+        let lies = [garbage, forged.clone(), bad_entry].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(lies.to_vec()).await, [true, true, true]);
+        // Signed by a key other than the one asked for; the honest answers
+        // around it are not blamed.
+        let answers = [list(1, 5), list(2, 9), list(1, 6)].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(answers.to_vec()).await, [false, true, false]);
+
+        let (_dir, mut core, net) = setup();
+        script(&net, [forged, list(1, 5)].map(|l| Ok(Some(l))));
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+    }
+
+    /// A list of a later schema, signed by key 1: its fields are not ours.
+    fn later_schema() -> Vec<u8> {
+        let payload = br#"{"schema":2,"seq":99,"relays":{"eu":[]},"region":"eu"}"#;
+        let signed = [barking_proto::relay_list::LIST_SIG_CONTEXT, payload].concat();
+        let sig = ed25519_dalek::Signer::sign(&key(1), &signed);
+        let b64 = data_encoding::BASE64URL_NOPAD;
+        serde_json::to_vec(&serde_json::json!({
+            "payload": b64.encode(payload),
+            "keyid": data_encoding::HEXLOWER.encode(&key_id(&key(1).verifying_key())),
+            "sig": b64.encode(&sig.to_bytes()),
+        }))
+        .unwrap()
+    }
+
+    /// A relay newer than this app, and the operator's list with it.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_serving_a_later_schema_is_not_scored() {
+        let later = || Ok(Some(later_schema()));
+        assert_eq!(blamed(vec![later(), Ok(None), later()]).await, [false; 3]);
+        let (_dir, mut core, net) = setup();
+        script(&net, [later(), Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_or_old_relay_is_not_scored() {
+        // Older than the first one's, then the same again.
+        let old = [list(1, 9), list(1, 5), list(1, 9)].map(|l| Ok(Some(l)));
+        assert_eq!(blamed(old.to_vec()).await, [false; 3]);
+        let silent = [
+            Err(DialError::Timeout),
+            Ok(None),
+            Err(DialError::Refused(ErrorReason::RateLimited)),
+        ];
+        assert_eq!(blamed(silent.to_vec()).await, [false; 3]);
+        // Only the dates are wrong: maybe this device's clock is.
+        let expired = sign(&key(1), 9, NOW - DAY, NOW - 1, &[entry(4433)]);
+        let future = sign(&key(1), 9, NOW + DAY, NOW + 2 * DAY, &[entry(4433)]);
+        let dated = vec![Ok(Some(expired)), Ok(Some(future)), Ok(None)];
+        assert_eq!(blamed(dated).await, [false; 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_asked_within_24_hours() {
+        let (_dir, mut core, net) = setup();
+        // One relay answers, without a list: enough to wait a day.
+        script(
+            &net,
+            [Err(DialError::Timeout), Ok(None), Err(DialError::Timeout)],
+        );
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(asks(&net).len(), 3);
+        let at = |now| SyncOptions {
+            now: Some(now),
+            ..list_opts()
+        };
+        for (now, count) in [(NOW + DAY - 1, 0), (NOW + DAY, 3)] {
+            let net = setup_with(&mut core);
+            sync(&mut core, &net, at(now)).await;
+            assert_eq!(asks(&net).len(), count, "{}", now - NOW);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relays_that_do_not_answer_are_asked_again() {
+        let (_dir, mut core, net) = setup();
+        let refused = Err(DialError::Refused(ErrorReason::RateLimited));
+        script(
+            &net,
+            [
+                Err(DialError::Timeout),
+                refused,
+                Err(DialError::Unreachable),
+            ],
+        );
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(asks(&net).len(), 3);
+        assert!(due(&core, NOW));
+        assert_eq!(
+            core.transport_state(crate::relay_lists::LISTS_KEY).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_protocol_9_relay_is_neither_asked_nor_counted() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, list_opts()).await;
+        let control = scores(&mut core);
+
+        // All of them: nobody answered, so the next sync asks again.
+        let (_dir, mut core, mut net) = setup();
+        net.v9 = (0..NODES).map(id_of).collect();
+        sync(&mut core, &net, list_opts()).await;
+        assert!(asks(&net).is_empty());
+        assert!(due(&core, NOW));
+        assert_eq!(scores(&mut core), control);
+
+        // All but the 3 asked first: they are found among the others.
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, list_opts()).await;
+        let new: HashSet<NodeId> = asks(&net).iter().map(|(n, ..)| *n).collect();
+        assert_eq!(new.len(), 3);
+        let (_dir, mut core, mut net) = setup();
+        net.v9 = (0..NODES).map(id_of).filter(|n| !new.contains(n)).collect();
+        sync(&mut core, &net, list_opts()).await;
+        let asked: HashSet<NodeId> = asks(&net).iter().map(|(n, ..)| *n).collect();
+        assert_eq!(asked, new);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_hangs_on_a_list_does_not_fail_the_sync() {
+        let (_dir, mut core, net) = setup();
+        *net.relay_lists.lock().unwrap() = VecDeque::from([Some(Ok(Some(list(1, 5)))), None]);
+        let report = sync(&mut core, &net, list_opts()).await;
+        assert_eq!(asks(&net).len(), 3);
+        assert_eq!(report.error, None);
+        assert!(
+            report.polled_all_sessions && report.fetched_all,
+            "{report:?}"
+        );
+        assert_eq!(held(&core), [5]);
+    }
+
+    /// A first sync, short: the bulletin brings the admission section, then
+    /// the first relay asked for a list hangs.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_relay_that_hangs_the_next_are_asked_and_the_tokens_too() {
+        use barking_proto::admission::{DaySecret, GateRef, Section};
+        let seal = barking_proto::push::SealKey::from_secret(&[4; 32]);
+        let day = DaySecret::generate(day_of(NOW)).unwrap();
+        let section = Section {
+            open: true,
+            gates: vec![GateRef {
+                id: NodeId([9; 32]),
+                host: "gate.test".into(),
+                port: 7700,
+                seal: Box::new(*seal.public()),
+            }],
+            keys: vec![day.public().unwrap()],
+        };
+        let (_dir, mut core, mut net) = setup();
+        core.set_bulletin_keys(vec![bulletin_signer().verifying_key()]);
+        for n in 0..NODES {
+            let bulletin = bulletin_with(NOW - 60, section.to_json());
+            net.bulletins.insert(id_of(n), bulletin);
+        }
+        *net.relay_lists.lock().unwrap() =
+            VecDeque::from([None, Some(Ok(Some(list(1, 5)))), Some(Ok(Some(list(1, 6))))]);
+        let short = SyncOptions {
+            deadline: Duration::from_secs(8),
+            ..list_opts()
+        };
+        let report = sync(&mut core, &net, short).await;
+        assert_eq!(asks(&net).len(), 3);
+        assert_eq!(held(&core), [6]);
+        assert!(!due(&core, NOW));
+        // The test nodes know no gate: the request reached one of them.
+        assert_eq!(report.admission, Some(AdmissionStatus::GateUnreachable));
+    }
+
+    /// A slow link: every relay takes 2 s.
+    #[tokio::test(start_paused = true)]
+    async fn three_slow_relays_answer_within_one_stage() {
+        let (_dir, mut core, net) = setup();
+        script(&net, [5, 6, 7].map(|seq| Ok(Some(list(1, seq)))));
+        delays(&net, [2_000; 3]);
+        let start = Instant::now();
+        sync(&mut core, &net, list_opts()).await;
+        assert!(start.elapsed() < RELAY_LIST_STAGE);
+        assert_eq!(asks(&net).len(), 3);
+        assert_eq!(held(&core), [7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relays_that_miss_the_cap_keep_their_score_and_session() {
+        let (_dir, mut core, net) = setup();
+        sync(&mut core, &net, opts()).await;
+        let control = scores(&mut core);
+
+        let (_dir, mut core, net) = setup();
+        script(
+            &net,
+            [(1, 5), (1, 5), (1, 5), (2, 6)].map(|(n, s)| Ok(Some(list(n, s)))),
+        );
+        delays(&net, [2_000; 6]);
+        let two = SyncOptions {
+            signer_keys: vec![key(1).verifying_key(), key(2).verifying_key()],
+            ..opts()
+        };
+        let start = Instant::now();
+        sync(&mut core, &net, two).await;
+        // Signer 1's list came at 2 s, signer 2's is cut at 3 s.
+        assert!(start.elapsed() < RELAY_LIST_STAGE + Duration::from_millis(100));
+        assert_eq!(asks(&net).len(), 6);
+        assert_eq!(held(&core), [5]);
+        assert!(!due(&core, NOW));
+        assert_eq!(scores(&mut core), control);
+        // The sessions are still there to close at the end.
+        let on_conn = net.on_conn();
+        for (n, c) in &on_conn {
+            if let Call::RelayList(id, ..) = c {
+                assert!(on_conn.contains(&(*n, Call::Close(*id))), "{id:?}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_sync_never_asks() {
+        let (_dir, mut core, net) = setup();
+        let report = quick_sync(&mut core, &net, quick_opts()).await;
+        assert!(report.network_up);
+        assert!(asks(&net).is_empty());
+        assert!(due(&core, NOW));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_signer_table_asks_nothing() {
+        let (_dir, mut core, net) = setup();
+        script(&net, [Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, opts()).await;
+        assert!(asks(&net).is_empty());
+        assert!(held(&core).is_empty());
+        assert!(due(&core, NOW));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_switch_does_not_stop_the_relays() {
+        let (_dir, mut core, net) = setup();
+        let mut store = ListStore::default();
+        store.set_web_enabled(false);
+        store.save(&mut core).unwrap();
+        script(&net, [Ok(Some(list(1, 5)))]);
+        sync(&mut core, &net, list_opts()).await;
+        assert_eq!(held(&core), [5]);
+        assert!(!ListStore::load(&core).unwrap().web_enabled());
+    }
+}
+
+// --- Silent relays ---
+
+/// The app's foreground sync.
+const APP_SYNC: Duration = Duration::from_secs(8);
+
+fn app_sync(proven: &[usize]) -> SyncOptions {
+    SyncOptions {
+        deadline: APP_SYNC,
+        after_silence: proven
+            .iter()
+            .map(|n| id_of(*n))
+            .collect::<HashSet<_>>()
+            .into(),
+        ..opts()
+    }
+}
+
+/// `setup`, the nodes `silent` never answering a dial, and scored best.
+fn setup_silent(silent: std::ops::Range<usize>) -> (TempDir, Core, Net) {
+    let (dir, mut core, mut net) = setup();
+    let mut state = load(&mut core);
+    for id in silent.map(id_of) {
+        for _ in 0..30 {
+            state.view.apply_score(&id, ScoreEvent::Success, NOW, true);
+        }
+        net.hang_connect.insert(id);
+        net.hang.insert(id);
+    }
+    state.save(&mut core).unwrap();
+    (dir, core, net)
+}
+
+/// The relays silent at first are left out of the sync, and the other ones
+/// take their places: it does all its work well within the app's time.
+#[tokio::test(start_paused = true)]
+async fn a_relay_proven_alive_is_used_past_ten_silent_ones() {
+    let (_dir, mut core, net) = setup_silent(0..10);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(start.elapsed() < Duration::from_secs(3), "{report:?}");
+    assert!(report.polled_all_sessions && !report.intro_partial);
+    assert!(report.acks_deposited > 0 && report.first_copies > 0);
+    // Nobody is failed for one short silence, and nobody is forgotten.
+    assert_eq!(report.after_silence.proven(), &HashSet::from([id_of(10)]));
+    let state = load(&mut core);
+    assert_eq!((state.view.len(), state.down_failed.len()), (NODES, 10));
+    for n in 0..10 {
+        assert_eq!(state.view.get(&id_of(n)).unwrap().score.value(), 1.0);
+    }
+}
+
+/// A silent relay is dialled again at each sync, and used as soon as it
+/// answers.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_comes_back_when_it_answers() {
+    let (_dir, mut core, mut net) = setup_silent(0..10);
+    let first = sync(&mut core, &net, app_sync(&[10])).await;
+    net.hang_connect.clear();
+    net.hang.clear();
+    let opts = SyncOptions {
+        after_silence: first.after_silence,
+        ..app_sync(&[])
+    };
+    let start = Instant::now();
+    let second = sync(&mut core, &net, opts).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert!(second.after_silence.is_over(), "nobody left out any more");
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// Silent once proves little. Silent again while others answer is a failure,
+/// so that a relay gone for good is avoided when the mode ends: the ordinary
+/// syncs that follow do without it, in the same time.
+#[tokio::test(start_paused = true)]
+async fn what_is_learned_outlives_the_syncs_after_a_silence() {
+    let (_dir, mut core, net) = setup_silent(0..7);
+    let mut after = app_sync(&[10]).after_silence;
+    let mut n = 0;
+    while !after.is_over() {
+        assert!(n < AFTER_SILENCE_SYNCS);
+        assert_eq!(after.is_first(), n == 0);
+        let opts = SyncOptions {
+            after_silence: after,
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        assert!(report.polled_all_sessions, "sync {n}: {report:?}");
+        let expected = (1.0 - 0.1 * f32::from(n)).max(0.1);
+        let score = score_of(&mut core, &id_of(0));
+        assert!((score - expected).abs() < 0.001, "sync {n}: {score}");
+        after = report.after_silence;
+        // Never fed by the answers of a sync: the same relay throughout.
+        assert!(after.is_over() || *after.proven() == HashSet::from([id_of(10)]));
+        n += 1;
+    }
+    // Every silent relay is avoided by then.
+    let view = load(&mut core).view;
+    assert!((0..7).all(|n| view.get(&id_of(n)).unwrap().avoided(NOW)));
+    for late in [0, 60, 120, 180, 3 * 3600, 86_400, 3 * 86_400] {
+        let opts = SyncOptions {
+            now: Some(NOW + late),
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        assert!(report.polled_all_sessions, "{late}: {report:?}");
+    }
+}
+
+/// How many session mailboxes `core` watches at `now`, how many of them a
+/// live real responsible was asked for, going by `calls`, and the live real
+/// responsibles never dialled.
+fn reach(core: &mut Core, net: &Net, now: u64) -> (usize, usize, HashSet<NodeId>) {
+    let calls = net.calls();
+    let dialled: HashSet<NodeId> = connects(&calls).into_iter().collect();
+    let view = load(core).view;
+    let boxes = core.watched_mailbox_groups(now).unwrap().sessions;
+    let mut undialled = HashSet::new();
+    let read = boxes.iter().filter(|m| {
+        let ids = view.responsibles(m, now).into_iter();
+        let live: Vec<NodeId> = ids.filter(|id| !net.hang_connect.contains(id)).collect();
+        undialled.extend(live.iter().filter(|id| !dialled.contains(id)));
+        let asked =
+            |c: &Call| matches!(c, Call::Fetch(n, ms, _) if ms.contains(m) && live.contains(n));
+        live.is_empty() || calls.iter().any(asked)
+    });
+    (boxes.len(), read.count(), undialled)
+}
+
+/// N1: a view larger than what is dialled at once, `silent` relays silent
+/// and one proven alive. Over four hours of syncs, no live responsible is
+/// left out for not having been dialled: each mailbox is read on one of its
+/// own live responsibles, at every sync, the first one included.
+async fn no_live_relay_is_shut_out(
+    at_once: usize,
+    silent: std::ops::Range<usize>,
+    proven: &[usize],
+) {
+    AT_ONCE_IN_TESTS.set(at_once);
+    let (_dir, mut core, net) = setup_silent(silent.clone());
+    let mut after = app_sync(proven).after_silence;
+    for n in 0..9 {
+        let now = NOW + n * 1800;
+        net.calls.lock().unwrap().clear();
+        let opts = SyncOptions {
+            after_silence: after,
+            now: Some(now),
+            ..app_sync(&[])
+        };
+        let report = sync(&mut core, &net, opts).await;
+        let (boxes, read, undialled) = reach(&mut core, &net, now);
+        assert_eq!(read, boxes, "sync {n}, not dialled: {undialled:?}");
+        assert!(report.polled_all_sessions, "sync {n}: {report:?}");
+        after = report.after_silence;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_silent_relays_do_not_shut_the_live_ones_out() {
+    no_live_relay_is_shut_out(4, 1..3, &[0]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_silent_relays_do_not_shut_the_live_ones_out_after_many_proven() {
+    no_live_relay_is_shut_out(5, 0..2, &[6, 7, 8]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn most_relays_silent_do_not_shut_the_live_ones_out() {
+    no_live_relay_is_shut_out(4, 0..6, &[10]).await;
+}
+
+/// Every relay dialled in the first round but the proven one is silent: the
+/// responsibles there was no room for are dialled in a second one, not
+/// taken as silent, and the silent ones among them cost no more than that.
+#[tokio::test(start_paused = true)]
+async fn relays_beyond_the_first_round_are_dialled_in_a_second_one() {
+    AT_ONCE_IN_TESTS.set(6);
+    let (_dir, mut core, net) = setup_silent(0..9);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(report.polled_all_sessions, "{report:?}");
+    assert!(start.elapsed() <= 2 * SILENT_AFTER, "{:?}", start.elapsed());
+    let dialled: HashSet<NodeId> = connects(&net.calls()).into_iter().collect();
+    assert_eq!(dialled.len(), NODES);
+}
+
+/// The syncs that follow wait for the silent relays once: these are dialled
+/// again, all of them, with those that may not be silent.
+#[tokio::test(start_paused = true)]
+async fn the_next_syncs_wait_once_for_the_silent_relays() {
+    AT_ONCE_IN_TESTS.set(6);
+    let (_dir, mut core, net) = setup_silent(0..6);
+    let mut after = sync(&mut core, &net, app_sync(&[10])).await.after_silence;
+    for n in 0..5 {
+        net.calls.lock().unwrap().clear();
+        let opts = SyncOptions {
+            after_silence: after,
+            ..app_sync(&[])
+        };
+        let start = Instant::now();
+        let report = sync(&mut core, &net, opts).await;
+        assert_eq!(start.elapsed(), SILENT_AFTER, "sync {n}");
+        assert!(report.polled_all_sessions, "{report:?}");
+        let dialled: HashSet<NodeId> = connects(&net.calls()).into_iter().collect();
+        assert_eq!(dialled.len(), NODES);
+        after = report.after_silence;
+    }
+}
+
+/// Mailboxes read only on relays standing in for responsibles that were not
+/// even dialled are not read: the window must not move past them.
+#[tokio::test(start_paused = true)]
+async fn a_stand_in_is_not_enough_while_a_responsible_was_not_dialled() {
+    let (_dir, mut core, net) = setup();
+    let boxes = core.watched_mailbox_groups(NOW).unwrap().sessions;
+    let m = boxes[0];
+    let real = load(&mut core).view.responsibles(&m, NOW);
+    let read = async |core: &mut Core, dialled: &[NodeId]| {
+        let state = load(core);
+        let until = Instant::now() + APP_SYNC;
+        let mut run = Run::new(core, &net, state, NOW, until, 0);
+        run.left_out.extend(&real);
+        run.dialed.extend(dialled);
+        run.fetch_stage(&[m], fetch::FetchKind::Sessions).await
+    };
+    assert!(!read(&mut core, &real[1..]).await);
+    assert!(read(&mut core, &real).await);
+}
+
+/// N3: told of no relay just proven alive, a sync does what it did before
+/// there was such a thing, whatever an outage left in the state: one relay
+/// at a time, those that failed lately last, and nobody left out.
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_sync_dials_one_relay_at_a_time() {
+    let (_dir, mut core, net) = setup_silent(0..4);
+    let mut state = load(&mut core);
+    state.note_down_failures((0..10).map(id_of), NOW);
+    state.save(&mut core).unwrap();
+    let report = sync(&mut core, &net, app_sync(&[])).await;
+    // The relay the mailboxes start with is the live one not noted, or the
+    // one the order of the state gives; a silent one takes all the time.
+    let calls = net.calls();
+    let first_answer = calls.iter().position(|c| !matches!(c, Call::Connect(_)));
+    let dialled = connects(&calls[..first_answer.unwrap_or(calls.len())]);
+    assert_eq!(dialled.len(), 1, "dialled at once: {dialled:?}");
+    assert!(report.after_silence.is_over());
+}
+
+/// Nobody answers: the connection is at fault, not the relays.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_held_against_relays_when_none_answers() {
+    let (_dir, mut core, net) = setup_silent(0..NODES);
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    assert!(!report.network_up);
+    // The next sync starts as this one did.
+    assert_eq!(report.after_silence, app_sync(&[10]).after_silence);
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// On a slow link every relay is slow: none is taken as silent for it.
+#[tokio::test(start_paused = true)]
+async fn slow_relays_are_not_silent_ones() {
+    let (_dir, mut core, mut net) = setup();
+    for n in 0..NODES {
+        let secs = if n < 5 { 3 } else { 5 };
+        net.connect_delay_on
+            .insert(id_of(n), Duration::from_secs(secs));
+    }
+    let report = sync(&mut core, &net, app_sync(&[0])).await;
+    assert!(report.network_up && report.after_silence.is_over());
+    assert!(load(&mut core).down_failed.is_empty());
+}
+
+/// Every relay answers: the one proven alive changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_healthy_network_loses_no_relay_to_a_proven_one() {
+    let (_dir, mut core, net) = setup();
+    let mut other = setup();
+    let report = sync(&mut core, &net, app_sync(&[10])).await;
+    let usual = sync(&mut other.1, &other.2, app_sync(&[])).await;
+    assert!(report.after_silence.is_over());
+    assert_eq!(report.mailboxes_polled, usual.mailboxes_polled);
+    // The same relays serve the same mailboxes.
+    let served = |net: &Net| -> HashSet<NodeId> {
+        let calls = net.calls();
+        let fetch = |c: &Call| match c {
+            Call::Fetch(n, ..) => Some(*n),
+            _ => None,
+        };
+        calls.iter().filter_map(fetch).collect()
+    };
+    assert_eq!(served(&net), served(&other.2));
+}
+
+/// Told nothing, short syncs that each end on a silent relay do not all end
+/// on the same one: every mailbox having a live responsible, they are all
+/// read in the end.
+#[tokio::test(start_paused = true)]
+async fn syncs_cut_by_a_silent_relay_converge() {
+    let (_dir, mut core, net) = setup_silent(0..4);
+    let mut ended_on = HashSet::new();
+    for _ in 0..5 {
+        let report = sync(&mut core, &net, app_sync(&[])).await;
+        if report.polled_all_sessions {
+            return;
+        }
+        let calls = std::mem::take(&mut *net.calls.lock().unwrap());
+        let last = connects(&calls).pop().unwrap();
+        assert!(ended_on.insert(last), "the same relay again");
+    }
+    panic!("never read every mailbox");
 }

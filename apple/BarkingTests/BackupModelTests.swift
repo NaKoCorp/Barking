@@ -288,7 +288,7 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(owner.asked, 0)
         XCTAssertEqual(d.enableDeadlines, [])
 
-        d.restoreAnswers = [.unreachable]
+        d.restoreAnswers = [.unreachable(answered: false)]
         await m.retryRestore { _ in true }
         XCTAssertEqual(m.restoreOutcome, .unreachable)
         XCTAssertEqual(m.phase, .restorePending)
@@ -305,6 +305,37 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .on(.notYet), "found: the backup is on again")
         XCTAssertEqual(d.restoreDeadlines.count, 3)
         XCTAssertEqual(d.abandonCalls, 0)
+    }
+
+    /// "Retry restore" skips the delay between two rescues.
+    func testRetryRestoreIsManual() async {
+        let d = FakeDevice()
+        d.backup = status(pending: true)
+        d.restoreAnswers = [.unreachable(answered: false)]
+        let core = CoreService(device: d, runner: DirectRunner(), isForeground: { true })
+        let m = BackupModel(core: core, owner: { true })
+        await m.load()
+        await m.retryRestore { _ in true }
+        XCTAssertEqual(d.rescues.map(\.manual), [true])
+    }
+
+    func testRetryRestoreSaysItLooksForOtherRelays() async throws {
+        let d = FakeDevice()
+        d.backup = status(pending: true)
+        d.restoreAnswers = [.unreachable(answered: false)]
+        d.rescueDelay = 1
+        let m = BackupModel(core: CoreService(device: d, runner: DirectRunner(), isForeground: { true }), owner: { true })
+        await m.load()
+        let retry = Task { await m.retryRestore { _ in true } }
+        var said = false
+        for _ in 0..<300 where !said {
+            said = m.rescuing
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(said)
+        await retry.value
+        XCTAssertFalse(m.rescuing)
+        XCTAssertEqual(m.restoreOutcome, .unreachable)
     }
 
     /// Reading the backup needs the identity open, and the core does not ask

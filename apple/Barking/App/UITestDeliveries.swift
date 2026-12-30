@@ -47,6 +47,11 @@ import Foundation
 ///   unreachable (the launch sync is still running when a test opens the
 ///   Network tab).
 ///
+/// - `-BarkingUITestRescue relaysSilent|siteUnreachable|offline`: every
+///   sync reaches nobody at once, and the rescue entry that follows observes
+///   this, without contacting anything. One asked for by hand ("Try again")
+///   takes two seconds, so that the search shows. No relay answers a refresh.
+///
 /// - `-BarkingUITestNetwork relays=4,messages=1,sync=3,up`: the Network page
 ///   in a state asked for: so many relays in use, so many messages (the
 ///   first expires in five hours) and packets of the sync that wait, and
@@ -215,6 +220,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     private var fakeRemoved: Set<String> = []
     /// `-BarkingUITestSlowSync`: how long each sync takes, nil for the core's.
     private let slowSync: TimeInterval?
+    /// `-BarkingUITestRescue`: what every rescue observes, nil for the core's.
+    private let rescueResult: RescueResult?
     /// `-BarkingUITestNetwork`.
     private let network: Network?
     /// The core's lock under the slow sync: held for its whole run.
@@ -254,7 +261,8 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
 
     init(device: any DeviceHandle, seed: Seed?, rescued: Bool = false, fakeReceived: Bool,
          reactionState: DeliveryState? = nil,
-         ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil, requests: Bool = false,
+         ephemeral: Bool = false, nodes: Bool = false, slowSync: TimeInterval? = nil,
+         rescueResult: RescueResult? = nil, requests: Bool = false,
          deviceChanged: Bool = false, inviteFailure: BarkingError? = nil, inviteStatus: InviteStatus? = nil,
          inviteLine: InviteLine? = nil, linkedDevices: Int = 0, gifResults: Bool = false, fakeGifs: Bool = false, gifUsage: Bool = false,
          albumSent: Bool = false, removed: Bool = false, leaving: String? = nil, network: Network? = nil,
@@ -275,6 +283,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         self.inviteLineOverride = inviteLine
         self.fakeRequests = requests ? Self.requestFixture() : nil
         self.slowSync = slowSync
+        self.rescueResult = rescueResult
         self.fakeNodes = nodes
         self.ephemeral = ephemeral
         self.reactionState = reactionState
@@ -314,6 +323,15 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         let nodes = arguments.contains("-BarkingUITestNodes")
         let slowSync = arguments.firstIndex(of: "-BarkingUITestSlowSync").map { i -> TimeInterval in
             i + 1 < arguments.count ? TimeInterval(arguments[i + 1]) ?? slowSyncSecs : slowSyncSecs
+        }
+        let rescueResult = arguments.firstIndex(of: "-BarkingUITestRescue").flatMap { i -> RescueResult? in
+            guard i + 1 < arguments.count else { return nil }
+            return switch arguments[i + 1] {
+            case "relaysSilent": .relaysSilent
+            case "siteUnreachable": .siteUnreachable
+            case "offline": .offline
+            default: nil
+            }
         }
         let requests = arguments.contains("-BarkingUITestRequests")
         let deviceChanged = arguments.contains("-BarkingUITestDeviceChanged")
@@ -360,7 +378,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         if leaving == "handover", let me = try? device.myDevices().first(where: \.thisDevice) {
             DevicesModel.keepHandover(by: me.id, to: "iPad", in: .standard)
         }
-        guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || requests
+        guard seeded || removed || leaving != nil || fakeReceived || reactionState != nil || ephemeral || nodes || slowSync != nil || rescueResult != nil || requests
             || deviceChanged || inviteFailure != nil || inviteStatus != nil || inviteLine != nil || linkedDevices > 0
             || gifResults || fakeGifs || gifUsage || albumSent || network != nil || backupErasing != nil || moderationFlags else {
             return device
@@ -368,6 +386,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
         return UITestDeliveries(device: device, seed: seeded ? Seed.load() : nil, rescued: rescued,
                                 fakeReceived: fakeReceived,
                                 reactionState: reactionState, ephemeral: ephemeral, nodes: nodes, slowSync: slowSync,
+                                rescueResult: rescueResult,
                                 requests: requests, deviceChanged: deviceChanged, inviteFailure: inviteFailure,
                                 inviteStatus: inviteStatus, inviteLine: inviteLine, linkedDevices: linkedDevices,
                                 gifResults: gifResults, fakeGifs: fakeGifs, gifUsage: gifUsage,
@@ -877,7 +896,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
             return network?.summary ?? Self.offline
         }
         if let network { return try network.synced() }
-        return seed == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
+        return seed == nil && rescueResult == nil ? try device.sync(deadlineMs: deadlineMs) : Self.offline
     }
     func abandonRestore() throws { try device.abandonRestore() }
     func backupStatus() throws -> BackupStatus {
@@ -904,6 +923,21 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary {
         try device.restoreContacts(deadlineMs: deadlineMs)
     }
+    /// Nothing leaves in the worlds without a network, nor in any UI test
+    /// (`UITestNetwork`): the site of a list is a real one.
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult {
+        if let rescueResult {
+            if manual { Thread.sleep(forTimeInterval: 2) }
+            return rescueResult
+        }
+        guard seed == nil, slowSync == nil, !UITestNetwork.isolated else { return .notTested }
+        return try device.rescueEntry(manual: manual, deadlineMs: deadlineMs)
+    }
+    func stopRescue() { device.stopRescue() }
+    func cancelRescue() { device.cancelRescue() }
+    func relayListWeb() throws -> Bool { try device.relayListWeb() }
+    func setRelayListWeb(on: Bool) throws { try device.setRelayListWeb(on: on) }
+    func relayListUsage() throws -> [RelayListUsage] { try device.relayListUsage() }
     func maintainPrekeys() throws { try device.maintainPrekeys() }
     /// `-BarkingUITestStampPending`: the search never ends, a third of the
     /// way through; each slice takes half a second, as a real one would.
@@ -914,7 +948,7 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary {
         if let network { return try network.synced() }
-        return seed == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
+        return seed == nil && rescueResult == nil ? try device.quickSync(deadlineMs: deadlineMs) : Self.offline
     }
     func nodes() throws -> [NodeInfo] {
         if let network { return try network.read(network.nodes) }
@@ -926,9 +960,14 @@ final class UITestDeliveries: DeviceHandle, @unchecked Sendable {
     }
     /// The node that doesn't match never answers: the screen keeps its cache.
     func refreshNodeInfo(id: String) throws -> NodeDetail {
+        if rescueResult != nil { throw BarkingError.Network(detail: "unreachable") }
         guard fakeNodes || network != nil else { return try device.refreshNodeInfo(id: id) }
         if id == Self.nodeIds[1] { throw BarkingError.Network(detail: "unreachable") }
         return try fakeDetail(id)
+    }
+    func checkAddedNode(id: String) throws -> NodeDetail {
+        guard rescueResult == nil, !fakeNodes, network == nil else { return try refreshNodeInfo(id: id) }
+        return try device.checkAddedNode(id: id)
     }
     func removeNode(id: String) throws {
         guard fakeNodes else { return try device.removeNode(id: id) }

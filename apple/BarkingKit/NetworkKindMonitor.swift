@@ -19,9 +19,12 @@ extension NWPath: NetworkPathTraits {}
 /// extension runs no transfer.
 public protocol NetworkWatching: AnyObject, Sendable {
     /// Gives `device` the network now, and again on each change, after
-    /// which `changed` runs. Returns once the first is given.
-    func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async
+    /// which `changed` runs, true when the phone is back online. Returns
+    /// once the first is given.
+    func start(device: any DeviceHandle, changed: @escaping @Sendable (_ backOnline: Bool) -> Void) async
     func cancel()
+    /// The phone says it has no network. False until it said anything.
+    var isOffline: Bool { get }
 }
 
 /// The app's `NetworkWatching`, over `NWPathMonitor`. Until the first
@@ -37,11 +40,13 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
     private let lock = NSLock()
     private var monitor: NWPathMonitor?
     private var device: (any DeviceHandle)?
-    private var changed: (@Sendable () -> Void)?
+    private var changed: (@Sendable (Bool) -> Void)?
     /// The kind last given to the device (only an online path gives one).
     private var given: NetworkKind?
     /// Whether the last path was online; nil before the first.
     private var online: Bool?
+    /// The last path was `.unsatisfied` (not merely waiting to connect).
+    private var unsatisfied = false
     private var firstGiven: CheckedContinuation<Void, Never>?
     /// `start` returned: what follows is a change.
     private var started = false
@@ -65,7 +70,7 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
         return .cellular
     }
 
-    public func start(device: any DeviceHandle, changed: @escaping @Sendable () -> Void) async {
+    public func start(device: any DeviceHandle, changed: @escaping @Sendable (Bool) -> Void) async {
         let attached = lock.withLock {
             guard !cancelled else { return false }
             self.device = device
@@ -107,21 +112,24 @@ public final class NetworkKindMonitor: NetworkWatching, @unchecked Sendable {
     func receive(_ path: some NetworkPathTraits) {
         let kind = Self.kind(of: path)
         let isOnline = path.status == .satisfied
-        let (device, give, change): ((any DeviceHandle)?, NetworkKind?, (@Sendable () -> Void)?) = lock.withLock {
-            guard !cancelled, self.device != nil else { return (nil, nil, nil) }
+        let (device, give, change, back): ((any DeviceHandle)?, NetworkKind?, (@Sendable (Bool) -> Void)?, Bool) = lock.withLock {
+            guard !cancelled, self.device != nil else { return (nil, nil, nil, false) }
             let cameOnline = isOnline && online == false
             online = isOnline
+            unsatisfied = path.status == .unsatisfied
             var give: NetworkKind?
             if isOnline, kind != given {
                 given = kind
                 give = kind
             }
             let change = started && (give != nil || cameOnline) ? changed : nil
-            return (self.device, give, change)
+            return (self.device, give, change, cameOnline)
         }
         if let give { device?.setNetwork(kind: give) }
-        if let change { change() } else { releaseStart() }
+        if let change { change(back) } else { releaseStart() }
     }
+
+    public var isOffline: Bool { lock.withLock { unsatisfied } }
 
     /// `start` waits for the first path.
     var awaitingFirstPath: Bool { lock.withLock { firstGiven != nil } }

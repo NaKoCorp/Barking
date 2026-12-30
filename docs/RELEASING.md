@@ -149,6 +149,89 @@ The App Store Compliance guard checks every archive and export before it runs, a
 
 A development build gets sandbox APNs tokens. The public push relays serve production only, so they count such a token as `invalid` and never wake that phone. Test notifications with the Ad Hoc export.
 
+## The relay list
+
+A client that no relay answers tries the relays of a list signed with the relay list key. The key is offline and signs by hand. The code is `crates/barking-proto/src/relay_list.rs` (table `SIGNERS`) and `barking relay-list`. The list is a fallback: the built-in `crates/barking-dht/bootstrap.toml` stays the first way in. Neither one protects against censorship or an outage.
+
+The only signer today is NakoCorp, key identifier `2dcec682b77b38f3`. A client that accepts private addresses (tests, a local network) uses no signer, as for the built-in list.
+
+### Create the key (once)
+
+On an offline machine:
+
+    barking keys new relay-list --out relay-list.key
+
+The file is new (the command refuses an existing one) and private (mode 0600). The command prints `keyid=` and `public=`: only the `public=` line leaves the machine. Copy `relay-list.key` onto two offline media, kept in two places. `barking keys public relay-list.key` prints the public lines again. Nothing else holds the key: not CI, not a password manager.
+
+### Sign the first list
+
+Write `relays.txt`, one `id@ip:port` per line (`#` starts a comment, 1 to 32 relays). Put in it only relays whose operator agreed. Then:
+
+    barking relay-list sign --key relay-list.key --relays relays.txt --seq 1 --out list.json
+
+`sign` asks each relay to prove its identity first. If one is silent, it names the line, writes nothing and fails (`--skip-check` signs anyway; do not use it for a published list). It writes a new file, valid 90 days (`--days`, 1 to 90). Check it with the public key:
+
+    barking relay-list verify list.json --key <public hex>
+
+It prints `signer=`, `seq=`, `expires_at=` and `relays=`.
+
+### Publish it
+
+The list lives at `https://www.nakocorp.com/relays/list.json`, in the site's repository (`NaKoCorp/Website`, file `relays/list.json`). Open a pull request there that adds `list.json`, and merge it. Then check the live file:
+
+    barking relay-list verify https://www.nakocorp.com/relays/list.json --key <public hex>
+
+Exit code 0 means the list is online and valid.
+
+### Fill `SIGNERS`
+
+In a pull request here, add to `SIGNERS` in `crates/barking-proto/src/relay_list.rs` one signer: name `NakoCorp`, the 32 bytes of the public key, and the URL (`https://www.nakocorp.com/relays/list.json`). Up to 3 URLs per signer. `the_signer_table_is_sound` checks the table (keys that parse and differ, 1 to 3 `https` URLs each, none repeated). Never put a test key there.
+
+In the same pull request:
+
+- Update the published privacy policy and the App Store privacy answers. From that version on, GitHub, which hosts the site, sees the IP address of a client that no relay answered. Do not release before both are updated.
+- For another site, add it to "Who sees what" in the app (`apple/Barking/Features/Settings/DataMap.swift`), and to its description in `docs/{en,fr}/app/settings.md`.
+
+### Update the relays first
+
+A relay serves the list only if it runs a version that knows the signer. Update the relays before releasing the app, so that they serve the list from the first day. A relay that runs protocol 9 is never asked for a list.
+
+Their config needs no change: leave the `[relay_lists]` section out. Without `urls`, a relay downloads from the URLs built in for every signer. An explicit `urls` replaces them, and a relay that has one would miss the list of a signer added later. If a config must have the section, for a copy you host for example, install the new binary first: an old one refuses a section it does not know and does not start.
+
+### Every month
+
+Sign a new list with `--seq` one above the last one, and publish it as above. A client refuses a number below the last it accepted for that signer, so the number only goes up. Each list is valid 90 days: signing every month leaves room for two missed months.
+
+    barking relay-list sign --key relay-list.key --relays relays.txt --seq <last + 1> --out list-<seq>.json
+
+Check the relays of `relays.txt` first: remove those that left, add those whose operator agreed.
+
+### The weekly watch
+
+`.github/workflows/relay-list.yml` runs every Monday (and by hand, `workflow_dispatch`). It builds the CLI and runs `barking relay-list verify --pinned --expires-within 30`: every URL of `SIGNERS` is fetched and checked against its signer's key, and must stay valid 30 more days. The URLs come from the table, not from the workflow. A red run means the list is missing, refused or close to its end: sign a new one.
+
+### Before each release
+
+Copy the relays of the current signed list into `crates/barking-dht/bootstrap.toml` (keep the ones already there that stay up). The built-in list stays the first way in; the signed list is the second.
+
+### Lost or leaked key
+
+A version that is out keeps its signers for ever: nothing removes a key from it. So the fix is a new version with a new key in `SIGNERS`, and a new list signed with it.
+
+- **Lost key.** The published list stays valid until its date. Nobody can sign the next one, and a client of an old version that no relay answers gets nothing from the web once it expires (the relays also stop serving an expired list). Those clients still have the built-in relays and the ones they know. Sign with a new key, publish, release.
+- **Leaked key.** Whoever holds the key can sign a list that every version with that key accepts, for up to 90 days, and with a high number that makes the real lists refused. Take `list.json` off the site, release a version without that key as fast as you can, and tell people to update. Clients on old versions can be led to relays chosen by someone else, until they update. A relay does not protect them: it checks the same key.
+- **A new key.** Same steps as for the first one, with `--seq 1`: the number is kept per signer, so a new key starts again. Old versions refuse its lists as coming from an unknown key.
+
+### Add a signer
+
+A second signer removes the single point. The conditions:
+
+- it runs a relay on a hosting provider that is not yet represented among the signers;
+- it has a public contact;
+- it re-signs its list before it expires.
+
+Add its name, key and URLs (1 to 3, `https`) to `SIGNERS`, in a pull request; it only takes effect in the next version. With two valid lists or more, a client lets one signer count for 2 of the 3 answers it needs.
+
 ## Protocol 4
 
 The client lifetime of a packet goes from 24 hours to 7 days (`DEFAULT_TTL_SECS`, issue #21). Only a node that speaks protocol 4 accepts such an expiry: the client deposits a 7-day packet on protocol 4 responsibles only, passing over protocol 3 ones, so such a packet lives only on protocol 4 nodes.

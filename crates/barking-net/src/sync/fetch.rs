@@ -75,9 +75,9 @@ where
     /// included for a quick sync). In a full sync, a mailbox served in full
     /// by a protocol 3 node is read from the next responsible too (see
     /// `settled_by_old`). Returns true if every mailbox was fetched in full
-    /// and processed.
+    /// and processed, none on a stand-in while a responsible of it was not
+    /// even dialled.
     pub(super) async fn fetch_stage(&mut self, mailboxes: &[MailboxId], kind: FetchKind) -> bool {
-        let now = self.now;
         // Introductions and verdicts: bounded, no audit.
         let intro = kind != FetchKind::Sessions;
         let slice = if intro {
@@ -89,14 +89,16 @@ where
         let ranked: HashMap<MailboxId, Vec<NodeId>> = mailboxes
             .iter()
             .map(|m| {
-                let ids = self.state.view.responsibles_by_score(m, now);
-                let mut ids = self.state.order_responsibles(ids);
+                let mut ids = self.ranked(m);
                 if kind == FetchKind::Verdict {
                     // Every node that accepted a packet of it must answer,
                     // responsible or not any more (as long as the view can
                     // reach it); stable: those nodes first.
                     for n in self.holders_of(m) {
-                        if !ids.contains(&n) && self.state.view.get(&n).is_some() {
+                        if !ids.contains(&n)
+                            && !self.left_out.contains(&n)
+                            && self.state.view.get(&n).is_some()
+                        {
                             ids.push(n);
                         }
                     }
@@ -267,7 +269,19 @@ where
             let queue = std::mem::take(&mut self.reread_queue);
             self.rereads(queue, slice_end).await;
         }
-        all_processed && mailboxes.iter().all(|m| done.contains(m))
+        all_processed
+            && mailboxes.iter().all(|m| done.contains(m))
+            && !served.iter().any(|(m, by)| self.stood_in(m, by))
+    }
+
+    /// `by` stands in for a responsible of `mailbox` left out, and one of
+    /// those responsibles was not dialled this sync.
+    fn stood_in(&self, mailbox: &MailboxId, by: &NodeId) -> bool {
+        if self.left_out.is_empty() {
+            return false;
+        }
+        let own = self.state.view.responsibles(mailbox, self.now);
+        !own.contains(by) && own.iter().any(|id| !self.dialed.contains(id))
     }
 
     /// Cross-checks, once every primary round is over: each session mailbox

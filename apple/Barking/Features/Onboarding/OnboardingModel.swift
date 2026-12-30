@@ -30,6 +30,27 @@ enum RestoreState: Equatable {
 }
 
 extension RestoreState {
+    /// A restore, telling `rescuing` while its rescue lasts (as the Network
+    /// tab: not at once, so that the text never flashes).
+    @MainActor static func read(from core: CoreService, manual: Bool,
+                                rescuing: @escaping @MainActor (Bool) -> Void) async -> RestoreState? {
+        let changes = await core.changes
+        let watch = Task {
+            for await change in changes where change == .network {
+                let since = await core.rescuingSince
+                if since != nil { try? await Task.sleep(for: NetworkModel.rescueNotice) }
+                let lasts = await core.rescuingSince.map { $0 == since } == true
+                guard !Task.isCancelled else { return }
+                rescuing(lasts)
+            }
+        }
+        defer {
+            watch.cancel()
+            rescuing(false)
+        }
+        return await outcome { try await core.restoreContacts(manual: manual) }
+    }
+
     /// What a restore call came to (R42, R44); nil when no restore is
     /// pending (`NotFound`): nothing to explain. The others leave the restore
     /// pending in the core: retrying works. `NotAdmin`: a device that waits
@@ -148,6 +169,8 @@ final class OnboardingModel {
     /// The recovered identity, kept while the restore screen is up: the app
     /// is not ready before the screen is done.
     private(set) var restoredCore: CoreService?
+    /// No relay answered the search: others are looked for.
+    private(set) var rescuing = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -362,7 +385,7 @@ final class OnboardingModel {
             self.path.append(.restoreResult)
         }
         defer { slow.cancel() }
-        restoreState = await readBackup(core)
+        restoreState = await readBackup(core, manual: false)
         let shown = restoreState != nil
         if shown, path.last != .restoreResult { path.append(.restoreResult) }
         return shown
@@ -375,16 +398,17 @@ final class OnboardingModel {
         guard let core = restoredCore, restoreState != .searching else { return restoreState != nil }
         let before = restoreState
         restoreState = .searching
-        restoreState = await readBackup(core) ?? before
+        restoreState = await readBackup(core, manual: true) ?? before
         return restoreState != nil
     }
 
     /// Nil when no restore is pending; `locked` when the identity stayed closed.
-    private func readBackup(_ core: CoreService) async -> RestoreState? {
+    /// `manual`: the user asked again.
+    private func readBackup(_ core: CoreService, manual: Bool) async -> RestoreState? {
         var answer: RestoreState?
         repeat {
             guard await openIfClosed(core) else { return .locked }
-            answer = await RestoreState.outcome { try await core.restoreContacts() }
+            answer = await RestoreState.read(from: core, manual: manual) { [weak self] in self?.rescuing = $0 }
             // Closed just before the read: once open, it is asked again.
         } while answer == .locked && closed
         // Refused at the lock step: "Try again" asks for the identity.

@@ -41,7 +41,7 @@ The script is given to a new server as its cloud-init user data, and runs once, 
 
 If a step fails, or if the services are not healthy at the end, the machine turns itself off instead of staying half locked. During the first start, the provider's SSH server and accounts still work until the script stops the first, then locks the second.
 
-The firewall does not filter what goes out. A hosted machine contacts the address it reports to, Debian's package servers, time servers, DNS resolvers, and nakocorp.com for the [moderation bulletin](configuration.md#moderation). During the installation, it also downloads the three programs from GitHub. As any node does, its node also contacts the [push relays](push.md) and the gates that apps ask it to reach.
+The firewall does not filter what goes out. A hosted machine contacts the address it reports to, Debian's package servers, time servers, DNS resolvers, and nakocorp.com for the [moderation bulletin](configuration.md#moderation) and, once the version trusts a signer, the [signed relay list](configuration.md#relay_lists). During the installation, it also downloads the three programs from GitHub. As any node does, its node also contacts the [push relays](push.md) and the gates that apps ask it to reach.
 
 ## What a report holds
 

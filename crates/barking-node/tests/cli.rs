@@ -151,14 +151,14 @@ impl Drop for Running {
 
 /// The node fetches no bulletin: by default it would fetch NakoCorp's live
 /// one, and a closed bulletin (`"open": false`) makes it refuse the test's
-/// deposits, which carry no admission token.
+/// deposits, which carry no admission token. Nor does it fetch a relay list.
 fn write_config(dir: &Path, data: &Path, listen: &[SocketAddr]) -> std::path::PathBuf {
     let listen: Vec<String> = listen.iter().map(|a| format!("\"{a}\"")).collect();
     let cfg = dir.join("node.toml");
     fs::write(
         &cfg,
         format!(
-            "listen = [{}]\ndata_dir = \"{}\"\npow_bits = 8\nlog_interval_secs = 1\n\n[moderation]\nbulletin_url = \"\"\n",
+            "listen = [{}]\ndata_dir = \"{}\"\npow_bits = 8\nlog_interval_secs = 1\n\n[moderation]\nbulletin_url = \"\"\n\n[relay_lists]\nurls = []\n",
             listen.join(", "),
             data.display()
         ),

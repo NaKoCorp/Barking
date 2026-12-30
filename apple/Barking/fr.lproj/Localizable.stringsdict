@@ -946,6 +946,22 @@
 			<string>%5$lld éléments affichés</string>
 		</dict>
 	</dict>
+	<key>Relay list: site contacted %lld times</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>Liste de relais : site contacté %#@n@</string>
+		<key>n</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lld</string>
+			<key>one</key>
+			<string>%lld fois</string>
+			<key>other</key>
+			<string>%lld fois</string>
+		</dict>
+	</dict>
 	<key>%lld nodes</key>
 	<dict>
 		<key>NSStringLocalizedFormatKey</key>

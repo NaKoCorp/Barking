@@ -13,6 +13,10 @@ struct NetworkView: View {
     /// The add sheet's camera, and what it last read when not a relay.
     @State private var scanning = false
     @State private var notARelay = false
+    /// The scan offered when the relays are silent, and what it read: asked
+    /// about once its sheet has closed.
+    @State private var scanningRelay = false
+    @State private var scannedRelay: AppRouter.RelayLink?
     /// A relay from a shared link, waiting for "Add".
     @State private var confirming: AppRouter.RelayLink?
     /// A relay shown as a QR code, for another phone to scan.
@@ -31,33 +35,51 @@ struct NetworkView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // A message whose lifetime ends goes from here and from the card, on the minute.
-                    TimelineView(.everyMinute) { context in
-                        NetworkSkyView(sky: model.sky(waiting: model.queue, at: context.date), gap: Space.s3)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        // A message whose lifetime ends goes from here and from the card, on the minute.
+                        TimelineView(.everyMinute) { context in
+                            NetworkSkyView(sky: model.sky(waiting: model.queue, at: context.date), gap: Space.s3)
+                        }
+                        stateBlock
+                        if let trouble = model.notice { troubleBanner(trouble).padding(.top, Space.s3) }
+                        if model.offersScan {
+                            SecondaryButton("Scan a relay QR code") { scanningRelay = true }
+                                .accessibilityIdentifier("network.scan")
+                                .padding(.top, Space.s3)
+                        }
+                        queueCard.padding(.top, Space.s4)
+                        if showsRelays { relaysCard.padding(.top, Space.s3) }
+                        // A quiet line under the card (§7.1).
+                        if !model.inUse.isEmpty {
+                            Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
+                                .font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, Space.s3)
+                        }
+                        WhoSeesWhatLink(core: core, point: .relays, identifier: "network.who")
+                        listWebSwitch.padding(.top, Space.s2)
+                        if hasDetails { detailsCard.padding(.top, Space.s4) }
                     }
-                    stateBlock
-                    queueCard.padding(.top, Space.s4)
-                    if showsRelays { relaysCard.padding(.top, Space.s3) }
-                    // A quiet line under the card (§7.1).
-                    if !model.inUse.isEmpty {
-                        Text("Relays keep your sealed messages until your contacts pick them up. Tap a relay to see who hosts it and how it behaves.")
-                            .font(.bBodySmall).foregroundStyle(Color.fgMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, Space.s3)
-                    }
-                    WhoSeesWhatLink(core: core, point: .relays, identifier: "network.who")
-                    if hasDetails { detailsCard.padding(.top, Space.s2) }
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.vertical, Space.s2)
                 }
-                .padding(.horizontal, Space.gutter)
-                .padding(.vertical, Space.s2)
+                // The relay may have been scanned from the top of the screen.
+                .onChange(of: model.checkingRelay) { _, checking in
+                    if checking { proxy.scrollTo(Self.addId, anchor: .center) }
+                }
             }
             .contentMargins(.bottom, 96, for: .scrollContent)
             .background(Color.surface)
             .navigationTitle(Text("Network"))
             .refreshable { await model.syncNow() }
             .sheet(isPresented: $adding, onDismiss: { scanning = false; notARelay = false }) { addSheet }
+            .sheet(isPresented: $scanningRelay, onDismiss: {
+                notARelay = false
+                confirming = scannedRelay ?? confirming
+                scannedRelay = nil
+            }) { scanSheet }
             .sheet(item: $sharing) { r in RelayCodeSheet(relay: r) { sharing = nil } }
             .navigationDestination(for: NetworkRoute.self) { route in
                 switch route {
@@ -89,8 +111,11 @@ struct NetworkView: View {
         .onChange(of: router.pendingRelayLink, initial: true) { _, link in
             guard link != nil, let r = router.takePendingRelayLink() else { return }
             adding = false
+            scanningRelay = false
             confirming = r
         }
+        .onChange(of: model.notice) { _, trouble in say(trouble?.text(bundle: .strings(for: locale), locale: locale)) }
+        .onChange(of: model.addCheck) { _, check in say(check?.text(bundle: .strings(for: locale), locale: locale)) }
         .task {
             // Subscribed before the opening sync, so that none of its changes is missed.
             let changes = await core.changes
@@ -143,7 +168,7 @@ struct NetworkView: View {
             }
             // Out of date, it still applies: said here, not in the details.
             if model.moderation?.stale == true { bulletin(Color.warnFg) }
-            if state == .noRelay {
+            if model.hasNoRelay {
                 VStack(spacing: Space.s3) {
                     PrimaryButton("Add a relay", identifier: "network.add") { adding = true }
                     if model.showsReset {
@@ -155,6 +180,21 @@ struct NetworkView: View {
                 .padding(.top, Space.s2)
             }
         }
+    }
+
+    /// Said to VoiceOver too: it comes long after the tap, or without one.
+    private func say(_ text: String?) {
+        if let text { model.announce(text) }
+    }
+
+    /// Why no relay answers, and another try.
+    private func troubleBanner(_ trouble: NetworkModel.Trouble) -> some View {
+        Banner(kind: .warning, verbatim: trouble.text(bundle: .strings(for: locale), locale: locale),
+               action: trouble == .offline ? nil : Banner.Action(label: "Try again", hint: "Syncs again") {
+                   guard !model.syncing else { return }
+                   Task { await model.syncAndSay(locale: locale) }
+               })
+            .accessibilityIdentifier("network.trouble")
     }
 
     private static var stateFont: Font { BarkingFont.mono(.title3, size: 18, weight: .semibold) }
@@ -295,7 +335,7 @@ struct NetworkView: View {
 
     /// Without a relay, the buttons are above: the card is left with what
     /// else there is to open.
-    private var showsRelays: Bool { model.state != .noRelay || model.blockedCount > 0 || model.loadFailed }
+    private var showsRelays: Bool { !model.hasNoRelay || model.blockedCount > 0 || model.loadFailed }
 
     /// The nodes in use (§7.1), then the rest and the blocked ones behind
     /// a row each, "+ Add a relay" and, once a default node was removed,
@@ -351,14 +391,18 @@ struct NetworkView: View {
                                      identifier: "network.blocked")
                     }
                 }
-                if model.state != .noRelay {
+                if !model.hasNoRelay {
                     separator
-                    TextLink("+ Add a relay") { adding = true }
-                    if model.showsReset {
-                        TextLink("Restore the default nodes") { confirmingReset = true }
-                            .accessibilityIdentifier("network.reset")
+                    VStack(alignment: .leading, spacing: 0) {
+                        addedRelayLine
+                        TextLink("+ Add a relay") { adding = true }
+                        if model.showsReset {
+                            TextLink("Restore the default nodes") { confirmingReset = true }
+                                .accessibilityIdentifier("network.reset")
+                        }
+                        resetFailure
                     }
-                    resetFailure
+                    .id(Self.addId)
                 }
             }
             // The links are 44 pt high.
@@ -370,6 +414,57 @@ struct NetworkView: View {
         if let e = model.resetError {
             Text(verbatim: e).font(.bBodySmall).foregroundStyle(Color.danger)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private static let addId = "network.add"
+
+    /// "Backup relay list", then what it does and who sees it.
+    private var listWebSwitch: some View {
+        // Verbatim: a localized key would turn the address into a link.
+        let text = Text(verbatim: NetworkModel.listWebText(bundle: .strings(for: locale), locale: locale))
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            FormCard {
+                Toggle(isOn: Binding(get: { model.listWeb ?? true }, set: { model.setListWeb($0) })) {
+                    Text("Backup relay list").font(.bBody.weight(.semibold)).foregroundStyle(Color.fg)
+                }
+                .tint(Color.toggleOn)
+                .disabled(model.listWeb == nil)
+                .padding(.horizontal, FormRowMetrics.inset)
+                .frame(minHeight: FormRowMetrics.minHeight(hasSubtitle: false))
+                .accessibilityIdentifier("network.listWeb")
+                .accessibilityHint(text)
+            }
+            if model.listWebNotSaved {
+                Banner(kind: .danger, title: "Not saved. Try again.")
+            }
+            text.font(.bBodySmall).foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Space.s1)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// The relay just added: being asked, then whether it answers.
+    @ViewBuilder private var addedRelayLine: some View {
+        if model.checkingRelay {
+            HStack(spacing: Space.s2) {
+                ProgressView()
+                Text("Checking…").font(.bBody).foregroundStyle(Color.fgMuted)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("network.checking")
+            .padding(.top, Space.s2)
+        } else if let check = model.addCheck, let text = check.text(bundle: .strings(for: locale), locale: locale) {
+            Group {
+                if check == .nobodyAnswers {
+                    Banner(kind: .warning, verbatim: text)
+                } else {
+                    StatusDot(check == .answers ? .ok : .waiting, verbatim: text)
+                }
+            }
+            .accessibilityIdentifier("network.addCheck")
+            .padding(.top, Space.s2)
         }
     }
 
@@ -429,9 +524,7 @@ struct NetworkView: View {
     /// A relay from a link, once confirmed. If it fails, the add sheet opens
     /// with the relay filled in and the error under it.
     private func addLinked(_ r: AppRouter.RelayLink) async {
-        if await model.addRelay(id: r.id, addr: r.addr) {
-            Haptic.success.play()
-        } else {
+        if await model.addAndCheck(id: r.id, addr: r.addr, kept: { Haptic.success.play() }) == .refused {
             relayId = r.id; relayAddr = r.addr
             adding = true
         }
@@ -444,6 +537,38 @@ struct NetworkView: View {
         relayId = r.id; relayAddr = r.addr
         notARelay = false
         scanning = false
+        Haptic.success.play()
+    }
+
+    /// The scan from the relays' trouble: straight to "Add this relay?",
+    /// without the form.
+    private var scanSheet: some View {
+        NavigationStack {
+            Group {
+                ScannerView(onBytes: { ask($0, $1) }, onText: { ask(nil, $0) },
+                            unavailable: "The camera is not available. Paste the relay link instead.")
+                if notARelay {
+                    Text("This is not a Barking relay code").font(.bBodySmall).foregroundStyle(Color.danger)
+                }
+                SecondaryButton("Paste a relay link") { ask(nil, UIPasteboard.general.string) }
+                    .accessibilityIdentifier("relay.paste")
+            }
+            .barkingScreen()
+            .navigationTitle(Text("Add a relay"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanningRelay = false } }
+            }
+        }
+        .presentationBackground(Color.surface)
+    }
+
+    private func ask(_ data: Data?, _ text: String?) {
+        guard let r = NetworkModel.scannedRelay(data, text: text) else { notARelay = true; return }
+        // The camera reads on until the sheet is gone.
+        guard scannedRelay == nil else { return }
+        scannedRelay = AppRouter.RelayLink(id: r.id, addr: r.addr)
+        scanningRelay = false
         Haptic.success.play()
     }
 
@@ -480,7 +605,7 @@ struct NetworkView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { adding = false } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { Task { if await model.addRelay(id: relayId, addr: relayAddr) { adding = false } } }
+                    Button("Add") { Task { _ = await model.addAndCheck(id: relayId, addr: relayAddr, kept: { adding = false }) } }
                 }
             }
         }

@@ -228,10 +228,16 @@ Writes every packet still in the send queue (waiting for its receipt or to be se
 ### barking sync
 
 ```text
-barking sync
+barking sync [--no-web-list]
 ```
 
-Renews this device's keys when due (every 7 days) and destroys retired ones, then deposits the pending packets on relays, fetches your mailboxes and processes what was received, and queues the key updates due for your contacts and devices. At most 3 minutes. See [Messages](messages.md#sync-with-relays).
+Renews this device's keys when due (every 7 days) and destroys retired ones, then deposits the pending packets on relays, fetches your mailboxes and processes what was received, and queues the key updates due for your contacts and devices. At most 3 minutes. If no relay answers, tries the relays of the signed relay lists for up to 20 seconds, then syncs once more if one answered. See [Messages](messages.md#sync-with-relays).
+
+| Option | Description |
+|---|---|
+| `--no-web-list` | For this run, does not download the signed list from its website when no relay answers. A list already received is still used. |
+
+The host of the site, GitHub, sees your IP address when the list is downloaded: only when no relay answers, at most every 6 hours after a valid list and every 15 minutes after a failure. See [Security](../security/index.md#the-signed-relay-list).
 
 ### barking log
 
@@ -354,7 +360,7 @@ These commands create the keys NakoCorp uses for moderation. They need no identi
 ### barking keys new
 
 ```text
-barking keys new <moderation|bulletin|reserve> --out <FILE>
+barking keys new <moderation|bulletin|reserve|relay-list> --out <FILE>
 ```
 
 Creates a key pair, writes its private half to `<FILE>` (one line, permissions `0600`) and prints its public half. An existing file is never overwritten: `<FILE> already exists`.
@@ -364,6 +370,7 @@ Creates a key pair, writes its private half to `<FILE>` (one line, permissions `
 | `moderation` | Hybrid X25519 + ML-KEM-768 key that report files are sealed to. | 1,216 bytes |
 | `bulletin` | Ed25519 key that signs the moderation bulletin at each deployment of the site. | 32 bytes |
 | `reserve` | Ed25519 key kept offline. It only signs a bulletin that retires the bulletin key. | 32 bytes |
+| `relay-list` | Ed25519 key kept offline that signs the list of relays. | 32 bytes |
 
 The public half is printed as two lines:
 
@@ -378,7 +385,7 @@ public=<the public key in hexadecimal>
 barking keys public <FILE>
 ```
 
-Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin or reserve key file`.
+Prints the two lines of `keys new` again from a private key file. Any other file: `Not a moderation, bulletin, reserve or relay list key file`.
 
 ### barking bulletin verify
 
@@ -400,6 +407,35 @@ barking bulletin sign-reserve --key <FILE> --payload <FILE> --out <FILE>
 ```
 
 Signs a bulletin by hand with the reserve key, after the bulletin key was compromised. `<FILE>` after `--payload` holds the JSON to sign; its `retired_keys` must name at least one key, otherwise the reserve key does not sign: `The reserve key only signs a bulletin that retires a key`. An existing output file is never overwritten.
+
+### barking relay-list sign
+
+```text
+barking relay-list sign --key <FILE> --relays <TXT> --seq <N> --out <FILE> [--days <DAYS>] [--skip-check]
+```
+
+Signs the list of relays with the relay list key and writes the list file. `<TXT>` holds one `id@ip:port` per line; `#` starts a comment. Each relay is asked to prove its identity first: one that does not answer is named by its line (`line 2`), never by its address, and nothing is written. An existing output file is never overwritten.
+
+| Option | Effect |
+|---|---|
+| `--seq <N>` | The number of the list. Clients refuse a list numbered below the last one they accepted. |
+| `--days <DAYS>` | Validity, from 1 to 90 (default 90). |
+| `--skip-check` | Signs without asking the relays to answer. |
+
+### barking relay-list verify
+
+```text
+barking relay-list verify <FILE|URL> [--key <HEX>]... [--expires-within <DAYS>]
+barking relay-list verify --pinned [--expires-within <DAYS>]
+```
+
+Checks a relay list, from a file or an `https://` address, and prints its signer (`signer=`), its number (`seq=`), its expiry (`expires_at=`) and its number of relays (`relays=`). A refused list prints the reason: `Relay list refused: …`.
+
+| Option | Effect |
+|---|---|
+| `--key <HEX>` | A trusted public key (64 hexadecimal characters), instead of the signers built into Barking. Repeatable. |
+| `--pinned` | Checks the list at every address of every signer built into Barking, each against that signer's own key. Prints the number of signers (`signers=`), then each address (`url=`), and fails if one check fails. Without a built-in signer, as in this version, it prints `signers=0` and succeeds. |
+| `--expires-within <DAYS>` | Fails when the list expires within this many days. |
 
 ### barking gate-keys
 

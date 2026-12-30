@@ -15,9 +15,12 @@ const SEQ: u64 = NOW - 3_600;
 /// A date at which the small seqs of the verdict tests are all recent.
 const SMALL_NOW: u64 = 1_000;
 
-/// `verdict` at `SMALL_NOW`.
+/// Not concluded, by nodes that answered.
+const UNREACHABLE: SlotLookup = SlotLookup::Unreachable { answered: true };
+
+/// `verdict` at `SMALL_NOW`, some node having answered.
 fn judge(answers: Vec<NodeAnswer>) -> SlotLookup {
-    verdict(answers, SMALL_NOW)
+    verdict(answers, true, SMALL_NOW)
 }
 
 /// The backup owner's signing key of these tests.
@@ -217,7 +220,7 @@ fn restore_verdict_needs_the_five_closest_and_three_not_found() {
     // found before).
     assert_eq!(
         judge(vec![NotFound, NotFound, NotFound, candidate(1), Failed]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     let found = judge(vec![NotFound, NotFound, NotFound, candidate(1), NotFound]);
     assert!(
@@ -229,7 +232,7 @@ fn restore_verdict_needs_the_five_closest_and_three_not_found() {
         SlotLookup::NoBackup
     );
     let mut five = vec![NotFound, NotFound, NotFound, Served(1), NotFound];
-    assert_eq!(judge(five.clone()), SlotLookup::Unreachable);
+    assert_eq!(judge(five.clone()), UNREACHABLE);
     five[3] = NotFound;
     five.extend(vec![Failed; 5]);
     assert_eq!(judge(five), SlotLookup::NoBackup);
@@ -237,33 +240,30 @@ fn restore_verdict_needs_the_five_closest_and_three_not_found() {
     // backup, so never no backup.
     assert_eq!(
         judge(vec![NotFound, NotFound, NotFound, Failed]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     assert_eq!(
         judge(vec![NotFound, NotFound, NotFound, NotFound, Failed]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // Fewer than 5 nodes read: the 5 closest did not all answer.
-    assert_eq!(
-        judge(vec![NotFound, NotFound, NotFound]),
-        SlotLookup::Unreachable
-    );
-    assert_eq!(judge(Vec::new()), SlotLookup::Unreachable);
+    assert_eq!(judge(vec![NotFound, NotFound, NotFound]), UNREACHABLE);
+    assert_eq!(judge(Vec::new()), UNREACHABLE);
     // Ruling R32: the 5 closest unreachable, the 5 farther (which never
     // held the slot) all `NotFound`: not a verdict of no backup.
     let mut far = vec![Failed; 5];
     far.extend(vec![NotFound; 5]);
-    assert_eq!(judge(far), SlotLookup::Unreachable);
+    assert_eq!(judge(far), UNREACHABLE);
     // 3 `NotFound` among the 5 closest, 2 failed: unreachable (R56; this
     // gave no backup before).
     let mut three = vec![Failed, NotFound, NotFound, Failed, NotFound];
     three.extend(vec![Failed; 5]);
-    assert_eq!(judge(three), SlotLookup::Unreachable);
+    assert_eq!(judge(three), UNREACHABLE);
     // M2: 3 nodes read only, 2 of them serving it whole: unreachable (this
     // was found before).
     assert_eq!(
         judge(vec![candidate(1), Served(1), candidate(1)]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
 }
 
@@ -282,9 +282,9 @@ fn restore_verdict_never_rolls_back_to_an_older_seq_one_node_kept() {
     // The 4 holders of seq 20 are down; one node keeps seq 10.
     let mut rollback = vec![Failed, Failed, candidate(10), Failed, Failed];
     rollback.extend(vec![NotFound; 5]);
-    assert_eq!(judge(rollback), SlotLookup::Unreachable);
+    assert_eq!(judge(rollback), UNREACHABLE);
     // A small or eclipsed view: the only node read keeps seq 10.
-    assert_eq!(judge(vec![candidate(10)]), SlotLookup::Unreachable);
+    assert_eq!(judge(vec![candidate(10)]), UNREACHABLE);
     // The holders of seq 20 cut mid-read (part 0 only): the older whole
     // seq is not found, even with every close node answering.
     let cut = vec![
@@ -294,7 +294,7 @@ fn restore_verdict_never_rolls_back_to_an_older_seq_one_node_kept() {
         Served(20),
         NotFound,
     ];
-    assert_eq!(judge(cut), SlotLookup::Unreachable);
+    assert_eq!(judge(cut), UNREACHABLE);
     // 3 nodes agreeing on the highest seq: found, close failures or not,
     // and the lower seqs are left out.
     let mut agree = vec![Failed, candidate(20), Failed, candidate(20), candidate(10)];
@@ -318,7 +318,7 @@ fn restore_verdict_never_rolls_back_to_an_older_seq_one_node_kept() {
             NotFound,
             NotFound
         ]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // Every close node answered: the highest seq only.
     assert_eq!(
@@ -353,13 +353,14 @@ fn restore_verdict_drops_seqs_older_than_the_retention() {
     let ancient = oldest - 1;
     // Served whole by every close node: still nothing.
     assert_eq!(
-        verdict(vec![candidate(ancient); 5], now),
+        verdict(vec![candidate(ancient); 5], true, now),
         SlotLookup::NoBackup
     );
     // In part, or as a tombstone: nothing either.
     assert_eq!(
         verdict(
             vec![Served(ancient), NotFound, NotFound, NotFound, NotFound],
+            true,
             now
         ),
         SlotLookup::NoBackup
@@ -367,6 +368,7 @@ fn restore_verdict_drops_seqs_older_than_the_retention() {
     assert_eq!(
         verdict(
             vec![Deleted(ancient), NotFound, NotFound, NotFound, NotFound],
+            true,
             now
         ),
         SlotLookup::NoBackup
@@ -380,7 +382,7 @@ fn restore_verdict_drops_seqs_older_than_the_retention() {
         NotFound,
     ];
     assert_eq!(
-        verdict(mixed, now),
+        verdict(mixed, true, now),
         SlotLookup::Found(vec![
             SlotCandidate {
                 seq: oldest,
@@ -423,14 +425,11 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     );
     // R59: a close node failed: it may hold a newer write the deletion
     // does not cover, so never no backup.
-    assert_eq!(judge(vec![Failed, Deleted(9)]), SlotLookup::Unreachable);
+    assert_eq!(judge(vec![Failed, Deleted(9)]), UNREACHABLE);
     // M3: a small or eclipsed view, every node read answering: a stale or
     // replayed tombstone there is no erase (this was no backup before).
-    assert_eq!(judge(vec![Deleted(9), Deleted(9)]), SlotLookup::Unreachable);
-    assert_eq!(
-        judge(vec![Deleted(9), Served(9), NotFound]),
-        SlotLookup::Unreachable
-    );
+    assert_eq!(judge(vec![Deleted(9), Deleted(9)]), UNREACHABLE);
+    assert_eq!(judge(vec![Deleted(9), Served(9), NotFound]), UNREACHABLE);
     assert_eq!(
         judge(vec![Deleted(9), Served(9), NotFound, NotFound, NotFound]),
         SlotLookup::NoBackup
@@ -445,7 +444,7 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
             candidate(5),
             candidate(5)
         ]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // The tombstones on farther nodes, the 5 closest holding nothing (newer
     // nodes joined them): the erase stands.
@@ -456,7 +455,7 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     // and only as M2 allows (a close node failed: 3 must agree).
     assert_eq!(
         judge(vec![Deleted(9), candidate(12), candidate(5), Failed]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     let after = judge(vec![
         Deleted(9),
@@ -479,12 +478,12 @@ fn restore_verdict_takes_a_signed_deletion_as_an_erase() {
     // of the newer write time out: unreachable, never no backup.
     assert_eq!(
         judge(vec![Deleted(9), Failed, Failed, Failed, Failed]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // A newer seq served in part only: not an erase, not found either.
     assert_eq!(
         judge(vec![Deleted(9), Served(12), NotFound, NotFound, NotFound]),
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
 }
 
@@ -532,6 +531,10 @@ struct SlotNet {
     records: HashMap<NodeId, NodeRecord>,
     /// Unreachable nodes.
     down: HashSet<NodeId>,
+    /// Nodes that refuse every connection (rate limit).
+    refusing: HashSet<NodeId>,
+    /// Nodes that answer a ping even when `down`.
+    ping_only: HashSet<NodeId>,
     /// Nodes that refuse every write (`NodeFull`).
     full: HashSet<NodeId>,
     /// Nodes whose read fails after part 0.
@@ -577,7 +580,7 @@ impl SlotNet {
 impl Dialer for SlotNet {
     async fn ping(&self, id: NodeId, _addrs: &[SocketAddr]) -> Result<NodeRecord, DialError> {
         match self.records.get(&id) {
-            Some(r) if self.up(&id) => Ok(r.clone()),
+            Some(r) if self.up(&id) || self.ping_only.contains(&id) => Ok(r.clone()),
             _ => Err(DialError::Unreachable),
         }
     }
@@ -603,7 +606,9 @@ impl Connector for SlotNet {
         if self.slow.contains(&id) {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        if self.up(&id) {
+        if self.refusing.contains(&id) {
+            Err(DialError::Refused(ErrorReason::RateLimited))
+        } else if self.up(&id) {
             Ok(id)
         } else {
             Err(DialError::Unreachable)
@@ -942,13 +947,42 @@ async fn restore_tells_no_backup_from_unreachable() {
     net.cut_after_first.insert(r[0]);
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     net.down = net.records.keys().copied().collect();
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        SlotLookup::Unreachable { answered: false }
     );
+}
+
+/// Any answer says that the network works: a refusal, or that of a node of
+/// the bootstrap, even when no node of the slot can then be reached.
+#[tokio::test]
+async fn an_unreachable_restore_says_whether_a_node_answered() {
+    let mut net = SlotNet::new();
+    let (_dir, mut core) = core_with_view(&net);
+    net.down = net.records.keys().copied().collect();
+    net.refusing.insert(id_of(3));
+    let read = read_slot(&mut core, &net, owner(), opts()).await;
+    assert_eq!(read, UNREACHABLE);
+
+    // A recovered device: an empty view, and one built-in node, that
+    // answers the bootstrap's ping then no more.
+    let (_dir, mut core) = subject(NOW);
+    net.refusing.clear();
+    let builtin = || SlotOptions {
+        builtin: vec![BootstrapEntry {
+            id: id_of(0),
+            addr: SocketAddr::V4(addr(1, 1, 1)),
+        }],
+        ..opts()
+    };
+    let read = read_slot(&mut core, &net, owner(), builtin()).await;
+    assert_eq!(read, SlotLookup::Unreachable { answered: false });
+    net.ping_only.insert(id_of(0));
+    let read = read_slot(&mut core, &net, owner(), builtin()).await;
+    assert_eq!(read, UNREACHABLE);
 }
 
 /// R56: a holder among the 5 closest timing out, the others answering
@@ -965,7 +999,7 @@ async fn restore_with_one_close_node_down_is_unreachable() {
     net.down.insert(r[4]);
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
 }
 
@@ -988,7 +1022,7 @@ async fn restore_drops_a_forged_candidate() {
     net.held.lock().unwrap().retain(|id, _| *id == r[0]);
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
 }
 
@@ -1019,7 +1053,7 @@ async fn restore_after_a_partial_erase_finds_no_backup() {
     }
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
 }
 
@@ -1036,7 +1070,7 @@ async fn restore_with_the_holders_down_is_unreachable() {
     net.down.extend(holders.iter().copied());
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // Back up: found.
     net.down.clear();
@@ -1072,7 +1106,7 @@ async fn restore_with_an_old_deletion_and_the_new_holders_down_is_unreachable() 
     net.down.extend(r[1..].iter().copied());
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     // The new holders back: the newer write is found above the deletion.
     net.down.clear();
@@ -1171,7 +1205,7 @@ async fn restore_with_a_replayed_tombstone_on_a_small_view_is_unreachable() {
     let (_dir2, mut small) = core_with_view(&small_net);
     assert_eq!(
         read_slot(&mut small, &small_net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     assert!(matches!(
         read_slot(&mut full, &net, owner(), opts()).await,
@@ -1342,7 +1376,7 @@ async fn restore_with_one_older_node_reachable_is_unreachable() {
     net.down.extend(r[..4].iter().copied());
     assert_eq!(
         read_slot(&mut core, &net, owner(), opts()).await,
-        SlotLookup::Unreachable
+        UNREACHABLE
     );
     net.down.clear();
     let found = read_slot(&mut core, &net, owner(), opts()).await;

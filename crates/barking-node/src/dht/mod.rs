@@ -385,7 +385,8 @@ impl Dht {
             | Request::DeleteChunks { .. }
             | Request::Issue { .. }
             | Request::GateKeys
-            | Request::Bulletin { .. } => err(ErrorReason::Malformed),
+            | Request::Bulletin { .. }
+            | Request::RelayList { .. } => err(ErrorReason::Malformed),
         }
     }
 

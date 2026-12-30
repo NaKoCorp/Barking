@@ -46,6 +46,8 @@ final class BackupModel {
     private(set) var status: BackupStatus?
     /// A call is running: the buttons wait.
     private(set) var busy = false
+    /// No relay answered "Retry restore": others are looked for.
+    private(set) var rescuing = false
     /// Face ID or the passcode is up: a second tap asks nothing more.
     private var asking = false
     /// The last status read failed and none is known: the screen offers a retry.
@@ -194,7 +196,7 @@ final class BackupModel {
         defer { busy = false }
         let core = self.core
         guard await open(core) else { return }
-        let outcome = await RestoreState.outcome { try await core.restoreContacts() }
+        let outcome = await RestoreState.read(from: core, manual: true) { [weak self] in self?.rescuing = $0 }
         // Closed again as the reading started (the app was left): no answer.
         if outcome != .locked { restoreOutcome = outcome }
         await load()

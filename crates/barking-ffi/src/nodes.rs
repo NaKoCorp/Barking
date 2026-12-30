@@ -12,7 +12,7 @@
 //! `dismissed_defaults_count`, `usable_nodes_if_blocked`) do not wait for a
 //! sync of this process: they join its lock (`Device::with_core_read`), so
 //! the screen shows the nodes it knows while the sync runs.
-//! `refresh_node_info` takes it the same way as the writes, twice and briefly: once to
+//! `refresh_node_info` and `check_added_node` take it the same way as the writes, twice and briefly: once to
 //! read what the dial needs, once to save what came back. The dial itself
 //! (up to some 40 s against dead addresses) runs without it, so that it
 //! never holds up the notification extension or the other calls.
@@ -26,6 +26,7 @@ use barking_core::Core;
 use barking_core::transparency::TransparencyEvent;
 use barking_net::discover::DIAL_TIMEOUT;
 use barking_net::geo::{IpDb, OriginVerdict, UnverifiableReason, verdict};
+use barking_net::meet::{Met, meet};
 use barking_net::push::{BoxSubs, PushConfig, PushState};
 use barking_net::state::CachedInfo;
 use barking_net::sync::short_id;
@@ -559,6 +560,8 @@ struct Exchange {
     rtt: Vec<std::time::Duration>,
     /// The address the pinned connection reached (`CachedInfo::observed`).
     observed: Option<IpAddr>,
+    /// What it taught, for `check_added_node`.
+    met: Option<Met>,
 }
 
 /// What `refresh_node_info` reads under the lock before dialling.
@@ -567,23 +570,24 @@ struct DialPlan {
     /// The push relay to ask about, only to a node holding one of my
     /// subscriptions.
     relay: Option<NodeId>,
+    /// Never dialled: blocked, or defaults the user removed.
+    skip: HashSet<NodeId>,
 }
 
-/// Connects to `id` at `addrs` (the sync's dialer) and asks its report,
-/// about `relay` when push is on.
-async fn exchange(
-    id: NodeId,
-    addrs: &[SocketAddr],
-    relay: Option<NodeId>,
-) -> Result<Exchange, BarkingError> {
+/// Connects to `id` (the sync's dialer) and asks its report, about the push
+/// relay when push is on.
+async fn exchange(id: NodeId, plan: &DialPlan) -> Result<Exchange, BarkingError> {
     let network = |e: &dyn std::fmt::Display| BarkingError::Network {
         detail: e.to_string(),
     };
     let dialer = QuicDialer;
-    let mut conn = dialer.connect(id, addrs).await.map_err(|e| network(&e))?;
+    let mut conn = dialer
+        .connect(id, &plan.addrs)
+        .await
+        .map_err(|e| network(&e))?;
     let peer_version = conn.peer_version();
     let observed = dialer.remote_addr(&conn).map(|a| a.ip());
-    let report = tokio::time::timeout(DIAL_TIMEOUT, dialer.info(&mut conn, relay)).await;
+    let report = tokio::time::timeout(DIAL_TIMEOUT, dialer.info(&mut conn, plan.relay)).await;
     let rtt = dialer.rtt_samples(&conn);
     dialer.close(conn).await;
     let report = match report {
@@ -596,6 +600,7 @@ async fn exchange(
         report,
         rtt,
         observed,
+        met: None,
     })
 }
 
@@ -605,7 +610,7 @@ impl Device {
     fn refresh_with(
         &self,
         id: NodeId,
-        dial: impl FnOnce(NodeId, &[SocketAddr], Option<NodeId>) -> Result<Exchange, BarkingError>,
+        dial: impl FnOnce(NodeId, &DialPlan) -> Result<Exchange, BarkingError>,
     ) -> Result<NodeDetail, BarkingError> {
         let allow_private = self.allow_private();
         let plan = self.with_core(|core| {
@@ -622,9 +627,11 @@ impl Device {
                 .filter(|_| {
                     PushState::load(core).is_ok_and(|p| p.subscribed_nodes().contains(&id))
                 });
-            Ok(DialPlan { addrs, relay })
+            let mut skip = state.dismissed_defaults;
+            skip.extend(state.blocked.into_keys());
+            Ok(DialPlan { addrs, relay, skip })
         })?;
-        let got = dial(id, &plan.addrs, plan.relay)?;
+        let got = dial(id, &plan)?;
         self.with_core(|core| {
             // Read again: a sync, a block or a removal may have landed
             // during the dial, and saving the state read before it would
@@ -640,6 +647,7 @@ impl Device {
             }
             // The session proved the node: it answered as itself.
             state.view.confirm(&id, t);
+            let proven = got.met.map(|met| met.keep(&mut state, t));
             state.note_latency(id, &got.rtt);
             if let Some(report) = got.report {
                 state.info.insert(
@@ -652,6 +660,9 @@ impl Device {
                 );
             }
             state.save(core).map_err(BarkingError::storage)?;
+            if let Some(proven) = proven {
+                self.after_silence().add(proven);
+            }
             let mut detail = Context::load(core, self, Some(state), t)?.detail(&id)?;
             detail.peer_version = Some(got.peer_version);
             Ok(detail)
@@ -693,7 +704,27 @@ impl Device {
     pub fn refresh_node_info(&self, id: String) -> Result<NodeDetail, BarkingError> {
         guard(|| {
             let id = parse_id(&id)?;
-            self.refresh_with(id, |id, addrs, relay| block_on(exchange(id, addrs, relay))?)
+            self.refresh_with(id, |id, plan| block_on(exchange(id, plan))?)
+        })
+    }
+
+    /// `refresh_node_info` of a node just added by hand. If it answers, it
+    /// is also asked its record, then for other relays (3 s at most), none
+    /// blocked nor a default node removed; the next sync starts with those
+    /// that answered, whatever the number of silent relays known.
+    pub fn check_added_node(&self, id: String) -> Result<NodeDetail, BarkingError> {
+        guard(|| {
+            let id = parse_id(&id)?;
+            self.refresh_with(id, |id, plan| {
+                block_on(async {
+                    let mut got = exchange(id, plan).await?;
+                    let addrs = plan.addrs.clone();
+                    let private = self.allow_private();
+                    let met = meet(&QuicDialer, id, addrs, &plan.skip, now(), private);
+                    got.met = Some(met.await);
+                    Ok(got)
+                })?
+            })
         })
     }
 
@@ -1021,6 +1052,7 @@ mod tests {
             }),
             rtt: vec![std::time::Duration::from_millis(30)],
             observed: Some(observed.parse().unwrap()),
+            met: None,
         }
     }
 
@@ -1072,9 +1104,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (d, id) = device_with_node(&dir, 1);
         let detail = d
-            .refresh_with(id, |_, addrs, relay| {
-                assert_eq!(addrs, ["127.0.0.1:9".parse().unwrap()]);
-                assert_eq!(relay, None);
+            .refresh_with(id, |_, plan| {
+                assert_eq!(plan.addrs, ["127.0.0.1:9".parse().unwrap()]);
+                assert_eq!(plan.relay, None);
                 // Would be `Locked` if the refresh held the lock.
                 d.add_node(id.to_string(), "127.0.0.1:10".into())?;
                 Ok(answer("203.0.113.9"))
@@ -1093,7 +1125,7 @@ mod tests {
     fn refresh_drops_the_answer_of_a_node_blocked_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
         let (d, id) = device_with_node(&dir, 1);
-        let r = d.refresh_with(id, |id, _, _| {
+        let r = d.refresh_with(id, |id, _| {
             d.block_node(id.to_string())?;
             Ok(answer("203.0.113.9"))
         });
@@ -1109,12 +1141,12 @@ mod tests {
                 .any(|b| b.id == id.to_string())
         );
         // Blocked before: never dialled.
-        let r = d.refresh_with(id, |_, _, _| panic!("a blocked node is dialled"));
+        let r = d.refresh_with(id, |_, _| panic!("a blocked node is dialled"));
         assert!(matches!(r, Err(BarkingError::InvalidInput { .. })));
 
         let dir = tempfile::tempdir().unwrap();
         let (d, id) = device_with_node(&dir, 2);
-        let r = d.refresh_with(id, |id, _, _| {
+        let r = d.refresh_with(id, |id, _| {
             d.remove_node(id.to_string())?;
             Ok(answer("203.0.113.9"))
         });

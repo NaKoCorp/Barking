@@ -57,8 +57,10 @@ final class DataMapTests: XCTestCase {
         expect(.relays, \.keeps, ["A message: 7 days at most.", "The sealed token: 9 days at most after your iPhone last left it."],
                ["Un message : 7 jours au plus.", "Le jeton scellé : 9 jours au plus après le dernier dépôt par ton iPhone."])
         XCTAssertEqual(MessageSheetModel.lifetimeDays, 7)
-        XCTAssertEqual(map().card(.relays, locale: en).limit, "Limit: a relay run by someone else may keep more.")
-        XCTAssertEqual(plain(map().card(.relays, locale: fr).limit ?? ""), "Limite : un relais géré par quelqu’un d’autre peut garder plus.")
+        XCTAssertEqual(map().card(.relays, locale: en).limit, "Limit: a relay run by someone else may keep more.\n"
+                       + "If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address.")
+        XCTAssertEqual(plain(map().card(.relays, locale: fr).limit ?? ""), "Limite : un relais géré par quelqu’un d’autre peut garder plus.\n"
+                       + "Si aucun relais ne répond, l’app peut télécharger la liste de secours sur www.nakocorp.com, sauf si tu l’as désactivée : GitHub, qui héberge le site, voit alors ton adresse IP.")
     }
 
     func testContact() {

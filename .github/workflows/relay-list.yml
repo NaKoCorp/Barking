@@ -1,0 +1,38 @@
+name: relay-list
+
+# Weekly check of the signed relay list. Every URL of the signer table built
+# into the CLI (crates/barking-proto/src/relay_list.rs, SIGNERS) is fetched
+# and checked against its signer's key, and must stay valid for 30 more days.
+# While the table is empty there is nothing to check: the run ends green with
+# a notice. The URLs come from the table itself (`verify --pinned`), never
+# from a copy here. The run holds no secret and no write permission.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    name: verify the published relay list
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/rust-toolchain
+      - name: Build the CLI
+        run: cargo build --locked --release -p barking-cli
+      - name: Check every pinned list
+        env:
+          EXPIRES_WITHIN_DAYS: "30"
+        run: |
+          set -euo pipefail
+          target/release/barking relay-list verify --pinned --expires-within "$EXPIRES_WITHIN_DAYS" | tee verify.out
+          if grep -qx 'signers=0' verify.out; then
+            echo "::notice title=Relay list::This version trusts no signer yet: nothing to check."
+          fi

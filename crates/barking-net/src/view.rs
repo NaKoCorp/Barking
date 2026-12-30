@@ -389,29 +389,34 @@ impl View {
     /// most `MAX_PER_PREFIX` per address block, avoided nodes last, entries
     /// without a record skipped.
     pub fn closest(&self, mailbox: &MailboxId, count: usize, now: u64) -> Vec<NodeId> {
-        self.closest_where(mailbox, count, now, |_| true)
+        self.closest_where(mailbox, count, now, |_, _| true)
     }
 
     /// `closest`, among the records that announce they store attachment
     /// chunks (`NodeRecord::attachments`): the nodes an attachment's
     /// holders are chosen from (plan, "capability").
     pub fn closest_capable(&self, place: &MailboxId, count: usize, now: u64) -> Vec<NodeId> {
-        self.closest_where(place, count, now, |r| r.attachments)
+        self.closest_where(place, count, now, |_, r| r.attachments)
     }
 
-    /// `closest` over the records `keep` accepts.
+    /// `closest` over the entries `keep` accepts.
     fn closest_where(
         &self,
         mailbox: &MailboxId,
         count: usize,
         now: u64,
-        keep: impl Fn(&NodeRecord) -> bool,
+        keep: impl Fn(&NodeId, &NodeRecord) -> bool,
     ) -> Vec<NodeId> {
         let key = mailbox_key(mailbox);
         let mut ranked: Vec<(&NodeId, &NodeEntry, &NodeRecord)> = self
             .entries
             .iter()
-            .filter_map(|(id, e)| e.record.as_ref().filter(|r| keep(r)).map(|r| (id, e, r)))
+            .filter_map(|(id, e)| {
+                e.record
+                    .as_ref()
+                    .filter(|r| keep(id, r))
+                    .map(|r| (id, e, r))
+            })
             .collect();
         ranked.sort_by_key(|(id, _, _)| distance(&id.0, &key));
         let mut out = Vec::with_capacity(count);
@@ -443,10 +448,30 @@ impl View {
     /// `responsibles` ordered for deposits and fetches: nodes not avoided
     /// first, then best score first, ties kept in distance order.
     pub fn responsibles_by_score(&self, mailbox: &MailboxId, now: u64) -> Vec<NodeId> {
-        let mut ids = self.responsibles(mailbox, now);
-        let rank = |id: &NodeId| self.entries.get(id).map(|e| (e.avoided(now), e.score.0));
+        self.responsibles_by_score_without(mailbox, &HashSet::new(), now)
+    }
+
+    /// `responsibles_by_score` as if the nodes of `left_out` were not in the
+    /// view: the next closest take their places, ranked after the
+    /// responsibles that remain.
+    pub(crate) fn responsibles_by_score_without(
+        &self,
+        mailbox: &MailboxId,
+        left_out: &HashSet<NodeId>,
+        now: u64,
+    ) -> Vec<NodeId> {
+        let keep = |id: &NodeId, _: &NodeRecord| !left_out.contains(id);
+        let mut ids = self.closest_where(mailbox, RESPONSIBLES, now, keep);
+        let own = match left_out.is_empty() {
+            true => ids.clone(),
+            false => self.responsibles(mailbox, now),
+        };
+        let rank = |id: &NodeId| {
+            let entry = self.entries.get(id);
+            entry.map(|e| ((e.avoided(now), !own.contains(id)), e.score.0))
+        };
         ids.sort_by(|a, b| match (rank(a), rank(b)) {
-            (Some((av_a, sa)), Some((av_b, sb))) => av_a.cmp(&av_b).then(sb.total_cmp(&sa)),
+            (Some((late_a, sa)), Some((late_b, sb))) => late_a.cmp(&late_b).then(sb.total_cmp(&sa)),
             _ => {
                 debug_assert!(false, "responsibles come from the view");
                 Ordering::Equal
@@ -751,6 +776,27 @@ mod tests {
         assert_eq!(v.responsibles(&mb, NOW), expected);
         // Once the avoidance is over they count normally again.
         assert_eq!(v.responsibles(&mb, NOW + DAY), ids[..5].to_vec());
+    }
+
+    #[test]
+    fn stand_ins_come_after_the_responsibles_left() {
+        let mb = mailbox(9);
+        let mut ids: Vec<NodeId> = (0..7).map(id_of).collect();
+        sorted_by_distance(&mut ids, &mb);
+        let mut v = view();
+        for n in 0..7 {
+            v.insert(record(n, NOW), NOW);
+            v.confirm(&id_of(n), NOW);
+        }
+        // The two standing in have the best scores.
+        for id in &ids[5..] {
+            v.apply_score(id, ScoreEvent::Success, NOW, true);
+        }
+        let left_out = HashSet::from([ids[0], ids[1]]);
+        assert_eq!(
+            v.responsibles_by_score_without(&mb, &left_out, NOW),
+            ids[2..].to_vec()
+        );
     }
 
     #[test]

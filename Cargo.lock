@@ -284,6 +284,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "zeroize",
 ]
 
@@ -421,6 +422,7 @@ dependencies = [
  "postcard",
  "rand",
  "rand_core",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
@@ -428,6 +430,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "url",

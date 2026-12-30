@@ -41,7 +41,7 @@ Le script est donné à un serveur neuf comme données utilisateur de cloud-init
 
 Si une étape échoue, ou si les services ne sont pas en bon état à la fin, la machine s'éteint plutôt que de rester à moitié verrouillée. Pendant le premier démarrage, le serveur SSH et les comptes de l'hébergeur fonctionnent encore, jusqu'à ce que le script arrête le premier, puis verrouille les seconds.
 
-Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte l'adresse à laquelle elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, des résolveurs DNS, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation). Pendant l'installation, elle télécharge aussi les trois programmes depuis GitHub. Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
+Le pare-feu ne filtre pas ce qui sort. Une machine hébergée contacte l'adresse à laquelle elle envoie ses rapports, les serveurs de paquets de Debian, des serveurs de temps, des résolveurs DNS, et nakocorp.com pour le [bulletin de modération](configuration.md#moderation) et, une fois que la version fait confiance à un signataire, la [liste de relais signée](configuration.md#relay_lists). Pendant l'installation, elle télécharge aussi les trois programmes depuis GitHub. Comme tout nœud, le sien contacte aussi les [relais de push](push.md) et les guichets que les apps lui demandent de joindre.
 
 ## Ce que contient un rapport
 

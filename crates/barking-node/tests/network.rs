@@ -383,7 +383,8 @@ async fn hello_v8_is_refused() {
         assert_eq!(resp, Response::Error(ErrorReason::VersionTooOld));
         conn.close(0u32.into(), b"");
     }
-    // A peer that reaches 9 is served: the node announces 9 and its minimum, 9.
+    // A peer that reaches 9 is served: the node announces its own
+    // version and its minimum, 9.
     let (_ep, conn) = client::open_connection(node.addr, node.id).await.unwrap();
     let resp = client::request(
         &conn,
@@ -2157,6 +2158,124 @@ async fn a_restart_keeps_a_closed_bulletin() {
     node.stop().await;
 }
 
+/// A list of one relay, signed by `signer`, valid for an hour.
+fn relay_list_file(signer: &SigningKey, seq: u64) -> Vec<u8> {
+    let entry = barking_proto::relay_list::RelayEntry {
+        id: NodeId([1; 32]),
+        addr: "93.184.216.34:4433".parse().unwrap(),
+    };
+    barking_proto::relay_list::sign(signer, seq, now(), now() + 3600, &[entry])
+}
+
+/// A client reads the relay list a node holds when its own is older. The
+/// node restarted with the site unreachable still serves the saved list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_reads_the_list_of_a_node() {
+    use barking_node::relay_lists::RelayLists;
+    let signer = SigningKey::from_bytes(&[43; 32]);
+    let id = barking_proto::bulletin::key_id(&signer.verifying_key());
+    let lists = Arc::new(RelayLists::new(vec![signer.verifying_key()]));
+    let (_d, db) = db();
+    let held = Arc::clone(&lists);
+    let node = start_with(&db, key(0), policy(), move |c| c.relay_lists = held);
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    assert!(s.relay_list_supported());
+    let ask = |have| timeout(LONG, s.relay_list(id, have));
+    assert_eq!(ask(0).await.unwrap().unwrap(), None);
+    let file = relay_list_file(&signer, 7);
+    assert_eq!(lists.accept(&file, now()), Ok(true));
+    assert_eq!(ask(6).await.unwrap().unwrap(), Some(file.clone()));
+    assert_eq!(ask(7).await.unwrap().unwrap(), None);
+    let other = timeout(LONG, s.relay_list([0; 8], 0)).await.unwrap();
+    assert_eq!(other.unwrap(), None);
+    node.stop().await;
+
+    let node = start_with(&db, key(0), policy(), |c| {
+        c.relay_lists = Arc::new(RelayLists::new(vec![signer.verifying_key()]));
+        c.relay_list_urls = vec!["https://127.0.0.1:1/list.json".into()];
+    });
+    let s = Client::connect(node.addr, node.id).await.unwrap();
+    let got = timeout(LONG, s.relay_list(id, 0)).await.unwrap().unwrap();
+    assert_eq!(got, Some(file));
+    node.stop().await;
+}
+
+/// A node of protocol 9 would refuse the request as malformed: the client
+/// sends it nothing, and still talks to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protocol_9_session_is_never_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let k = key(0);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let mut h = hello(&k, TEST_BITS);
+    if let Response::Hello {
+        version,
+        min_version,
+        ..
+    } = &mut h
+    {
+        (*version, *min_version) = (9, 9);
+    }
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::RelayList { .. } => {
+                count.fetch_add(1, Ordering::SeqCst);
+                Response::Error(ErrorReason::Malformed)
+            }
+            _ => Response::Bulletin(None),
+        })
+    });
+    let s = Client::connect(addr, id_of(&k)).await.unwrap();
+    assert_eq!(s.peer_version(), 9);
+    assert!(!s.relay_list_supported());
+    let r = timeout(LONG, s.relay_list([0; 8], 0)).await.unwrap();
+    assert_eq!(r.unwrap(), None);
+    assert_eq!(timeout(LONG, s.bulletin(0)).await.unwrap().unwrap(), None);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    srv.abort();
+}
+
+/// A node that sends more than a list may hold, or something else, is at
+/// fault; one that refuses is reported as such.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bad_answer_to_relay_list_is_an_error() {
+    use barking_proto::relay_list::MAX_LIST_BYTES;
+    let k = key(0);
+    let mut h = hello(&k, TEST_BITS);
+    if let Response::Hello { version, .. } = &mut h {
+        *version = 10;
+    }
+    let (addr, srv) = fake_node(k.clone(), move |req| {
+        Some(match req {
+            Request::Hello { .. } => h.clone(),
+            Request::RelayList { have: 0, .. } => {
+                Response::RelayList(Some(vec![0; MAX_LIST_BYTES]))
+            }
+            Request::RelayList { have: 1, .. } => {
+                Response::RelayList(Some(vec![0; MAX_LIST_BYTES + 1]))
+            }
+            Request::RelayList { have: 2, .. } => Response::Ok,
+            _ => Response::Error(ErrorReason::RateLimited),
+        })
+    });
+    let s = Client::connect(addr, id_of(&k)).await.unwrap();
+    let ask = |have| timeout(LONG, s.relay_list([0; 8], have));
+    let largest = ask(0).await.unwrap().unwrap().unwrap();
+    assert_eq!(largest.len(), MAX_LIST_BYTES);
+    for have in [1, 2] {
+        let r = ask(have).await.unwrap();
+        assert!(matches!(r, Err(ClientError::Protocol(_))), "{r:?}");
+    }
+    let r = ask(3).await.unwrap();
+    assert!(
+        matches!(r, Err(ClientError::Refused(ErrorReason::RateLimited))),
+        "{r:?}"
+    );
+    srv.abort();
+}
+
 /// `Info` is answered with the public report: software, protocol, no origin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn info_request_answers_over_quic() {
@@ -2169,7 +2288,7 @@ async fn info_request_answers_over_quic() {
         .unwrap()
         .expect("the node answers Info");
     assert_eq!(report.software, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.protocol, 9);
+    assert_eq!(report.protocol, 10);
     assert_eq!(report.protocol, PROTOCOL_VERSION);
     assert_eq!(report.uptime_secs % 3600, 0);
     assert_eq!(report.push_link, None);

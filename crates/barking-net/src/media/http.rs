@@ -126,28 +126,43 @@ impl HttpsTransport {
     /// # Errors
     /// `Unreachable` if the HTTP client cannot be built.
     pub fn new() -> Result<Self, MediaError> {
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls_config()?)
-            .http1_only()
-            .https_only(true)
-            .user_agent(USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .pool_max_idle_per_host(0)
-            .timeout(TIMEOUT)
-            .build()
-            .map_err(|_| MediaError::Unreachable)?;
+        let client = https_client(tls_config()?, TIMEOUT)?;
         Ok(Self { client })
     }
 }
 
+/// The HTTP client described at [`HttpsTransport`], over `tls`; the relay
+/// lists are fetched with it too.
+pub(crate) fn https_client(
+    tls: rustls::ClientConfig,
+    timeout: Duration,
+) -> Result<reqwest::Client, MediaError> {
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .http1_only()
+        .https_only(true)
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .timeout(timeout)
+        .build()
+        .map_err(|_| MediaError::Unreachable)
+}
+
 /// The TLS client of [`HttpsTransport`]: `ring`, webpki roots, HTTP/1.1
 /// by ALPN, and no session resumption (neither tickets nor session IDs).
-fn tls_config() -> Result<rustls::ClientConfig, MediaError> {
-    let provider = Arc::new(barking_proto::tls::ring_provider());
-    let roots = rustls::RootCertStore {
+pub(crate) fn tls_config() -> Result<rustls::ClientConfig, MediaError> {
+    tls_config_with(rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
+    })
+}
+
+/// [`tls_config`] with other roots: tests alone call it directly.
+pub(crate) fn tls_config_with(
+    roots: rustls::RootCertStore,
+) -> Result<rustls::ClientConfig, MediaError> {
+    let provider = Arc::new(barking_proto::tls::ring_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|_| MediaError::Unreachable)?
@@ -165,14 +180,8 @@ impl MediaTransport for HttpsTransport {
         if !transport_allows(url) {
             return Err(MediaError::Malformed);
         }
-        let mut resp = self.client.get(url.clone()).send().await.map_err(|e| {
-            // Past the connection, the request may have gone out.
-            if e.is_connect() {
-                classify_error(&e)
-            } else {
-                MediaError::Unreachable
-            }
-        })?;
+        let sent = self.client.get(url.clone()).send().await;
+        let resp = sent.map_err(|e| connect_error(&e))?;
         let status = resp.status().as_u16();
         if status != 200 {
             let retry_after = resp
@@ -186,20 +195,38 @@ impl MediaTransport for HttpsTransport {
                 body: Vec::new(),
             });
         }
-        if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
-            return Err(MediaError::TooLarge);
-        }
-        let mut body = CappedBody::new(max_bytes);
-        // The request went out: a network lost now is not `Offline`.
-        while let Some(chunk) = resp.chunk().await.map_err(|_| MediaError::Unreachable)? {
-            body.push(&chunk)?;
-        }
         map_reply(HttpReply {
             status,
             retry_after: None,
-            body: body.into_inner(),
+            body: read_capped(resp, max_bytes).await?,
         })
     }
+}
+
+/// Why a request got no response.
+pub(crate) fn connect_error(e: &reqwest::Error) -> MediaError {
+    // Past the connection, the request may have gone out.
+    if e.is_connect() {
+        classify_error(e)
+    } else {
+        MediaError::Unreachable
+    }
+}
+
+/// The body of `resp`, of at most `max_bytes` bytes.
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, MediaError> {
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(MediaError::TooLarge);
+    }
+    let mut body = CappedBody::new(max_bytes);
+    // The request went out: a network lost now is not `Offline`.
+    while let Some(chunk) = resp.chunk().await.map_err(|_| MediaError::Unreachable)? {
+        body.push(&chunk)?;
+    }
+    Ok(body.into_inner())
 }
 
 /// Classifies a failed connection: no network at all is `Offline`; a TLS

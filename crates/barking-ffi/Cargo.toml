@@ -23,12 +23,13 @@ barking-dht.workspace = true
 barking-net.workspace = true
 barking-proto.workspace = true
 bip39.workspace = true
+ed25519-dalek.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
 rand.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "time", "net"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "net"] }
 tracing.workspace = true
 unicode-normalization.workspace = true
 uniffi.workspace = true
@@ -38,7 +39,6 @@ zeroize.workspace = true
 # Light identity stamps in tests (`barking_core::stamp`).
 barking-core = { workspace = true, features = ["light-stamp", "test-keys"] }
 barking-node = { workspace = true, features = ["test-harness"] }
-ed25519-dalek.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

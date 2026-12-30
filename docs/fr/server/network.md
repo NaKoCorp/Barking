@@ -64,6 +64,12 @@ Une fois `[dht] public_addr` renseigné, le relais apparaît sur la [carte du r�
 
 L'origine du nœud (système autonome et pays) figure aussi dans son bilan `Info` quand `[info] origin_lookup` est actif. Cette recherche envoie l'adresse du nœud au résolveur du système et à Team Cymru : voir [Configuration](configuration.md#origin_lookup).
 
+## La liste de relais signée
+
+Un nœud transmet aussi la liste signée de relais dont les clients se servent quand aucun des relais qu'ils connaissent ne répond. Il la télécharge en HTTPS toutes les heures, vérifie sa signature et la sert telle quelle. Le client la vérifie à nouveau : un nœud ne peut pas la modifier. Le nœud lui-même ne s'en sert pas pour rejoindre le réseau. Faire tourner un nœud ne vous met pas sur la liste : c'est son signataire qui choisit les relais.
+
+Pour changer les adresses ou couper cette fonction, voir [Configuration](configuration.md#relay_lists).
+
 ## Ports et pare-feu
 
 | Sens | Protocole et port | Pour quoi |
@@ -73,6 +79,7 @@ L'origine du nœud (système autonome et pays) figure aussi dans son bilan `Info
 | Sortant | UDP, vers les ports des autres nœuds | Recherches, entretien et copies entre nœuds. |
 | Sortant | UDP, vers les ports des relais de push | Réveils, et vérifications de `probe_relays`. |
 | Sortant | DNS, par le résolveur du système | Noms des relais de push, et recherche d'origine. |
+| Sortant | TCP 443, HTTPS | Le [bulletin de modération](configuration.md#moderation), et les listes de relais signées une fois que la version fait confiance à un signataire. |
 | Sortant (relais de push) | TCP 443, HTTPS | Le service de notifications d'Apple. |
 
 - **Connexion domestique.** Redirigez le port UDP du routeur vers la machine, et donnez à cette machine une adresse locale fixe.

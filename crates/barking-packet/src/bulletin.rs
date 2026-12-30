@@ -34,6 +34,10 @@ pub enum KeyRole {
     Bulletin,
     /// Offline; signs a bulletin that retires the bulletin key.
     Reserve,
+    /// Signs the list of relays a client falls back on, offline, in the
+    /// operator's hands. Its own role so that a bulletin key file is never
+    /// loaded as a list key.
+    RelayList,
 }
 
 impl KeyRole {
@@ -42,6 +46,7 @@ impl KeyRole {
         match self {
             KeyRole::Bulletin => "barking-bulletin-key:",
             KeyRole::Reserve => "barking-reserve-key:",
+            KeyRole::RelayList => "barking-relay-list-key:",
         }
     }
 }
@@ -415,7 +420,7 @@ mod tests {
     #[test]
     fn sign_verify_roundtrip_through_the_file() {
         let mut rng = StdRng::seed_from_u64(1);
-        for role in [KeyRole::Bulletin, KeyRole::Reserve] {
+        for role in [KeyRole::Bulletin, KeyRole::Reserve, KeyRole::RelayList] {
             let key = generate(&mut rng);
             let back = from_secret_text(role, &secret_text(role, &key)).unwrap();
             assert_eq!(back.verifying_key(), key.verifying_key());
@@ -447,6 +452,10 @@ mod tests {
         let text = secret_text(KeyRole::Reserve, &key);
         assert!(from_secret_text(KeyRole::Bulletin, &text).is_none());
         assert!(from_secret_text(KeyRole::Bulletin, "barking-bulletin-key:AAAA").is_none());
+        assert!(from_secret_text(KeyRole::RelayList, &text).is_none());
+        let list = secret_text(KeyRole::RelayList, &key);
+        assert!(from_secret_text(KeyRole::Bulletin, &list).is_none());
+        assert!(from_secret_text(KeyRole::RelayList, &list).is_some());
     }
 
     const NOW: u64 = 1_800_000_000;

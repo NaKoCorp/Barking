@@ -67,8 +67,10 @@ final class RootController {
         await refresh(core)
     }
 
-    /// The app is left: the core forgets the key until the next return.
+    /// The app is left: a rescue ends, and the core forgets the key until the
+    /// next return.
     func backgrounded(_ core: CoreService) async {
+        await core.leftForeground()
         AuthContexts.forget()
         await guardian.lock(core)
         await refresh(core)

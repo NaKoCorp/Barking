@@ -188,7 +188,9 @@ struct BackupView: View {
     /// What the last "Retry restore" came to, also once it ended the
     /// restore (found: the contacts are back).
     @ViewBuilder private var restoreBanner: some View {
-        if let outcome = model.restoreOutcome {
+        if model.rescuing {
+            Banner(kind: .info, verbatim: RestoreResultView.message(for: .searching, rescuing: true))
+        } else if let outcome = model.restoreOutcome {
             Banner(kind: .info, verbatim: RestoreResultView.message(for: outcome))
         }
     }

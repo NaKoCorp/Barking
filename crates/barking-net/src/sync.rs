@@ -51,10 +51,10 @@
 //!    open session and those about to take a subscription, `CANCEL_NODES`
 //!    at a time, for `CANCEL_FIRST_ROUND`, `CANCEL_FIRST_MOST` each; then the subscriptions, nearest
 //!    day first, on the connections of the sync; the other cancels wait for
-//!    the end (stage 9). A node that fails or leaves a cancel
+//!    the end (stage 10). A node that fails or leaves a cancel
 //!    without an answer (`CANCEL_SILENCE`) takes no subscription: the next
 //!    responsible takes its place, and nothing else depends on it; when
-//!    none is left, it is asked again at the very end (stage 9). One that
+//!    none is left, it is asked again at the very end (stage 10). One that
 //!    answers takes its subscriptions even with cancels left: the node
 //!    tells them apart by their secrets. A slow one (`WAKE_SLOW`) takes
 //!    them after the others, while time is left for the bulletin. A node that does not take
@@ -89,21 +89,31 @@
 //!    only behind. When it brings an admission section that this sync did
 //!    not have (the first sync, a gate newly listed), the token request of
 //!    the deposit stage runs again right after it.
-//! 9. **Remaining wake cancels**, with the time left and for
-//!    `CANCEL_LAST_ROUND`: every node that owes one and did not fail at
-//!    stage 6, `CANCEL_NODES` at a time. Then, for `WAKE_LAST_ROUND`, the
-//!    places nobody could take at stage 6 go to the nodes whose cancels
-//!    failed: too slow for `CANCEL_SILENCE`, they may still take a
-//!    subscription. If no session was left for stage 8, the bulletin is
-//!    asked on the first one that takes one.
-//! 10. `mark_polled` only if every session mailbox was fetched in full.
-//! 11. **Cover read** of my contacts backup's slot (`slots::cover_read`),
+//! 9. **Signed relay lists**, with the time left, when no relay answered
+//!    about them for a day (`ListStore::relays_due`) and a signer is
+//!    trusted: each signer's list is asked of `RELAY_LIST_NODES` nodes at
+//!    most, at random among the sessions still open (never a dial of its
+//!    own) that speak protocol 10, all at once and within
+//!    `RELAY_LIST_STAGE`. The newest valid list of each
+//!    signer is kept (`ListStore::accept`). A node serving a list that does
+//!    not verify takes a failure (`relay_lists::blames_relay`); one that is
+//!    silent or behind does not. The switch of the web channel changes
+//!    nothing here.
+//! 10. **Remaining wake cancels**, with the time left and for
+//!     `CANCEL_LAST_ROUND`: every node that owes one and did not fail at
+//!     stage 6, `CANCEL_NODES` at a time. Then, for `WAKE_LAST_ROUND`, the
+//!     places nobody could take at stage 6 go to the nodes whose cancels
+//!     failed: too slow for `CANCEL_SILENCE`, they may still take a
+//!     subscription. If no session was left for stage 8, the bulletin is
+//!     asked on the first one that takes one.
+//! 11. `mark_polled` only if every session mailbox was fetched in full.
+//! 12. **Cover read** of my contacts backup's slot (`slots::cover_read`),
 //!     once the state is saved, when due (at most daily, on the device that
 //!     holds the root with the backup on), a node having answered and
 //!     `COVER_READ_MIN_TIME` left, within `COVER_READ_TIME`: a restore's
 //!     read of the slot is then no longer a signal. Its own dials, as a
 //!     restore's.
-//! 12. **Retry of an erase** of that backup (`slots::retry_erase`), when some
+//! 13. **Retry of an erase** of that backup (`slots::retry_erase`), when some
 //!     of its nodes did not take the deletion yet (on the device that holds
 //!     the root, unlocked; its back-off is the core's), a node having
 //!     answered and `ERASE_RETRY_MIN_TIME` left, within `ERASE_RETRY_TIME`:
@@ -119,7 +129,8 @@
 //!
 //! **Score.** Successful requests +0.02, a failure −0.1 only once a node
 //! other than the failed one answered during this sync (until then failures
-//! wait; if none answers, the client's own connection is at fault). Only full dial timeouts count: a
+//! wait; if none answers, the client's own connection is at fault). Only
+//! full dial timeouts count, and repeated silences ("Silent relays" below): a
 //! lookup request or a candidate ping cut by the client's shorter caps is
 //! neither a failure nor a success. A request that fails on a session kept
 //! from an earlier one dials again once before the node fails (the session
@@ -169,7 +180,34 @@
 //! failed dials in a row, then one node added by hand or built-in not tried
 //! yet failing too (or none left), end the sync: nothing lost, no score
 //! lowered, no `mark_polled`. The nodes that failed then rank last for
-//! `DOWN_FAILED_SECS`, so the next sync dials other nodes first.
+//! `DOWN_FAILED_SECS`, so the next sync dials other nodes first. So does a
+//! node whose dial the deadline of the sync cut after `SILENT_AFTER` or
+//! more: a short sync does not spend itself on the same one every time.
+//!
+//! **Silent relays.** Nodes are dialled one after the other, for up to
+//! `DIAL_TIMEOUT` each: a few silent ones take the whole of a short sync. A
+//! full sync told of relays just proven alive after a network that did not
+//! answer (`SyncOptions::after_silence`: reached by a rescue, or added by
+//! hand and answering) therefore dials up to `AT_ONCE` of them at once,
+//! those first, right after the view and before the bootstrap. As soon as
+//! one answered, those that have not by `SILENT_AFTER` are left out of this
+//! sync: the next closest take their places among the responsibles of a
+//! mailbox, for the fetches, the deposits and the wake subscriptions, after
+//! the responsibles that remain (a wake subscription it already holds stays).
+//! While some are silent and time remains,
+//! another round dials the responsibles there was no room for. Only a
+//! relay dialled and silent is left out, never one merely not dialled; a
+//! mailbox read on a stand-in while a responsible was not dialled does not
+//! count as polled.
+//!
+//! This lasts while relays are silent, for `AFTER_SILENCE_SYNCS` syncs at
+//! most (`SyncReport::after_silence` tells the next one), each dialling the
+//! silent ones again, with the others, and using those that answer. The
+//! relays proven alive are the same throughout: what a sync sees does not
+//! prolong it. One silence that short is no failure; one more within `DOWN_FAILED_SECS`,
+//! while others answer, is: a relay silent all along ends up avoided. Any
+//! other sync is an ordinary one, whatever is noted as silent. Verdicts need
+//! every responsible, those left out included.
 //!
 //! **Quick sync** (`quick_sync`, spec §6.2): the short fetch of the iOS
 //! notification extension, on the same executor in `Mode::Quick`, within
@@ -210,9 +248,12 @@ use barking_core::transparency::{AvoidReason, TransparencyEvent};
 use barking_core::{Core, CoreError, ReceiveOutcome};
 use barking_dht::{BootstrapEntry, builtin_bootstrap};
 use barking_packet::{Kind, MailboxId, Packet, PacketId};
+use barking_proto::bulletin::key_id;
 use barking_proto::pow::content_hash;
 use barking_proto::push::{OwnerProof, SubKind, Subscription, subscription_hash};
+use barking_proto::relay_list::signer_keys;
 use barking_proto::{ErrorReason, NodeId, NodeRecord};
+use ed25519_dalek::VerifyingKey;
 use tokio::time::Instant;
 
 use crate::admission::{AdmissionCost, AdmissionStatus, Batch, Reserve};
@@ -221,6 +262,7 @@ use crate::plan::{self, plan_packet_deposits, record_outcome};
 use crate::push::{
     HORIZON_DAYS, PushConfig, PushState, build_subscription, plan_push, prefer_long_lived,
 };
+use crate::relay_lists::{ListStore, blames_relay};
 use crate::score::ScoreEvent;
 use crate::slots::{
     self, COVER_READ_MIN_TIME, COVER_READ_TIME, ERASE_RETRY_MIN_TIME, ERASE_RETRY_TIME,
@@ -232,6 +274,7 @@ use crate::{BOOTSTRAP_VIEW, CandidateBudget};
 mod fetch;
 use fetch::FetchKind;
 mod io;
+mod silent;
 
 pub use barking_proto::client::FetchStop;
 pub use io::{
@@ -239,6 +282,7 @@ pub use io::{
     IssueReply, LinkPage, SubscribeReply, Subscriber,
 };
 use io::{Observation, Observed};
+pub use silent::{AFTER_SILENCE_SYNCS, AT_ONCE, AfterSilence, SILENT_AFTER};
 
 /// A subscription to send: mailbox, kind, node.
 type SubTask = (MailboxId, SubKind, NodeId);
@@ -252,6 +296,11 @@ pub const REPLICATION_SLACK_SECS: u64 = 7_200;
 pub const INFO_REFRESH_SECS: u64 = 86_400;
 /// Nodes asked for the moderation bulletin in one sync (spec §6.5).
 pub const BULLETIN_NODES: usize = 3;
+/// Nodes asked for the signed relay lists in one sync.
+pub const RELAY_LIST_NODES: usize = 3;
+/// Longest relay list stage, all nodes together: the late token request
+/// comes after it, and a sync in the foreground may last a few seconds.
+pub const RELAY_LIST_STAGE: Duration = Duration::from_secs(3);
 /// Longest synchronization.
 pub const SYNC_DEADLINE: Duration = Duration::from_secs(180);
 /// Longest quick sync (the notification extension's), closing included.
@@ -431,6 +480,13 @@ pub struct SyncOptions {
     pub now: Option<u64>,
     /// Wake-up settings; `None`: push off (subscriptions held are cancelled).
     pub push: Option<PushConfig>,
+    /// Keys a signed relay list is checked against
+    /// (`relay_list::signer_keys()`); none: no relay is asked for a list.
+    pub signer_keys: Vec<VerifyingKey>,
+    /// The relays just proven alive after a network that did not answer, and
+    /// for how many syncs that counts: see the module documentation, "Silent
+    /// relays". The default: an ordinary sync.
+    pub after_silence: AfterSilence,
 }
 
 impl Default for SyncOptions {
@@ -443,6 +499,8 @@ impl Default for SyncOptions {
             allow_private: false,
             now: None,
             push: None,
+            signer_keys: signer_keys(),
+            after_silence: AfterSilence::default(),
         }
     }
 }
@@ -544,6 +602,9 @@ pub struct SyncReport {
     /// `Core::take_failed_notices`, taken from the same core before the
     /// sync returns (the automatic pass, run after it, notes its own).
     pub failed: Vec<(Fingerprint, i64)>,
+    /// The next sync's `SyncOptions::after_silence`, as long as this
+    /// process lives ("Silent relays" in the module documentation).
+    pub after_silence: AfterSilence,
 }
 
 /// Synchronizes with the network (see the module documentation).
@@ -558,6 +619,7 @@ where
         Err(e) => {
             return SyncReport {
                 error: Some(e.to_string()),
+                after_silence: opts.after_silence,
                 ..SyncReport::default()
             };
         }
@@ -566,7 +628,14 @@ where
     run.report.state_reset = state_reset;
     run.message_cutoff = deadline - INTRO_RESERVE.min(opts.deadline / 4);
     run.run(&opts).await;
-    let report = run.finish().await;
+    let silent = run.left_out.clone();
+    let mut report = run.finish().await;
+    report.after_silence = match opts.after_silence {
+        // Nobody answered: they may still, once the connection is back.
+        after if !report.network_up => after,
+        after if !silent.is_empty() => after.next(silent),
+        _ => AfterSilence::default(),
+    };
     if !report.network_up {
         return report;
     }
@@ -668,6 +737,7 @@ impl<'a, D: Connector> Run<'a, D> {
             failed: HashSet::new(),
             limited: HashSet::new(),
             cut: HashSet::new(),
+            left_out: HashSet::new(),
             unused: HashSet::new(),
             cancel_failed: HashSet::new(),
             wake_slow: HashSet::new(),
@@ -701,6 +771,60 @@ impl<'a, D: Connector> Run<'a, D> {
             seen_ids: HashSet::new(),
             rtt: HashMap::new(),
             report: SyncReport::default(),
+        }
+    }
+}
+
+/// What the nodes asked for the relay lists at the same time gave so far.
+struct ListProgress {
+    store: ListStore,
+    /// A node answered, with or without a list.
+    answered: bool,
+    /// Nodes that served a list no honest one serves.
+    liars: Vec<NodeId>,
+    /// Nodes whose session failed.
+    lost: Vec<NodeId>,
+}
+
+/// Asks `id` for the list of each of `keys`, one after the other, keeping
+/// each answer in `progress` as it comes. Stops at the first failure or
+/// refusal, and at the first lie.
+async fn ask_lists<D: Connector>(
+    dialer: &D,
+    id: NodeId,
+    conn: &mut D::Conn,
+    keys: &[VerifyingKey],
+    progress: &Mutex<ListProgress>,
+    now: u64,
+    allow_private: bool,
+) {
+    let lock = || progress.lock().expect("relay lists lock");
+    for key in keys {
+        let signer = key_id(key);
+        let have = lock().store.last_seq(&signer);
+        let reply = dialer.relay_list(conn, signer, have).await;
+        let mut p = lock();
+        let served = match reply {
+            Ok(served) => served,
+            // Refused (rate limit): it said nothing about the lists.
+            Err(DialError::Refused(_)) => return,
+            Err(_) => {
+                p.lost.push(id);
+                return;
+            }
+        };
+        p.answered = true;
+        let Some(bytes) = served else {
+            continue;
+        };
+        // Against the key asked for only: another signer's list is no
+        // answer.
+        let accepted = p
+            .store
+            .accept(&bytes, std::slice::from_ref(key), now, allow_private);
+        if accepted.is_err_and(blames_relay) {
+            p.liars.push(id);
+            return;
         }
     }
 }
@@ -755,6 +879,9 @@ struct Run<'a, D: Connector> {
     /// shorter than the dial timeout: not asked again by lookups this sync,
     /// but neither failed nor scored (a slow link is not a dead node).
     cut: HashSet<NodeId>,
+    /// Silent relays (`dial_at_once`): not used at all this sync, others
+    /// stand in for them.
+    left_out: HashSet<NodeId>,
     /// Failures waiting for a node other than theirs to answer.
     pending_failures: Vec<NodeId>,
     /// Nodes that already took (or wait for) their failure this sync.
@@ -975,9 +1102,80 @@ where
         }
     }
 
-    /// Stage 1 (view), shared by both modes: a quick sync bootstraps only
-    /// from an empty view.
-    async fn prepare(&mut self, manual_nodes: &[(NodeId, SocketAddr)], builtin: &[BootstrapEntry]) {
+    /// The signed relay lists (stage 9 of the module documentation). No
+    /// error here fails the sync.
+    async fn relay_list_stage(&mut self, keys: &[VerifyingKey], allow_private: bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let now = self.now;
+        let store = match ListStore::load(self.core) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("relay lists not read: {e}");
+                return;
+            }
+        };
+        if !store.relays_due(now) {
+            return;
+        }
+        let mut ids: Vec<NodeId> = self
+            .conns
+            .iter()
+            .filter(|(_, conn)| self.dialer.relay_list_supported(conn))
+            .map(|(id, _)| *id)
+            .collect();
+        rand::seq::SliceRandom::shuffle(&mut ids[..], &mut rand::rng());
+        ids.truncate(RELAY_LIST_NODES);
+        let end = (Instant::now() + RELAY_LIST_STAGE).min(self.deadline);
+        let mut conns: Vec<(NodeId, D::Conn)> = Vec::new();
+        for id in ids {
+            if let Some(conn) = self.conns.remove(&id) {
+                self.unused.remove(&id);
+                conns.push((id, conn));
+            }
+        }
+        // Filled as the answers come: those of the other nodes stay when one
+        // hangs until the end.
+        let progress = Mutex::new(ListProgress {
+            store,
+            answered: false,
+            liars: Vec::new(),
+            lost: Vec::new(),
+        });
+        let dialer = self.dialer;
+        let asks =
+            slots::join_all(conns.iter_mut().map(|(id, conn)| {
+                ask_lists(dialer, *id, conn, keys, &progress, now, allow_private)
+            }));
+        let _ = tokio::time::timeout_at(end, asks).await;
+        let ListProgress {
+            mut store,
+            answered,
+            liars,
+            lost,
+        } = progress.into_inner().expect("relay lists lock");
+        // A session whose request was cut is kept, and the node not scored:
+        // each request has its own stream, the next ones do not wait for it.
+        for (id, conn) in conns {
+            if !lost.contains(&id) {
+                self.keep_conn(id, conn);
+            }
+        }
+        for id in liars {
+            self.score(id, ScoreEvent::Failure);
+        }
+        // No answer: nothing changed, and the next sync asks again.
+        if answered {
+            store.note_relays_asked(now);
+            if let Err(e) = store.save(self.core) {
+                tracing::warn!("relay lists not saved: {e}");
+            }
+        }
+    }
+
+    /// Stage 1 (view), shared by both modes, before the bootstrap.
+    fn prepare(&mut self, manual_nodes: &[(NodeId, SocketAddr)], builtin: &[BootstrapEntry]) {
         let now = self.now;
         for &(id, addr) in manual_nodes {
             self.state.view.add_manual(id, addr, now);
@@ -1001,7 +1199,12 @@ where
             }
         }
         self.seeds = seeds;
+    }
 
+    /// The bootstrap of stage 1, when too few nodes are reachable; a quick
+    /// sync bootstraps only from an empty view.
+    async fn bootstrap(&mut self, builtin: &[BootstrapEntry]) {
+        let now = self.now;
         let bootstrap = match self.mode {
             Mode::Full => self.reachable() < MIN_REACHABLE,
             Mode::Quick => self.state.view.is_empty(),
@@ -1030,7 +1233,8 @@ where
     /// those of my deposited packets past their expiry (an expiry wake-up
     /// gets its verdict), then receipts.
     async fn run_quick(&mut self, builtin: &[BootstrapEntry]) {
-        self.prepare(&[], builtin).await;
+        self.prepare(&[], builtin);
+        self.bootstrap(builtin).await;
         let today = day_of(self.now);
         let days = [today.saturating_sub(1), today];
         let read = self.core.own_mailboxes(&days).and_then(|mut own| {
@@ -1483,9 +1687,11 @@ where
         }
     }
 
-    /// Nodes not to ask again this sync: failed or rate-limited.
+    /// Nodes not to ask again this sync: failed, rate-limited or left out.
     fn excluded(&self) -> HashSet<NodeId> {
-        self.failed.union(&self.limited).copied().collect()
+        let mut out: HashSet<NodeId> = self.failed.union(&self.limited).copied().collect();
+        out.extend(&self.left_out);
+        out
     }
 
     /// Nodes lookups and candidate pings leave out: `excluded`, plus those
@@ -1504,7 +1710,11 @@ where
             return Some((c, self.unused.remove(&id)));
         }
         self.confirm_down().await;
-        if self.down || self.failed.contains(&id) || self.limited.contains(&id) || self.blocked(&id)
+        if self.down
+            || self.failed.contains(&id)
+            || self.limited.contains(&id)
+            || self.left_out.contains(&id)
+            || self.blocked(&id)
         {
             return None;
         }
@@ -1524,12 +1734,20 @@ where
             return None;
         }
         self.dialed.insert(id);
+        let start = Instant::now();
         let dial = tokio::time::timeout_at(self.deadline, self.dialer.connect(id, &addrs)).await;
         if !matches!(dial, Ok(Err(DialError::NoAddress))) {
             self.tried = true;
         }
         match dial {
-            Err(_) => None,
+            // The sync's own deadline: no failure, but the next sync must
+            // not spend itself on the same relay.
+            Err(_) => {
+                if start.elapsed() >= SILENT_AFTER && !self.answerers.contains(&id) {
+                    self.state.note_down_failures([id], self.now);
+                }
+                None
+            }
             Ok(Ok(conn)) => {
                 self.answered(id);
                 // A pinned handshake proves the node.
@@ -1584,12 +1802,12 @@ where
         let mut old_nodes: HashMap<NodeId, u64> = HashMap::new();
         'plan: loop {
             let excluded = self.excluded();
-            let st = &self.state;
+            let run = &*self;
             let deposits = plan_packet_deposits(
                 &outbox,
                 &self.state.ledger,
                 |p| {
-                    st.order_responsibles(st.view.responsibles_by_score(&p.mailbox, now))
+                    run.ranked(&p.mailbox)
                         .into_iter()
                         .filter(|n| !excluded.contains(n))
                         .filter(|n| !old_nodes.get(n).is_some_and(|max| too_old(p, *max, now)))
@@ -2144,10 +2362,10 @@ impl<D> Run<'_, D>
 where
     D: Dialer + Depositor + Fetcher + Subscriber + Sync,
 {
-    /// Full sync: stages 2 to 7 after the view (see the module documentation).
+    /// Full sync: stages 2 to 11 after the view (see the module documentation).
     async fn run(&mut self, opts: &SyncOptions) {
         let now = self.now;
-        self.prepare(&opts.manual_nodes, &opts.builtin).await;
+        self.prepare(&opts.manual_nodes, &opts.builtin);
 
         // A store read error aborts the sync: polling a partial list, then
         // `mark_polled`, would skip unread session mailboxes for good.
@@ -2165,6 +2383,7 @@ where
         intro.sort_unstable_by_key(|m| m.0);
         intro.dedup();
         let watched: HashSet<MailboxId> = sessions.iter().chain(&intro).copied().collect();
+        self.reach_relays(opts, &watched).await;
         self.state.retain_positions(&watched);
         self.load_verdicts();
         // My rescue device's introductions apart, at a random point of the
@@ -2236,6 +2455,10 @@ where
         if !self.over() {
             self.bulletin_stage().await;
         }
+        if !self.over() {
+            self.relay_list_stage(&opts.signer_keys, opts.allow_private)
+                .await;
+        }
         // The bulletin just brought an admission section (the first sync,
         // or a gate newly listed), or no node had answered yet when the
         // batch was due: ask the gate now rather than at the next sync,
@@ -2264,6 +2487,23 @@ where
         self.report.fetched_all = self.report.polled_all_sessions
             && !self.report.intro_partial
             && self.report.receive_errors == 0;
+    }
+
+    /// The end of stage 1: the bootstrap, and the relays dialled at once
+    /// after a silence (see "Silent relays" in the module documentation).
+    async fn reach_relays(&mut self, opts: &SyncOptions, watched: &HashSet<MailboxId>) {
+        let mut boxes: Vec<MailboxId> = watched.iter().copied().collect();
+        if let Ok(outbox) = self.core.pending_outbox(self.now) {
+            let packets = outbox.iter().filter_map(|b| Packet::decode(b).ok());
+            boxes.extend(packets.map(|p| p.mailbox));
+        }
+        if !opts.after_silence.is_over() {
+            self.dial_at_once(&opts.after_silence, &boxes).await;
+        }
+        if self.network_up() || self.over() {
+            return;
+        }
+        self.bootstrap(&opts.builtin).await;
     }
 
     /// Wake subscriptions (stage 6 of the module documentation). `last`: the
@@ -2309,14 +2549,14 @@ where
             None => Vec::new(),
         };
         let view = &self.state.view;
-        let short = &self.short_lived;
+        let (short, left_out) = (&self.short_lived, &self.left_out);
         let owing = push.owing_nodes();
         // Last round: those given up earlier, the ones that answered
         // something during this sync first, beside those that hold it.
         let given_up = &self.cancel_failed;
         let answered = &self.answerers;
         let ranked = |m: &MailboxId| {
-            let mut nodes = view.responsibles_by_score(m, now);
+            let mut nodes = view.responsibles_by_score_without(m, left_out, now);
             if last {
                 let holds = |n: &NodeId| {
                     let mut boxes = push.subs.iter().filter(|((b, _), _)| b == m);
@@ -2329,13 +2569,18 @@ where
         };
         // Nodes met this sync that speak protocol 3 hold no 7-day packet:
         // newer ones first (`prefer_long_lived`), for both kinds.
-        let plan = plan_push(
+        let mut plan = plan_push(
             &push,
             cfg,
             &wanted,
             |m| prefer_long_lived(ranked(m), short, &owing),
             now,
         );
+        // A relay left out is silent in this sync only: it keeps what it
+        // holds, and others stand in for it until a later plan trims them.
+        let left_out = &self.left_out;
+        plan.unsubscribe
+            .retain(|(_, _, node, _)| !left_out.contains(node));
         // Everything to cancel is set aside first: whatever its node does,
         // the new subscriptions are made without waiting for it.
         push.apply_plan(&plan, cfg, day_of(now));
@@ -2606,7 +2851,8 @@ where
         };
         // Newer nodes first; a protocol 3 one still takes the place when
         // no newer one is left.
-        let mut ranked = self.state.view.responsibles_by_score(&mailbox, now);
+        let view = &self.state.view;
+        let mut ranked = view.responsibles_by_score_without(&mailbox, &self.left_out, now);
         ranked.sort_by_key(|n| self.short_lived.contains(n));
         let next = ranked.into_iter().find(|n| {
             !holds(n)
@@ -2641,7 +2887,8 @@ where
     /// is as good as before; so is one that answers `RateLimited`, sent
     /// nothing more in this round. One that fails or stays silent goes to
     /// `cancel_failed`, and is not asked again during this sync.
-    /// Nodes that failed, were rate-limited or are blocked are not asked.
+    /// Nodes that failed, were rate-limited, left out as silent or are
+    /// blocked are not asked.
     /// False if the state could not be saved.
     async fn cancel_round(
         &mut self,
@@ -2664,6 +2911,7 @@ where
                 || self.cancel_failed.contains(&node)
                 || self.failed.contains(&node)
                 || self.limited.contains(&node)
+                || self.left_out.contains(&node)
                 || self.blocked(&node)
             {
                 continue;
@@ -2753,6 +3001,7 @@ where
             || skipped.contains(&id)
             || self.failed.contains(&id)
             || self.limited.contains(&id)
+            || self.left_out.contains(&id)
             || self.blocked(&id)
         {
             return None;

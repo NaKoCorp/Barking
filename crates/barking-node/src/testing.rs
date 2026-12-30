@@ -164,6 +164,9 @@ pub struct NodeSpec {
     /// the pinned ones. The test feeds bulletins through
     /// `TestNode::moderation`.
     pub bulletin_keys: Option<Vec<ed25519_dalek::VerifyingKey>>,
+    /// Keys the node's relay lists are checked against; default: none. The
+    /// test feeds lists through `TestNode::relay_lists`.
+    pub relay_list_keys: Vec<ed25519_dalek::VerifyingKey>,
     /// `ServerConfig::test_gate_addr`.
     pub gate_addr: Option<SocketAddr>,
 }
@@ -192,6 +195,7 @@ impl NodeSpec {
             chunk_rate: None,
             idle_timeout: None,
             bulletin_keys: None,
+            relay_list_keys: Vec::new(),
             gate_addr: None,
         }
     }
@@ -207,6 +211,8 @@ pub struct TestNode {
     pub stats: Arc<ServerStats>,
     /// The node's moderation bulletin, to feed with `Moderation::accept`.
     pub moderation: Arc<crate::moderation::Moderation>,
+    /// The node's relay lists, to feed with `RelayLists::accept`.
+    pub relay_lists: Arc<crate::relay_lists::RelayLists>,
     spec: NodeSpec,
     stop: oneshot::Sender<()>,
     task: JoinHandle<crate::Result<()>>,
@@ -423,8 +429,12 @@ fn launch(
     if let Some(keys) = &spec.bulletin_keys {
         cfg.moderation = Arc::new(crate::moderation::Moderation::new(keys.clone()));
     }
+    cfg.relay_lists = Arc::new(crate::relay_lists::RelayLists::new(
+        spec.relay_list_keys.clone(),
+    ));
     cfg.test_gate_addr = spec.gate_addr;
     let moderation = Arc::clone(&cfg.moderation);
+    let relay_lists = Arc::clone(&cfg.relay_lists);
     let stats = Arc::clone(&cfg.stats);
     let store = NodeStore::open(dir.path().join("node.db")).expect("node database");
     let (tx, rx) = oneshot::channel::<()>();
@@ -441,6 +451,7 @@ fn launch(
         id,
         stats,
         moderation,
+        relay_lists,
         spec,
         stop: tx,
         task,

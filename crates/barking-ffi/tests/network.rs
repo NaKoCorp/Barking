@@ -14,6 +14,24 @@ use barking_node::testing::{
 };
 use common::config;
 
+/// The switch of the web list is on at first; the user's choice outlives the
+/// app, and nothing was fetched for it.
+#[test]
+fn the_switch_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = Device::create(config(&dir, 1), "phone".into())
+        .unwrap()
+        .device;
+    assert!(d.relay_list_web().unwrap());
+    d.set_relay_list_web(false).unwrap();
+    drop(d);
+    let d = Device::open(config(&dir, 1)).unwrap();
+    assert!(!d.relay_list_web().unwrap());
+    d.set_relay_list_web(true).unwrap();
+    assert!(d.relay_list_web().unwrap());
+    assert!(d.relay_list_usage().unwrap().is_empty());
+}
+
 /// The nodes' clock offset (`set_clock_offset`) is process-wide, and
 /// `cargo test` runs the tests of this file in parallel in one process: a
 /// test that moves it holds `NODE_CLOCK` for writing, every other test that
@@ -1024,7 +1042,7 @@ async fn backup_is_written_and_a_partial_view_does_not_restore() {
         // nothing and stays pending for a later try.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Unreachable
+            RestoreSummary::Unreachable { answered: true }
         );
         assert!(restored.contacts().unwrap().is_empty());
         let after = restored.backup_status().unwrap();
@@ -1070,7 +1088,7 @@ async fn erased_backup_is_gone_from_its_nodes() {
         // concluded only from a complete view (M3), so the restore waits.
         assert_eq!(
             restored.restore_contacts(60_000).unwrap(),
-            RestoreSummary::Unreachable
+            RestoreSummary::Unreachable { answered: true }
         );
         let after = restored.backup_status().unwrap();
         assert!(after.restore_pending && !after.enabled, "{after:?}");
@@ -1133,10 +1151,53 @@ fn restore_with_no_node_reachable_is_unreachable() {
         .unwrap();
     assert_eq!(
         restored.restore_contacts(5_000).unwrap(),
-        RestoreSummary::Unreachable
+        RestoreSummary::Unreachable { answered: false }
     );
     assert!(restored.backup_status().unwrap().restore_pending);
     restored.abandon_restore().unwrap();
     let status = restored.backup_status().unwrap();
     assert!(!status.restore_pending && !status.enabled, "{status:?}");
+}
+
+/// Alice knows seven relays, once reached and all silent, and adds by hand
+/// one that answers: her next sync in the app's time goes through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_added_by_hand_and_answering_carries_the_next_sync() {
+    let _clock = NODE_CLOCK.read().await;
+    let nodes = network(0..1, |_| 0).await;
+    let (id, addr) = (nodes[0].id.to_string(), nodes[0].addr.to_string());
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    tokio::task::spawn_blocking(move || {
+        let (alice, bob) = paired_devices(&da, &db);
+        bob.add_node(id.clone(), addr.clone()).unwrap();
+        assert!(bob.sync(30_000).unwrap().network_up);
+        bob.send_text(alice.fingerprint().unwrap(), "hello".into(), None, None)
+            .unwrap();
+        assert!(bob.sync(30_000).unwrap().sent > 0);
+        edit_net_state(&da, |state, now| {
+            for n in 1..8 {
+                let at = std::net::SocketAddrV4::new([127, n as u8, 0, 1].into(), 4433);
+                let record = barking_proto::NodeRecord::sign(&key(n), Some(at), None, now);
+                state.view.insert(record, now);
+                state.view.confirm(&id_of(&key(n)), now);
+            }
+        });
+        assert!(!alice.sync(8_000).unwrap().network_up);
+
+        alice.add_node(id.clone(), addr).unwrap();
+        let detail = alice.check_added_node(id).unwrap();
+        assert!(detail.v4.is_some(), "its record is kept");
+        for text in ["hello", "again"] {
+            let s = alice.sync(8_000).unwrap();
+            assert!(s.network_up, "{s:?}");
+            assert_eq!(s.new_messages.len(), 1, "{s:?}");
+            assert_eq!(s.new_messages[0].text, text);
+            bob.send_text(alice.fingerprint().unwrap(), "again".into(), None, None)
+                .unwrap();
+            bob.sync(30_000).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    stop_all(nodes).await;
 }

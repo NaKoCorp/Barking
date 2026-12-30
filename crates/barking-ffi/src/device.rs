@@ -3,7 +3,7 @@
 //! §3.3): the app never holds the database while suspended.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use barking_core::attachment::NetKind;
@@ -12,6 +12,7 @@ use barking_core::core::{InviteOutcome, MediaUse};
 use barking_core::identity::Fingerprint;
 use barking_core::store::{DeliverySummary, Direction};
 use barking_core::{Core, CoreError};
+use barking_net::AfterSilence;
 use barking_net::geo::IpDb;
 use barking_net::media::{HttpsTransport, MediaKeys};
 use zeroize::{Zeroize, Zeroizing};
@@ -22,6 +23,7 @@ use crate::lock::DbLock;
 use crate::media::{MediaInfo, MediaUnavailableInfo, message_media};
 use crate::reactions::{Quote, ReactionChip, chips_of, quote_of};
 use crate::requests::{InviteLine, invite_line};
+use crate::rescue::Rescues;
 use crate::{BarkingError, guard};
 
 /// The share extension's staging folder, beside the attachment directory
@@ -201,6 +203,12 @@ pub struct Device {
     /// The attachment transfer run of this process, its progress and the
     /// cancels it must see (in memory only).
     pub(crate) transfers: Transfers,
+    /// The rescue entry of this process, and whether it was stopped (in
+    /// memory only).
+    pub(crate) rescue: Rescues,
+    /// The relays just proven alive after a silence, for the next syncs to
+    /// start with (`SyncOptions::after_silence`). In memory only.
+    pub(crate) after_silence: Mutex<AfterSilence>,
 }
 
 /// The network the phone uses, as the app sees it (plan, "network kind"):
@@ -310,6 +318,13 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Device {
+    /// `after_silence`, to read or to replace.
+    pub(crate) fn after_silence(&self) -> MutexGuard<'_, AfterSilence> {
+        self.after_silence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Takes the key out of `config` (spec §7.1): it lives once, in
     /// `Device::key`, zeroized when the device goes. Each call reopens the
     /// database, so the key stays for the device's lifetime. The copies made
@@ -329,6 +344,8 @@ impl Device {
             root_key: Mutex::default(),
             network: Mutex::new(NetworkKind::Constrained),
             transfers: Transfers::default(),
+            rescue: Rescues::default(),
+            after_silence: Mutex::default(),
         })
     }
 

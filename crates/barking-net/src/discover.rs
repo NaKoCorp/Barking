@@ -368,7 +368,7 @@ async fn collect_pings<F>(
 
 /// One bootstrap ping, given up at `deadline` (the full dial timeout): the
 /// dialer then hears of it as the timeout it is.
-async fn timed_ping<D: Dialer>(
+pub(crate) async fn timed_ping<D: Dialer>(
     dialer: &D,
     id: NodeId,
     addrs: Vec<SocketAddr>,
@@ -669,7 +669,12 @@ fn admit_candidate(
 /// if it verifies and belongs to `id`, then confirms the node. Returns
 /// `Some(true)` for a new entry, `Some(false)` for a known one, `None` if
 /// the record was refused.
-fn confirm_reached(view: &mut View, id: NodeId, record: NodeRecord, now: u64) -> Option<bool> {
+pub(crate) fn confirm_reached(
+    view: &mut View,
+    id: NodeId,
+    record: NodeRecord,
+    now: u64,
+) -> Option<bool> {
     if record.verify(now, &view.policy()).ok() != Some(id) {
         return None;
     }
@@ -687,7 +692,7 @@ fn confirm_reached(view: &mut View, id: NodeId, record: NodeRecord, now: u64) ->
 /// Waits for the first of `pending` to finish (the earliest in the list when
 /// several are ready), removes it and returns its output. `pending` must not
 /// be empty.
-async fn next_ready<F: Future + Unpin>(pending: &mut Vec<F>) -> F::Output {
+pub(crate) async fn next_ready<F: Future + Unpin>(pending: &mut Vec<F>) -> F::Output {
     std::future::poll_fn(|cx| {
         for i in 0..pending.len() {
             if let Poll::Ready(v) = Pin::new(&mut pending[i]).poll(cx) {

@@ -7,10 +7,14 @@ pub mod admission;
 pub mod attachments;
 pub mod census;
 pub mod discover;
+pub mod list_fetch;
 pub mod media;
+pub mod meet;
 pub mod nodes;
 pub mod plan;
 pub mod push;
+pub mod relay_lists;
+pub mod rescue;
 pub mod score;
 pub mod slots;
 pub mod state;
@@ -34,9 +38,9 @@ pub use plan::{Ledger, PlannedDeposit};
 pub use score::{Score, ScoreEvent};
 pub use state::NetState;
 pub use sync::{
-    Connector, DepositOutcome, DepositReply, Depositor, FetchReply, FetchStop, Fetcher,
-    IssueOutcome, IssueReply, LinkPage, QUICK_DEADLINE, QuickOptions, SubscribeReply, Subscriber,
-    SyncOptions, SyncReport, quick_sync, sync,
+    AfterSilence, Connector, DepositOutcome, DepositReply, Depositor, FetchReply, FetchStop,
+    Fetcher, IssueOutcome, IssueReply, LinkPage, QUICK_DEADLINE, QuickOptions, SubscribeReply,
+    Subscriber, SyncOptions, SyncReport, quick_sync, sync,
 };
 pub use view::{NodeEntry, View};
 

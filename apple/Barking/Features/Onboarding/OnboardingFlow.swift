@@ -45,7 +45,7 @@ struct OnboardingFlow: View {
                     case .link:
                         LinkFromExistingView()
                     case .restoreResult:
-                        RestoreResultView(state: model.restoreState ?? .searching) { restoreAction($0) }
+                        RestoreResultView(state: model.restoreState ?? .searching, rescuing: model.rescuing) { restoreAction($0) }
                     }
                 }
         }

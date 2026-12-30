@@ -517,6 +517,12 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func quickSync(deadlineMs: UInt64) throws -> SyncSummary { throw Never() }
     func restoreContacts(deadlineMs: UInt64) throws -> RestoreSummary { throw Never() }
     func abandonRestore() throws { throw Never() }
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult { throw Never() }
+    func stopRescue() {}
+    func cancelRescue() {}
+    func relayListWeb() throws -> Bool { throw Never() }
+    func setRelayListWeb(on: Bool) throws { throw Never() }
+    func relayListUsage() throws -> [RelayListUsage] { throw Never() }
     func backupStatus() throws -> BackupStatus { throw Never() }
     func enableBackup(deadlineMs: UInt64) throws -> BackupStatus { throw Never() }
     func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary? { throw Never() }
@@ -524,6 +530,7 @@ final class PreviewSheetDevice: DeviceHandle, @unchecked Sendable {
     func addNode(id: String, addr: String) throws { throw Never() }
     func nodeDetail(id: String) throws -> NodeDetail { throw Never() }
     func refreshNodeInfo(id: String) throws -> NodeDetail { throw Never() }
+    func checkAddedNode(id: String) throws -> NodeDetail { throw Never() }
     func removeNode(id: String) throws { throw Never() }
     func blockNode(id: String) throws { throw Never() }
     func unblockNode(id: String) throws { throw Never() }

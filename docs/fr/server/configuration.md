@@ -196,18 +196,36 @@ La liste ne vient jamais des abonnements. `Info` est public : un état tiré des
 
 ## [moderation]
 
-Le bulletin de modération : la liste des identités que NakoCorp a exclues de Barking, signée par des clés intégrées au nœud et à l'app. Le nœud le récupère, le vérifie et le sert aux clients, qui ne contactent jamais eux-mêmes le site de NakoCorp.
+Le bulletin de modération : la liste des identités que NakoCorp a exclues de Barking, signée par des clés intégrées au nœud et à l'app. Le nœud le récupère, le vérifie et le sert aux clients, qui ne contactent jamais le site de NakoCorp pour l'obtenir.
 
 ### `bulletin_url`
 
 L'adresse HTTPS où le bulletin est récupéré. Par défaut : `https://www.nakocorp.com/moderation/bulletin.json`. Vide (`""`) : aucune récupération, le nœud ne sert pas de bulletin.
 
-Le nœud le récupère au démarrage, puis toutes les 15 minutes, et garde en mémoire le dernier accepté ; un redémarrage le récupère à nouveau. Un bulletin n'est accepté que s'il est signé par une clé intégrée et qu'il n'est pas plus ancien que celui détenu. Une récupération qui échoue (y compris un fichier vide, comme un relais de CDN peut en servir un moment après un déploiement), ou un bulletin qui ne se vérifie pas, conserve le précédent et écrit une ligne de journal avec la raison, jamais l'adresse. Le nœud réessaie alors plus tôt : après 1, 2, 4 et 8 minutes, puis toutes les 15 minutes. Les clients demandent le bulletin sur des connexions déjà ouvertes ; le nœud répond depuis la mémoire et n'écrit rien sur celui qui demande. L'hébergeur du site voit l'adresse du nœud, que le nœud publie déjà.
+Le nœud le récupère au démarrage, puis toutes les 15 minutes, et garde en mémoire le dernier accepté ; un redémarrage le récupère à nouveau. Un bulletin n'est accepté que s'il est signé par une clé intégrée et qu'il n'est pas plus ancien que celui détenu. Une récupération qui échoue (y compris un fichier vide, comme un relais de CDN peut en servir un moment après un déploiement), ou un bulletin qui ne se vérifie pas, conserve le précédent et écrit une ligne de journal avec la raison, jamais l'adresse. Le nœud réessaie alors plus tôt : après 1, 2, 4 et 8 minutes, puis toutes les 15 minutes. Les clients demandent le bulletin sur des connexions déjà ouvertes ; le nœud répond depuis la mémoire et n'écrit rien sur celui qui demande. L'hébergeur du site voit l'adresse du nœud, qu'un nœud doté de `[dht] public_addr` publie déjà.
 
 ```toml
 [moderation]
 bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
 ```
+
+## [relay_lists]
+
+Les listes de relais signées : des relais qu'un client essaie quand aucun de ceux qu'il connaît ne répond. Le nœud télécharge les listes, les vérifie et les sert aux clients. Il ne s'en sert pas lui-même : ses points d'entrée restent la liste intégrée et `[dht] bootstrap`. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
+
+### `urls`
+
+Les adresses où télécharger les listes, en HTTPS seulement. Par défaut : absent, les adresses intégrées pour chaque signataire auquel cette version fait confiance.
+
+- **D'autres adresses** remplacent celles qui sont intégrées, par exemple celles d'une copie que vous hébergez. Les signataires restent les mêmes : une liste signée par une autre clé est refusée.
+- **Une liste vide** (`urls = []`) coupe la fonction : aucun téléchargement, et aucune liste servie, pas même une liste enregistrée auparavant.
+
+```toml
+[relay_lists]
+urls = []
+```
+
+Le nœud télécharge chaque adresse au démarrage, puis toutes les heures. Un téléchargement qui échoue, ou une liste refusée (signature, dates, numéro plus ancien), conserve la liste précédente et écrit une ligne de journal avec la raison, jamais l'adresse. Le nœud réessaie alors plus tôt : après 1, 2, 4, 8, 16 et 32 minutes, puis toutes les heures. Il garde la dernière liste de chaque signataire en mémoire et dans son répertoire de données (`relay-list-<identifiant de clé>.json`) : un redémarrage pendant une panne du site la sert encore. Une liste expirée n'est plus servie. Le nœud n'écrit rien sur celui qui demande une liste. L'hébergeur du site voit l'adresse du nœud, qu'un nœud doté de `[dht] public_addr` publie déjà.
 
 ## Pour la suite
 

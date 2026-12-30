@@ -162,6 +162,9 @@ struct LogDay: Identifiable, Equatable {
     /// provider, one line per provider, counted by the core per day only
     /// (spec §6.3, spec GIF §6.7).
     var media: [String] = []
+    /// "Relay list: site contacted 2 times": the day's contacts with the
+    /// site of the signed relay list; nil without any.
+    var relayList: String?
 }
 
 /// A line of "Where my data is".
@@ -194,6 +197,7 @@ final class TransparencyModel {
     private let locale: Locale
     private let protection: () -> String
     private let calendar: Calendar
+    private let now: () -> Date
     private(set) var days: [LogDay] = []
     private(set) var dataRows: [DataRow] = []
     /// Nil until read.
@@ -231,6 +235,8 @@ final class TransparencyModel {
     /// This phone's calls to the media providers, by local date (`GifDay`)
     /// and provider.
     private var mediaUsage: [MediaUsageDayInfo] = []
+    /// This phone's contacts with the site of the signed relay list, by UTC day.
+    private var listUsage: [RelayListUsage] = []
     /// Reads of the settings started: the last one is the one to publish.
     private var readings = 0
     /// The journal's first page is shown.
@@ -241,15 +247,18 @@ final class TransparencyModel {
 
     init(core: CoreService, push: PushToken = .shared,
          protection: @escaping () -> String = { KeyStore.live.protection },
-         calendar: Calendar = .current, locale: Locale = .current) {
+         calendar: Calendar = .current, locale: Locale = .current,
+         now: @escaping () -> Date = { Date() }) {
         self.core = core
         self.push = push
         self.locale = locale
         self.protection = protection
         self.calendar = calendar
+        self.now = now
     }
 
-    var isEmpty: Bool { rows.isEmpty }
+    /// Nothing to list: neither an event nor a day's count.
+    var isEmpty: Bool { days.isEmpty }
     /// The oldest row loaded: showing it asks for the next page.
     var oldestID: Int64? { cursor }
 
@@ -279,6 +288,7 @@ final class TransparencyModel {
         let media = try? await core.mediaSettings()
         // The calls of the last 30 days with any provider, on now or not.
         let usage = (try? await core.mediaUsage(days: 30)) ?? []
+        let lists = (try? await core.relayListUsage()) ?? []
         let backup = Self.backup(try? await core.backupStatus())
         guard reading == readings else { return }
 
@@ -289,10 +299,11 @@ final class TransparencyModel {
         wakeRows = (nodes ?? []).map { Self.wakeRow($0, calendar: calendar, locale: locale) }
         self.providers = providers
         mediaUsage = usage
+        listUsage = lists
         map = .make(wake: prefsFailed ? nil : wakeState, subscribed: nodes.map { !$0.isEmpty },
                     media: gifProvider == nil ? nil : media?.enabled, provider: gifProvider?.name, backup: backup)
         // The journal shown counts the calls too.
-        if journalRead { days = withMediaUsage(Self.group(rows, calendar: calendar)) }
+        if journalRead { days = withUsage(Self.group(rows, calendar: calendar)) }
     }
 
     /// Whether nodes may hold a copy of the contacts: also after it was
@@ -315,11 +326,16 @@ final class TransparencyModel {
                       bundle: bundle, locale: locale)
     }
 
+    /// "Relay list: site contacted 3 times".
+    static func relayListLine(_ contacts: UInt32, bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "Relay list: site contacted \(Int(contacts)) times", bundle: bundle, locale: locale)
+    }
+
     /// The journal's days with each provider's line of each day it was
-    /// called. A day with calls and no entry is added, but not beyond the
-    /// entries loaded while older pages remain (it comes with its page).
-    /// Not under "Keys and devices".
-    private func withMediaUsage(_ days: [LogDay]) -> [LogDay] {
+    /// called, and that of the relay list's site. A day with calls and no
+    /// entry is added, but not beyond the entries loaded while older pages
+    /// remain (it comes with its page). Not under "Keys and devices".
+    private func withUsage(_ days: [LogDay]) -> [LogDay] {
         guard filter == .everything else { return days }
         var days = days
         // Known providers in their order, then any other (no longer in use).
@@ -331,14 +347,29 @@ final class TransparencyModel {
             let name = providers.first { $0.id == u.provider }?.name ?? String(localized: "Another provider")
             let line = Self.usageLine(name: name, searches: u.searches, previews: u.previews,
                                       shown: u.shown, locale: locale)
-            if let i = days.firstIndex(where: { $0.date == date }) {
-                days[i].media.append(line)
-            } else if !canLoadMore || date >= (days.last?.date ?? .distantPast) {
-                let at = days.firstIndex { $0.date < date } ?? days.endIndex
-                days.insert(LogDay(date: date, rows: [], media: [line]), at: at)
-            }
+            if let i = place(date, in: &days) { days[i].media.append(line) }
+        }
+        // That site is counted by UTC day, which can already be tomorrow here.
+        let today = calendar.startOfDay(for: now())
+        var contacts: [Date: UInt32] = [:]
+        for u in listUsage where u.contacts > 0 {
+            guard let date = GifDay.date(of: u.day, in: calendar) else { continue }
+            contacts[min(date, today), default: 0] += u.contacts
+        }
+        for (date, n) in contacts {
+            if let i = place(date, in: &days) { days[i].relayList = Self.relayListLine(n, locale: locale) }
         }
         return days
+    }
+
+    /// Where `date` is among `days`, added if need be; nil when its page is
+    /// not loaded yet.
+    private func place(_ date: Date, in days: inout [LogDay]) -> Int? {
+        if let i = days.firstIndex(where: { $0.date == date }) { return i }
+        guard !canLoadMore || date >= (days.last?.date ?? .distantPast) else { return nil }
+        let at = days.firstIndex { $0.date < date } ?? days.endIndex
+        days.insert(LogDay(date: date, rows: []), at: at)
+        return at
     }
 
     /// "3 mailboxes · messages, receipts · until Nov 13, 2025": `expiresDay`
@@ -398,7 +429,7 @@ final class TransparencyModel {
         cursor = rows.last?.id
         canLoadMore = page.count == Int(Self.pageSize)
         journalRead = true
-        days = withMediaUsage(Self.group(rows, calendar: calendar))
+        days = withUsage(Self.group(rows, calendar: calendar))
     }
 
     /// Rows (newest first) by day. Rows are ordered by id, the day groups

@@ -64,10 +64,30 @@ public protocol DeviceHandle: ShareDevice {
     /// what is left to erase, nil once every node took the deletion. Off even
     /// when it throws `Network`.
     func eraseBackup(deadlineMs: UInt64) throws -> EraseSummary?
+    /// After a sync or a restore that reached no relay: tries the relays of
+    /// the signed lists, within `deadlineMs`, without holding the database
+    /// meanwhile. `manual`: the user asked. The app in the foreground only.
+    func rescueEntry(manual: Bool, deadlineMs: UInt64) throws -> RescueResult
+    /// Ends the rescue going in this process at once and refuses every later
+    /// one on this device: before its account is erased. Memory only.
+    func stopRescue()
+    /// Ends the rescue going, if any, at once, but not the later ones: the
+    /// app leaves the foreground. What it contacted is recorded. Memory only.
+    func cancelRescue()
+    /// Whether a rescue may fetch the list from its site (on by default).
+    func relayListWeb() throws -> Bool
+    /// Off, it ends the rescue going too: the site is no longer contacted.
+    func setRelayListWeb(on: Bool) throws
+    /// Contacts with that site by UTC day since 1970, newest first.
+    func relayListUsage() throws -> [RelayListUsage]
     func nodes() throws -> [NodeInfo]
     func addNode(id: String, addr: String) throws
     func nodeDetail(id: String) throws -> NodeDetail
     func refreshNodeInfo(id: String) throws -> NodeDetail
+    /// `refreshNodeInfo` for a relay just added by hand: if it answers, its
+    /// record is kept, the relays it names are learned, and the next sync
+    /// starts with it.
+    func checkAddedNode(id: String) throws -> NodeDetail
     func removeNode(id: String) throws
     func blockNode(id: String) throws
     func unblockNode(id: String) throws
@@ -334,6 +354,10 @@ public struct SyncOutcome: Sendable, Equatable {
     /// Requesters whose request moved during the sync, notified or not.
     public var requestContacts: [String] = []
 
+    /// The sync ran and no relay answered: what a rescue entry is for. False
+    /// when it failed for another reason (the database, a closed service).
+    public var reachedNobody = false
+
     /// Something came in or went out: what a background wake reports.
     public var changed: Bool { items > 0 || received > 0 || sent > 0 }
 
@@ -357,7 +381,8 @@ public struct SyncOutcome: Sendable, Equatable {
                            syncedContacts: s.syncedContacts, newMessages: s.newMessages,
                            newReactions: s.newReactions, reactionContacts: s.reactionContacts,
                            expired: s.expired, newRequests: s.newRequests,
-                           requestContacts: s.requestContacts)
+                           requestContacts: s.requestContacts,
+                           reachedNobody: !s.networkUp && s.error == nil)
     }
 }
 

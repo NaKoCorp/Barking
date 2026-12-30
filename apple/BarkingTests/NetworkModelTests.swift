@@ -439,3 +439,551 @@ final class NodeListTests: XCTestCase {
         XCTAssertEqual(m.moderation?.issuedAt, t0)
     }
 }
+
+/// Whose fault it is when no relay answers, and what comes of a relay added
+/// by hand (signed relay lists). The class is in `SettingsTests.swift`.
+extension NetworkModelTests {
+    private static let id = String(repeating: "A", count: 52)
+    private static let addr = "203.0.113.7:4433"
+
+    /// Holds each `sleep` until it is let go.
+    @MainActor
+    private final class Gate {
+        private(set) var asked: [Duration] = []
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var count: Int { waiting.count }
+        func wait(_ d: Duration) async {
+            asked.append(d)
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        func open() {
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    private static func summary(up: Bool, error: String? = nil) -> SyncSummary {
+        SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: up, error: error)
+    }
+
+    /// A device no relay answers, whose rescues observe `result`.
+    private func silentDevice(_ result: RescueResult = .notTested) -> FakeDevice {
+        let d = FakeDevice()
+        d.nodeList = [Self.detail().node]
+        d.summary = Self.summary(up: false)
+        d.rescueResult = result
+        return d
+    }
+
+    private func service(_ d: FakeDevice, network: FakeNetwork? = nil) -> CoreService {
+        CoreService(device: d, runner: DirectRunner(), network: network, isForeground: { true })
+    }
+
+    private func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    /// The tab after a sync that reached nobody.
+    private func synced(_ d: FakeDevice, network: FakeNetwork? = nil) async -> NetworkModel {
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        let m = NetworkModel(core: core)
+        await m.load()
+        return m
+    }
+
+    // MARK: Trouble
+
+    func testAnOfflineRescueReadsAsOffline() async {
+        let m = await synced(silentDevice(.offline))
+        XCTAssertEqual(m.trouble, .offline)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    func testAnUnreachableSiteBlamesTheConnection() async {
+        let m = await synced(silentDevice(.siteUnreachable))
+        XCTAssertEqual(m.trouble, .connection)
+    }
+
+    func testAReachedSiteBlamesTheRelays() async {
+        let m = await synced(silentDevice(.relaysSilent))
+        XCTAssertEqual(m.trouble, .relaysSilent)
+    }
+
+    /// Nothing observed: the plain "No relay answers".
+    func testNoTestIsPlainlySilent() async {
+        let m = await synced(silentDevice(.notTested))
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// The rescue found relays, and the sync after it failed all the same.
+    func testAReachedRescueIsPlainlySilent() async {
+        let d = silentDevice(.reached(relays: 2))
+        let m = await synced(d)
+        XCTAssertEqual(d.syncCalls, 2)
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// The phone says it has no network: that wins over what a rescue saw.
+    func testAnUnsatisfiedPathIsOfflineWhateverTheRescueSaw() async {
+        for result in [RescueResult.relaysSilent, .siteUnreachable, .notTested] {
+            let network = FakeNetwork(.wifi)
+            network.isOffline = true
+            let m = await synced(silentDevice(result), network: network)
+            XCTAssertEqual(m.trouble, .offline, "\(result)")
+        }
+    }
+
+    func testNoTroubleOnceARelayAnswers() async {
+        let d = silentDevice(.relaysSilent)
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertNil(m.trouble, "never synced")
+        await m.syncNow()
+        XCTAssertEqual(m.trouble, .relaysSilent)
+        d.summary = Self.summary(up: true)
+        network.isOffline = true
+        await m.syncNow()
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.state, .answered)
+    }
+
+    /// The last sync failed on this iPhone (the database): it says nothing
+    /// of the network.
+    func testALocalFailureIsNoTrouble() async {
+        let d = silentDevice(.relaysSilent)
+        let m = NetworkModel(core: service(d))
+        await m.syncNow()
+        XCTAssertEqual(m.trouble, .relaysSilent)
+        d.syncError = BarkingError.Locked
+        await m.syncNow()
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.state, .failedHere)
+    }
+
+    func testScanIsOfferedOnlyWhenRelaysAreSilent() async {
+        for (result, offered) in [(RescueResult.relaysSilent, true), (.siteUnreachable, false), (.offline, false),
+                                  (.notTested, false), (.reached(relays: 1), false)] {
+            let m = await synced(silentDevice(result))
+            XCTAssertEqual(m.offersScan, offered, "\(result)")
+        }
+        let network = FakeNetwork(.wifi)
+        network.isOffline = true
+        let offline = await synced(silentDevice(.relaysSilent), network: network)
+        XCTAssertFalse(offline.offersScan, "the phone has no network")
+        let d = silentDevice(.relaysSilent)
+        d.summary = Self.summary(up: true)
+        let up = await synced(d)
+        XCTAssertFalse(up.offersScan)
+    }
+
+    /// A result stands under 15 minutes, across rescues that tested nothing;
+    /// then the tab says "No relay answers" as soon as it shows again, with no
+    /// change published in between.
+    func testAStaleTestFallsBackToNoRelayAnswers() async throws {
+        let d = silentDevice(.relaysSilent)
+        let core = service(d)
+        _ = await core.sync(reason: .timer)
+        d.rescueResult = .notTested
+        _ = await core.sync(reason: .timer)
+        let last = await core.lastRescue
+        let at = try XCTUnwrap(last?.at)
+        var now = at.addingTimeInterval(14 * 60 + 59)
+        let m = NetworkModel(core: core, clock: { now })
+        await m.load()
+        XCTAssertEqual(m.trouble, .relaysSilent)
+        now = at.addingTimeInterval(15 * 60)
+        await m.appear(now: Date())
+        XCTAssertEqual(d.syncCalls, 2, "no sync: only the tab showing again")
+        XCTAssertNil(m.trouble)
+        XCTAssertFalse(m.offersScan)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// Another network: what the relays did on the last one says nothing of
+    /// this one, until the next test. A relay may still be scanned.
+    func testAnotherNetworkDropsTheClaimAndKeepsTheScan() async {
+        let d = silentDevice(.relaysSilent)
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertEqual(m.notice, .relaysSilent)
+        XCTAssertTrue(m.offersScan)
+        let seen = Seen(await core.changes)
+        network.change()
+        let told = await eventually { seen.all.contains(.network) }
+        XCTAssertTrue(told, "the tab reads again")
+        await m.syncStarted()
+        XCTAssertNil(m.notice)
+        XCTAssertEqual(m.state, .silent)
+        XCTAssertTrue(m.offersScan)
+        XCTAssertEqual(d.syncCalls, 1, "no sync without a return online")
+        // A rescue that tests nothing proves nothing either.
+        d.rescueResult = .notTested
+        await m.syncNow()
+        XCTAssertNil(m.notice)
+        XCTAssertTrue(m.offersScan)
+        d.rescueResult = .relaysSilent
+        await m.syncNow()
+        XCTAssertEqual(m.notice, .relaysSilent)
+        d.summary = Self.summary(up: true)
+        await m.syncNow()
+        XCTAssertFalse(m.offersScan)
+    }
+
+    /// The network changed while the rescue ran: it tested the last one.
+    func testARescueAcrossTwoNetworksClaimsNothing() async {
+        let d = silentDevice(.relaysSilent)
+        d.rescueDelay = 0.3
+        let network = FakeNetwork(.wifi)
+        let core = service(d, network: network)
+        let sync = Task { await core.sync(reason: .timer) }
+        _ = await eventually { d.rescues.count == 1 }
+        network.change()
+        _ = await sync.value
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertNil(m.notice)
+        XCTAssertTrue(m.offersScan)
+    }
+
+    /// The network is back: "No internet connection" goes, and the tab says
+    /// what the sync started at once found.
+    func testBackOnlineTakesTheOfflineMessageAway() async {
+        let d = silentDevice(.offline)
+        let network = FakeNetwork(.wifi)
+        network.isOffline = true
+        let core = service(d, network: network)
+        _ = await core.sync(reason: .timer)
+        let m = NetworkModel(core: core)
+        await m.load()
+        XCTAssertEqual(m.trouble, .offline)
+        // As the core when the last rescue is too recent.
+        d.rescueResult = .notTested
+        network.comeBack()
+        let over = await eventually {
+            let syncing = await core.isSyncing
+            return d.rescues.count == 2 && !syncing
+        }
+        XCTAssertTrue(over)
+        await m.load()
+        XCTAssertNil(m.trouble)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// The button says why no relay answered in the same announcement: a
+    /// second one would cut the first.
+    func testTheButtonSaysWhyNoRelayAnswers() async {
+        let en = Locale(identifier: "en")
+        let d = silentDevice(.siteUnreachable)
+        let m = NetworkModel(core: service(d))
+        var said: [String] = []
+        m.announce = { said.append($0) }
+        await m.syncAndSay(locale: en)
+        XCTAssertEqual(said, ["Still unreachable · nothing waits. Check your connection"])
+        d.rescueResult = .notTested
+        d.summary = Self.summary(up: true)
+        await m.syncAndSay(locale: en)
+        XCTAssertEqual(said.last, "Up to date")
+    }
+
+    /// Without any relay, the search shows too, and what to do stays.
+    func testTheSearchShowsWithoutARelay() async {
+        let d = silentDevice(.relaysSilent)
+        d.nodeList = []
+        let core = service(d)
+        let m = NetworkModel(core: core, sleep: { _ in })
+        await m.load()
+        XCTAssertEqual(m.state, .noRelay)
+        d.holdRescue = true
+        let sync = Task { await core.sync(reason: .timer) }
+        _ = await eventually { await core.rescuing }
+        await m.load()
+        let said = await eventually { m.state == .rescuing }
+        XCTAssertTrue(said)
+        XCTAssertTrue(m.hasNoRelay)
+        d.stopRescue()
+        _ = await sync.value
+        await m.load()
+        XCTAssertEqual(m.state, .noRelay)
+    }
+
+    // MARK: Looking for other relays
+
+    /// An automatic rescue is often over within milliseconds: nothing is
+    /// said before half a second.
+    func testTheSearchIsSaidOnlyOnceItLasts() async {
+        let d = silentDevice(.relaysSilent)
+        let core = service(d)
+        let gate = Gate()
+        let m = NetworkModel(core: core, sleep: { await gate.wait($0) })
+        await m.syncNow()
+        XCTAssertEqual(m.trouble, .relaysSilent)
+        XCTAssertFalse(m.rescuing)
+        d.holdRescue = true
+        let sync = Task { await core.sync(reason: .timer) }
+        let started = await eventually { await core.rescuing }
+        XCTAssertTrue(started)
+        await m.load()
+        await m.load()
+        let asked = await eventually { gate.count == 1 }
+        XCTAssertTrue(asked)
+        XCTAssertFalse(m.rescuing, "not at once")
+        XCTAssertEqual(m.state, .syncing)
+        XCTAssertEqual(m.notice, .relaysSilent, "what was known stays meanwhile")
+        gate.open()
+        let said = await eventually { m.rescuing }
+        XCTAssertTrue(said)
+        XCTAssertEqual(m.state, .rescuing)
+        XCTAssertNil(m.notice, "no action during the search")
+        XCTAssertFalse(m.offersScan)
+        let last = gate.asked.last ?? .zero
+        XCTAssertTrue(last > .milliseconds(200) && last <= .milliseconds(500), "\(last)")
+        d.stopRescue()
+        _ = await sync.value
+        await m.load()
+        XCTAssertFalse(m.rescuing)
+        XCTAssertEqual(m.state, .silent)
+        XCTAssertEqual(m.notice, .relaysSilent)
+    }
+
+    /// Over before the half second, or replaced by a later one: not said,
+    /// even if the tab read nothing in between.
+    func testAShortSearchIsNeverSaid() async {
+        let d = silentDevice(.notTested)
+        let core = service(d)
+        let gate = Gate()
+        let m = NetworkModel(core: core, sleep: { await gate.wait($0) })
+        d.rescueDelay = 0.2
+        let short = Task { await core.sync(reason: .timer) }
+        _ = await eventually { await core.rescuing }
+        await m.load()
+        let asked = await eventually { gate.count == 1 }
+        XCTAssertTrue(asked)
+        _ = await short.value
+        d.holdRescue = true
+        let next = Task { await core.sync(reason: .timer) }
+        let again = await eventually { await core.rescuing }
+        XCTAssertTrue(again)
+        gate.open()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(m.rescuing, "another search, which did not last yet")
+        d.stopRescue()
+        _ = await next.value
+    }
+
+    // MARK: Adding a relay
+
+    private static func detail() -> NodeDetail {
+        let node = NodeInfo(id: id, addr: addr, reliability: .new, score: 0.5, manual: true, fromCard: false,
+                            lastSeen: 0, latencyMs: 20, inUse: true, origin: nil, mySubscriptions: 0, kind: .manual)
+        return NodeDetail(node: node, v4: addr, v6: nil, report: nil, fetchedAt: nil, peerVersion: 10)
+    }
+
+    func testARelayThatAnswers() async {
+        let d = silentDevice(.relaysSilent)
+        d.nodeDetailResult = Self.detail()
+        let m = NetworkModel(core: service(d))
+        var kept = 0
+        let check = await m.addAndCheck(id: Self.id, addr: Self.addr) { kept = d.syncCalls + 1 }
+        XCTAssertEqual(check, .answers, "whatever the sync says")
+        XCTAssertEqual(m.addCheck, .answers)
+        XCTAssertEqual(d.addedNodes, ["\(Self.id)@\(Self.addr)"])
+        XCTAssertEqual(d.nodeCalls, ["check:\(Self.id)"], "the next sync starts with it")
+        XCTAssertEqual(d.syncCalls, 1, "a sync follows")
+        XCTAssertEqual(kept, 1, "said kept before the sync")
+        XCTAssertEqual(d.rescues.map(\.manual), [true])
+    }
+
+    /// Another relay answered, this one did not.
+    func testARelayThatIsSilent() async {
+        let d = FakeDevice()
+        d.refreshError = BarkingError.Network(detail: "timeout")
+        d.refreshDelay = 0.3
+        let m = NetworkModel(core: service(d))
+        let adding = Task { await m.addAndCheck(id: Self.id, addr: Self.addr) }
+        // Asked again after the sync: the tab says it is checking all along.
+        for asked in 1...2 {
+            let reached = await eventually { d.nodeCalls.count == asked }
+            XCTAssertTrue(reached)
+            XCTAssertTrue(m.checkingRelay, "\(asked)")
+        }
+        let check = await adding.value
+        XCTAssertEqual(check, .silent)
+        XCTAssertEqual(m.addCheck, .silent)
+        XCTAssertFalse(m.checkingRelay)
+    }
+
+    /// Nobody answers: this relay is not accused.
+    func testNobodyAnswersDoesNotAccuseTheRelay() async {
+        for result in [RescueResult.offline, .siteUnreachable, .relaysSilent, .notTested] {
+            let d = silentDevice(result)
+            d.refreshError = BarkingError.Network(detail: "timeout")
+            let m = NetworkModel(core: service(d))
+            let check = await m.addAndCheck(id: Self.id, addr: Self.addr)
+            XCTAssertEqual(check, .nobodyAnswers, "\(result)")
+        }
+    }
+
+    /// The relay the sync reached is the one just added, or it could not be
+    /// asked before (the database): asked again, it answers.
+    func testTheOnlyRelayTheSyncReachedIsNotAccused() async {
+        for error in [BarkingError.Network(detail: "timeout"), .Locked] {
+            let d = FakeDevice()
+            d.nodeDetailResult = Self.detail()
+            d.refreshError = error
+            d.onSync = { [unowned d] in d.refreshError = nil }
+            let m = NetworkModel(core: service(d))
+            let check = await m.addAndCheck(id: Self.id, addr: Self.addr)
+            XCTAssertEqual(check, .answers, "\(error)")
+        }
+    }
+
+    func testARefusedRelayIsNeitherAskedNorSynced() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: service(d))
+        let typo = await m.addAndCheck(id: "SHORT", addr: Self.addr) { XCTFail("not kept") }
+        XCTAssertEqual(typo, .refused)
+        XCTAssertNotNil(m.addError)
+        d.addNodeError = BarkingError.InvalidInput(detail: "node is blocked")
+        let blocked = await m.addAndCheck(id: Self.id, addr: Self.addr) { XCTFail("not kept") }
+        XCTAssertEqual(blocked, .refused)
+        XCTAssertEqual(m.addError, "This relay could not be added.")
+        XCTAssertNil(m.addCheck)
+        XCTAssertFalse(m.checkingRelay)
+        XCTAssertEqual(d.nodeCalls, [])
+        XCTAssertEqual(d.syncCalls, 0)
+    }
+
+    func testASilentRelayIsKept() async {
+        for up in [true, false] {
+            let d = silentDevice(.siteUnreachable)
+            d.summary = Self.summary(up: up)
+            d.refreshError = BarkingError.Network(detail: "timeout")
+            let m = NetworkModel(core: service(d))
+            var kept = false
+            let check = await m.addAndCheck(id: Self.id, addr: Self.addr) { kept = true }
+            XCTAssertEqual(check, up ? .silent : .nobodyAnswers)
+            XCTAssertTrue(kept)
+            XCTAssertEqual(d.addedNodes, ["\(Self.id)@\(Self.addr)"])
+            XCTAssertFalse(d.nodeCalls.contains { $0.hasPrefix("remove:") || $0.hasPrefix("block:") })
+        }
+    }
+
+    /// The line goes with the next sync, as the one of "Sync now".
+    func testTheLineOfAnAddedRelayRetires() async {
+        let d = FakeDevice()
+        d.nodeDetailResult = Self.detail()
+        let m = NetworkModel(core: service(d))
+        _ = await m.addAndCheck(id: Self.id, addr: Self.addr)
+        XCTAssertEqual(m.addCheck, .answers)
+        await m.syncNow()
+        XCTAssertNil(m.addCheck)
+    }
+
+    // MARK: Backup relay list
+
+    func testSwitchIsOnByDefaultAndPersists() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: service(d))
+        XCTAssertNil(m.listWeb, "not read yet")
+        await m.load()
+        XCTAssertEqual(m.listWeb, true)
+        await m.setListWeb(false).value
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+        XCTAssertFalse(d.listWeb, "the core holds it")
+        let again = NetworkModel(core: service(d))
+        await again.load()
+        XCTAssertEqual(again.listWeb, false)
+    }
+
+    /// What shows is what the core holds: never "off" while the site may
+    /// still be contacted.
+    func testARejectedChangePutsTheSwitchBack() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: service(d))
+        await m.load()
+        d.listWebError = BarkingError.Storage(detail: "busy")
+        await m.setListWeb(false).value
+        XCTAssertEqual(m.listWeb, true)
+        XCTAssertTrue(m.listWebNotSaved)
+        d.listWebError = nil
+        await m.setListWeb(false).value
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+    }
+
+    /// Stores the first change of the switch after the second.
+    private final class LateFirstRunner: CallRunner, @unchecked Sendable {
+        private let lock = NSLock()
+        private var changes = 0
+        func run<T: Sendable>(_ name: String, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+            let first = lock.withLock { () -> Bool in
+                if name == "list-web-set" { changes += 1; return changes == 1 }
+                return false
+            }
+            if first { try? await Task.sleep(for: .milliseconds(200)) }
+            return try body()
+        }
+    }
+
+    /// Quick taps: the core ends with the last one, whatever each takes, and
+    /// a read meanwhile does not put the switch back.
+    func testQuickTapsKeepTheLastChoice() async {
+        let d = FakeDevice()
+        let m = NetworkModel(core: CoreService(device: d, runner: LateFirstRunner()))
+        await m.load()
+        let taps = [true, false].map { m.setListWeb($0) }
+        XCTAssertEqual(m.listWeb, false, "shown at once")
+        await m.load()
+        XCTAssertEqual(m.listWeb, false)
+        for tap in taps { await tap.value }
+        XCTAssertFalse(d.listWeb)
+        XCTAssertEqual(m.listWeb, false)
+        XCTAssertFalse(m.listWebNotSaved)
+    }
+
+    func testBackupListTexts() {
+        let en = Locale(identifier: "en"), fr = Locale(identifier: "fr")
+        XCTAssertEqual(NetworkModel.listWebText(bundle: .strings(for: en), locale: en),
+                       "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.")
+        XCTAssertEqual(NetworkModel.listWebText(bundle: .strings(for: fr), locale: fr),
+                       "Quand aucun relais ne répond, Barking télécharge une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors ton adresse IP et peut en déduire que tu utilises Barking. Désactivée, la liste ne vient que des relais.")
+        XCTAssertEqual(Bundle.strings(for: fr).localizedString(forKey: "Backup relay list", value: nil, table: nil), "Liste de secours")
+    }
+
+    // MARK: Texts
+
+    func testTroubleAndCheckTexts() {
+        let en = Locale(identifier: "en"), fr = Locale(identifier: "fr")
+        func said(_ t: NetworkModel.Trouble, _ l: Locale) -> String { t.text(bundle: .strings(for: l), locale: l) }
+        func said(_ c: NetworkModel.AddCheck, _ l: Locale) -> String? { c.text(bundle: .strings(for: l), locale: l) }
+        XCTAssertEqual(said(.offline, en), "No internet connection")
+        XCTAssertEqual(said(.offline, fr), "Pas de connexion internet")
+        XCTAssertEqual(said(.connection, en), "Check your connection")
+        XCTAssertEqual(said(.connection, fr), "Vérifie ta connexion")
+        XCTAssertEqual(said(.relaysSilent, en), "Internet works, but no relay answers. This network may block them, or they are down. Try another network first.")
+        XCTAssertEqual(said(.relaysSilent, fr), "Internet fonctionne, mais aucun relais ne répond. Ce réseau les bloque peut-être, ou ils sont en panne. Essaie d’abord un autre réseau.")
+        XCTAssertEqual(said(.answers, en), "This relay answers")
+        XCTAssertEqual(said(.answers, fr), "Ce relais répond")
+        XCTAssertEqual(said(.silent, en), "This relay does not answer")
+        XCTAssertEqual(said(.silent, fr), "Ce relais ne répond pas")
+        XCTAssertEqual(said(.nobodyAnswers, en), "Relay added. No relay answers for now, check your connection.")
+        XCTAssertEqual(said(.nobodyAnswers, fr), "Relais ajouté. Aucun relais ne répond pour l’instant, vérifie ta connexion.")
+        XCTAssertNil(said(.refused, en))
+        let table = Bundle.strings(for: fr)
+        XCTAssertEqual(table.localizedString(forKey: "Looking for other relays…", value: nil, table: nil), "Recherche d’autres relais…")
+        XCTAssertEqual(table.localizedString(forKey: "Checking…", value: nil, table: nil), "Vérification…")
+    }
+}

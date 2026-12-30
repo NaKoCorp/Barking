@@ -6,6 +6,8 @@ import SwiftUI
 /// What the Network page says under its drawing, in a sentence.
 enum NetworkState: Equatable {
     case answered, silent, notSynced, syncing
+    /// No relay answered, and those of the signed lists are being tried.
+    case rescuing
     /// Something on this iPhone stopped the last sync: no relay is at fault.
     case failedHere
     /// The relays were read and there is none: nothing can leave.
@@ -22,6 +24,7 @@ enum NetworkState: Equatable {
         case .notSynced: "Not synced yet"
         case .failedHere: "Could not sync just now"
         case .syncing: "Syncing…"
+        case .rescuing: "Looking for other relays…"
         case .noRelay: "No relay"
         case .noneInUse: "No relay in use"
         case .loading: "Loading the relays…"
@@ -71,16 +74,75 @@ final class NetworkModel {
         }
     }
 
+    /// Why no relay answers, from what the last rescue entry observed.
+    enum Trouble: Equatable {
+        /// The phone has no network.
+        case offline
+        /// The site of the relay list did not answer either.
+        case connection
+        /// That site answered, no relay did.
+        case relaysSilent
+
+        func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
+            switch self {
+            case .offline: String(localized: "No internet connection", bundle: bundle, locale: locale)
+            case .connection: String(localized: "Check your connection", bundle: bundle, locale: locale)
+            case .relaysSilent:
+                String(localized: "Internet works, but no relay answers. This network may block them, or they are down. Try another network first.",
+                       bundle: bundle, locale: locale)
+            }
+        }
+    }
+
+    /// What came of a relay just added. It is kept unless `refused`.
+    enum AddCheck: Equatable {
+        case answers
+        /// It does not answer, and another one does.
+        case silent
+        /// No relay answers: this one is not accused.
+        case nobodyAnswers
+        /// Not added: `addError` says why.
+        case refused
+
+        func text(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+            switch self {
+            case .answers: String(localized: "This relay answers", bundle: bundle, locale: locale)
+            case .silent: String(localized: "This relay does not answer", bundle: bundle, locale: locale)
+            case .nobodyAnswers:
+                String(localized: "Relay added. No relay answers for now, check your connection.", bundle: bundle, locale: locale)
+            case .refused: nil
+            }
+        }
+    }
+
     /// What a load reads, each kept from its latest one.
-    private enum Read { case sync, queue, nodes, blocked, dismissed, moderation, outcome }
+    private enum Read { case sync, queue, nodes, blocked, dismissed, moderation, trouble, listWeb, outcome }
 
     private let core: CoreService
     /// Whether a relay answered the last sync; nil when it is not known,
     /// also after a sync stopped on this iPhone.
     private(set) var internetReachable: Bool?
+    /// "Backup relay list": the signed list may be downloaded from its site
+    /// when no relay answers. Nil until read.
+    private(set) var listWeb: Bool?
+    /// The last change of it was not stored.
+    private(set) var listWebNotSaved = false
     /// Something on this iPhone stopped the last sync.
     private(set) var syncFailedHere = false
     private(set) var lastSync: Date?
+    /// Nil unless the last sync reached nobody, and without a recent test of
+    /// the connection: then the tab only says "No relay answers".
+    private(set) var trouble: Trouble?
+    /// How long what a rescue observed stands.
+    static let testStandsFor: TimeInterval = 15 * 60
+    /// A rescue entry has run for `rescueNotice`: "Looking for other relays…".
+    private(set) var rescuing = false
+    /// An automatic rescue is often over within milliseconds: it is not said
+    /// before that long, so that the text never flashes.
+    static let rescueNotice: Duration = .milliseconds(500)
+    /// Waits out `rescueNotice` for the rescue started at `rescueSeen`.
+    private var rescueWait: Task<Void, Never>?
+    private var rescueSeen: Date?
     /// What waits on this iPhone, nil until read.
     private(set) var queue: PendingPackets?
     /// The last read of what waits failed: what was shown stays.
@@ -120,17 +182,38 @@ final class NetworkModel {
     /// moves `lastSync` and retires the line (review B4 #7).
     private var resultSync: Date?
     var addError: String?
+    /// A relay just added is being asked, then a sync runs.
+    private(set) var checkingRelay = false
+    /// What came of it, while no other sync came after.
+    var addCheck: AddCheck? { checkSync == lastSync ? lastCheck : nil }
+    private var lastCheck: AddCheck?
+    private var checkSync: Date?
+    /// The latest relay added: only its outcome is said.
+    private var checkRun = 0
+    /// The time and the wait of `rescueNotice`; replaced in tests.
+    private let clock: () -> Date
+    private let sleep: (Duration) async -> Void
     private var loads = 0
     private var latest: [Read: Int] = [:]
     /// Posts a VoiceOver announcement (tests record it).
     var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
-    init(core: CoreService) { self.core = core }
+    init(core: CoreService, clock: @escaping () -> Date = { Date() },
+         sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+        self.core = core
+        self.clock = clock
+        self.sleep = sleep
+    }
 
     private var isSyncing: Bool { syncing || coreSyncing }
 
+    /// The relays were read and there is none.
+    var hasNoRelay: Bool { loaded && inUse.isEmpty && others.isEmpty }
+
     var state: NetworkState {
-        if loaded, inUse.isEmpty, others.isEmpty { return .noRelay }
+        // First: a sync runs all along a rescue.
+        if rescuing { return .rescuing }
+        if hasNoRelay { return .noRelay }
         if isSyncing { return .syncing }
         guard loaded else { return loadFailed ? .unreadable : .loading }
         if inUse.isEmpty { return .noneInUse }
@@ -141,6 +224,16 @@ final class NetworkModel {
         case .unknown, .syncing: .notSynced
         }
     }
+
+    /// The trouble to show: none during a search, whose outcome replaces it.
+    var notice: Trouble? { rescuing ? nil : trouble }
+    /// Never merely because the app is unreachable: the user's own
+    /// connection may be at fault. Kept on another network, where `trouble`
+    /// no longer says it.
+    var offersScan: Bool { !rescuing && relaysWereSilent }
+    /// The last test found the internet working and every relay silent, on
+    /// this network or the one before.
+    private var relaysWereSilent = false
 
     /// The network as it is known here, with what still waits of `queue` at
     /// `now`: a packet whose lifetime is over is drawn nowhere.
@@ -201,6 +294,7 @@ final class NetworkModel {
             lastSync = at
             coreSyncing = running
         }
+        await readTrouble(turn)
         var failed = false
         func read<T>(_ what: Read, _ body: () async throws -> T, _ keep: (T) -> Void) async {
             do {
@@ -217,6 +311,8 @@ final class NetworkModel {
         await read(.blocked) { try await core.blockedNodes().count } _: { blockedCount = $0 }
         await read(.dismissed) { try await core.dismissedDefaultsCount() } _: { dismissedDefaults = $0 }
         await read(.moderation) { try await core.moderationStatus() } _: { moderation = $0 }
+        // Not over a change being stored, which it may have been read before.
+        await read(.listWeb) { try await core.relayListWeb() } _: { if storingListWeb == nil { listWeb = $0 } }
         if isNewest(.outcome, turn) { loadFailed = failed }
     }
 
@@ -251,7 +347,49 @@ final class NetworkModel {
 
     /// A sync started elsewhere: only the status moves.
     func syncStarted() async {
+        loads += 1
+        let turn = loads
         coreSyncing = await core.isSyncing
+        await readTrouble(turn)
+    }
+
+    private func readTrouble(_ turn: Int) async {
+        let since = await core.rescuingSince
+        let reachedNobody = await core.lastSync?.reachedNobody == true
+        let offline = await core.isOffline
+        let last = await core.lastRescue
+        let elsewhere = await core.lastRescueIsElsewhere
+        guard isNewest(.trouble, turn) else { return }
+        watchRescue(since: since)
+        relaysWereSilent = false
+        guard reachedNobody else { trouble = nil; return }
+        if offline { trouble = .offline; return }
+        // `abs`: the clock may have been set back since.
+        guard let last, abs(clock().timeIntervalSince(last.at)) < Self.testStandsFor else { trouble = nil; return }
+        relaysWereSilent = last.result == .relaysSilent
+        trouble = switch last.result {
+        case .offline: .offline
+        case .siteUnreachable: .connection
+        // On another network they may answer: not said before a new test.
+        case .relaysSilent: elsewhere ? nil : .relaysSilent
+        // `reached`: the sync that followed failed all the same.
+        case .reached, .notTested: nil
+        }
+    }
+
+    private func watchRescue(since: Date?) {
+        guard since != rescueSeen else { return }
+        rescueSeen = since
+        rescuing = false
+        rescueWait?.cancel()
+        rescueWait = since.map { since in
+            Task { [weak self, core, sleep] in
+                await sleep(Self.rescueNotice)
+                let lasts = await core.rescuingSince == since
+                guard lasts, !Task.isCancelled else { return }
+                self?.rescuing = true
+            }
+        }
     }
 
     /// The tab opens: what is known shows at once, then a sync runs if
@@ -305,10 +443,56 @@ final class NetworkModel {
         }
     }
 
-    /// The button: VoiceOver, still on it, hears what the sync did.
+    /// What "Backup relay list" does, on and off, and who sees it.
+    static func listWebText(bundle: Bundle = .main, locale: Locale = .current) -> String {
+        String(localized: "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.",
+               bundle: bundle, locale: locale)
+    }
+
+    /// The changes of the switch being stored, one at a time, and the last
+    /// one asked for.
+    private var storingListWeb: Task<Void, Never>?
+    private var wantedListWeb: Bool?
+
+    /// Shown at once; a change the core refused shows what it holds. After
+    /// quick taps, the core holds the last one.
+    @discardableResult
+    func setListWeb(_ on: Bool) -> Task<Void, Never> {
+        listWeb = on
+        wantedListWeb = on
+        if let storingListWeb { return storingListWeb }
+        let task = Task { await storeListWeb() }
+        storingListWeb = task
+        return task
+    }
+
+    private func storeListWeb() async {
+        while let on = wantedListWeb {
+            wantedListWeb = nil
+            var held: Bool?
+            var refused = false
+            do {
+                try await core.setRelayListWeb(on)
+            } catch {
+                refused = true
+                held = try? await core.relayListWeb()
+            }
+            // Changed again meanwhile: only the last one is said.
+            guard wantedListWeb == nil else { continue }
+            listWebNotSaved = refused
+            listWeb = refused ? held ?? !on : on
+        }
+        storingListWeb = nil
+    }
+
+    /// The button: VoiceOver, still on it, hears what the sync did, and
+    /// why no relay answered if that is known.
     func syncAndSay(locale: Locale = .current) async {
         await syncNow()
-        if let result { announce(result.text(bundle: .strings(for: locale), locale: locale)) }
+        guard let result else { return }
+        // In one announcement: a second one would cut the first.
+        let said = [result.text(bundle: .strings(for: locale), locale: locale), notice?.text(bundle: .strings(for: locale), locale: locale)]
+        announce(said.compactMap(\.self).joined(separator: ". "))
     }
 
     func syncNow() async {
@@ -368,6 +552,43 @@ final class NetworkModel {
         } catch {
             addError = "This relay could not be added."
             return false
+        }
+    }
+
+    /// Adds a relay, asks it, then syncs. `kept` runs as soon as it is
+    /// added: the rest takes seconds when nobody answers.
+    func addAndCheck(id: String, addr: String, kept: () -> Void = {}) async -> AddCheck {
+        guard await addRelay(id: id, addr: addr), let r = Self.validRelay(id: id, addr: addr) else { return .refused }
+        kept()
+        checkRun += 1
+        let run = checkRun
+        checkingRelay = true
+        let check = await self.check(r.id)
+        await load()
+        if run == checkRun {
+            checkingRelay = false
+            lastCheck = check
+            checkSync = lastSync
+        }
+        return check
+    }
+
+    private func check(_ id: String) async -> AddCheck {
+        if (try? await core.checkAddedNode(id: id)) != nil {
+            _ = await core.syncAfterSettings()
+            return .answers
+        }
+        guard await core.syncAfterSettings().networkUp else { return .nobodyAnswers }
+        // The relay the sync reached may be this one: asked once more
+        // before it is accused.
+        do {
+            _ = try await core.checkAddedNode(id: id)
+            return .answers
+        } catch BarkingError.Network {
+            return .silent
+        } catch {
+            // It could not be asked (the database): nothing to blame it for.
+            return .nobodyAnswers
         }
     }
 }

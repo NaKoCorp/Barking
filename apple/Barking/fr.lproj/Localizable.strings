@@ -1384,8 +1384,24 @@
 "That several mailboxes belong to one person." = "Que plusieurs boîtes aux lettres sont à une même personne.";
 "That a first message waits for you, if they hold your card." = "Qu’un premier message t’attend, s’ils ont ta carte.";
 "Limit: a relay run by someone else may keep more." = "Limite : un relais géré par quelqu’un d’autre peut garder plus.";
+"If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address." = "Si aucun relais ne répond, l’app peut télécharger la liste de secours sur www.nakocorp.com, sauf si tu l’as désactivée : GitHub, qui héberge le site, voit alors ton adresse IP.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Ni les nœuds, ni le relais de réveil, ni Apple ne voient l’expéditeur ou le contenu.";
 "Who sees what ›" = "Qui voit quoi ›";
+
+/* Network: whether the connection or the relays are at fault, and a relay just added. */
+"Looking for other relays…" = "Recherche d’autres relais…";
+"No internet connection" = "Pas de connexion internet";
+"Check your connection" = "Vérifie ta connexion";
+"Internet works, but no relay answers. This network may block them, or they are down. Try another network first." = "Internet fonctionne, mais aucun relais ne répond. Ce réseau les bloque peut-être, ou ils sont en panne. Essaie d’abord un autre réseau.";
+"Syncs again" = "Relance une synchronisation";
+"Checking…" = "Vérification…";
+"This relay answers" = "Ce relais répond";
+"This relay does not answer" = "Ce relais ne répond pas";
+"Relay added. No relay answers for now, check your connection." = "Relais ajouté. Aucun relais ne répond pour l’instant, vérifie ta connexion.";
+
+/* Network: the signed relay list, downloaded from its site when no relay answers. */
+"Backup relay list" = "Liste de secours";
+"When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "Quand aucun relais ne répond, Barking télécharge une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors ton adresse IP et peut en déduire que tu utilises Barking. Désactivée, la liste ne vient que des relais.";
 
 /* The network: its state, what waits, its relays. */
 "The network answers" = "Le réseau répond";

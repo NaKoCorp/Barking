@@ -64,6 +64,12 @@ Once `[dht] public_addr` is set, the relay shows up on the [network map](https:/
 
 The node's origin (autonomous system and country) also appears in its `Info` report when `[info] origin_lookup` is on. That lookup sends the node's own address to the system resolver and to Team Cymru: see [Configuration](configuration.md#origin_lookup).
 
+## The signed relay list
+
+A node also passes on the signed list of relays that clients fall back on when none of the relays they know answers. It downloads the list over HTTPS every hour, checks its signature and serves it, unchanged. A client checks the list again: a node cannot alter it. The node itself does not use the list to join the network. Being a node does not put you on the list: its signer chooses the relays.
+
+To change the addresses or turn it off, see [Configuration](configuration.md#relay_lists).
+
 ## Ports and firewall
 
 | Direction | Protocol and port | What for |
@@ -73,6 +79,7 @@ The node's origin (autonomous system and country) also appears in its `Info` rep
 | Outbound | UDP, to other nodes' ports | Lookups, maintenance and copies between nodes. |
 | Outbound | UDP, to push relays' ports | Wake-ups, and the checks of `probe_relays`. |
 | Outbound | DNS, through the system resolver | Push relay names, and the origin lookup. |
+| Outbound | TCP 443, HTTPS | The [moderation bulletin](configuration.md#moderation), and the signed relay lists once the version trusts a signer. |
 | Outbound (push relay) | TCP 443, HTTPS | Apple's push service. |
 
 - **Home connection.** Forward the UDP port on the router to the machine, and give that machine a fixed local address.

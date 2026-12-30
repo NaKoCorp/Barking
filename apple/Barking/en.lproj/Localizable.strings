@@ -213,11 +213,26 @@
 "That several mailboxes belong to one person." = "That several mailboxes belong to one person.";
 "That a first message waits for you, if they hold your card." = "That a first message waits for you, if they hold your card.";
 "Limit: a relay run by someone else may keep more." = "Limit: a relay run by someone else may keep more.";
+"If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address." = "If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content.";
 "Who sees what ›" = "Who sees what ›";
 
 /* Contacts backup: going on without it. */
 "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days." = "Nothing is erased from the nodes: they may keep the old encrypted copy up to 90 days.";
+
+/* Network: whether the connection or the relays are at fault, and a relay just added. */
+"Looking for other relays…" = "Looking for other relays…";
+"No internet connection" = "No internet connection";
+"Check your connection" = "Check your connection";
+"Internet works, but no relay answers. This network may block them, or they are down. Try another network first." = "Internet works, but no relay answers. This network may block them, or they are down. Try another network first.";
+"Syncs again" = "Syncs again";
+"This relay answers" = "This relay answers";
+"This relay does not answer" = "This relay does not answer";
+"Relay added. No relay answers for now, check your connection." = "Relay added. No relay answers for now, check your connection.";
+
+/* Network: the signed relay list, downloaded from its site when no relay answers. */
+"Backup relay list" = "Backup relay list";
+"When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.";
 
 /* The network: its state, what waits, its relays. */
 "The network answers" = "The network answers";

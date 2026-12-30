@@ -1322,3 +1322,163 @@ final class SafetyCodeUITests: XCTestCase {
         later.tap()
     }
 }
+
+/// The Network tab when no relay answers: it says whether the connection or
+/// the relays are at fault (`-BarkingUITestRescue`).
+@MainActor
+final class NetworkTroubleUITests: XCTestCase {
+    /// It solves the identity puzzle, which the core checks.
+    private static let relay = "RU5BSFBEW6TLG4MHDVARRZNWHZHA23JZR2IJCDTAVMNF7V6CA2IQ"
+
+    override func setUp() { continueAfterFailure = false }
+
+    private func openNetwork(_ observed: String, language: String = "en", look: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication.seeded(language: language, extra: ["-BarkingUITestRescue", observed] + look)
+        app.launch()
+        let tab = app.tabBars.buttons[language == "fr" ? "Réseau" : "Network"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
+        return app
+    }
+
+    private func says(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// The relays are silent: another try, then the scan of a relay. "Try
+    /// again" shows the search, then what it found.
+    func testSilentRelaysOfferTheScan() throws {
+        let app = openNetwork("relaysSilent")
+        XCTAssertTrue(says(app, "Internet works, but no relay answers.").waitForExistence(timeout: 10))
+        let scan = app.buttons["network.scan"], again = app.buttons["Try again"]
+        XCTAssertTrue(scan.exists)
+        XCTAssertLessThan(again.frame.midY, scan.frame.minY, "another try comes first")
+        XCTAssertTrue(app.buttons["network.add"].exists)
+        XCTAssertEqual(app.staticTexts["network.state"].label, "No relay")
+
+        scan.tap()
+        XCTAssertTrue(app.buttons["relay.paste"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["relay.id"].exists, "no form")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["relay.paste"].waitForNonExistence(timeout: 5))
+
+        again.tap()
+        XCTAssertTrue(says(app, "Looking for other relays").waitForExistence(timeout: 5))
+        XCTAssertFalse(scan.exists, "no action during the search")
+        XCTAssertTrue(scan.waitForExistence(timeout: 10))
+        XCTAssertFalse(says(app, "Looking for other relays").exists)
+    }
+
+    /// A relay read from the scan's sheet (pasted here: the simulator has no
+    /// camera) is asked about, without the form, then added.
+    func testAScannedRelayIsAskedAbout() throws {
+        let link = "barking://node#\(Self.relay)@203.0.113.7:4433"
+        let app = openNetwork("relaysSilent", look: ["-BarkingUITestPasteboard", link])
+        let scan = app.buttons["network.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 10))
+        scan.tap()
+        let paste = app.buttons["relay.paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertTrue(app.alerts.staticTexts["Add this relay?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["relay.id"].exists, "no form")
+        app.alerts.buttons["relay.confirm"].firstMatch.tap()
+        let line = says(app, "Relay added. No relay answers for now, check your connection.")
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+        XCTAssertTrue(line.isHittable, "the outcome is off screen: \(line.frame)")
+    }
+
+    /// The connection may be at fault: never the scan. Without a network,
+    /// nothing to do but wait.
+    func testAConnectionProblemOffersNoScan() throws {
+        for (observed, text, again) in [("siteUnreachable", "Check your connection", true),
+                                        ("offline", "No internet connection", false)] {
+            let app = openNetwork(observed)
+            XCTAssertTrue(says(app, text).waitForExistence(timeout: 10), observed)
+            XCTAssertEqual(app.buttons["Try again"].exists, again, observed)
+            XCTAssertFalse(app.buttons["network.scan"].exists, observed)
+            XCTAssertTrue(app.buttons["network.add"].exists, observed)
+            app.terminate()
+        }
+    }
+
+    /// A relay added while nobody answers is kept, and not accused.
+    func testARelayAddedWhileNobodyAnswersIsKept() throws {
+        let app = openNetwork("siteUnreachable")
+        let add = app.buttons["network.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        app.bring(add, above: app.tabBars.firstMatch.frame.minY)
+        add.tap()
+        let id = app.textFields["relay.id"]
+        XCTAssertTrue(id.waitForExistence(timeout: 5))
+        id.tap()
+        id.typeText(Self.relay)
+        app.textFields["relay.addr"].tap()
+        app.textFields["relay.addr"].typeText("203.0.113.7:4433")
+        app.navigationBars.buttons["Add"].tap()
+        let checking = app.descendants(matching: .any)["network.checking"]
+        XCTAssertTrue(checking.waitForExistence(timeout: 5), "nothing says the relay is being asked")
+        XCTAssertTrue(checking.isHittable, "off screen: \(checking.frame)")
+        let line = says(app, "Relay added. No relay answers for now, check your connection.")
+        XCTAssertTrue(line.waitForExistence(timeout: 15))
+        XCTAssertTrue(line.isHittable, "the outcome is off screen: \(line.frame)")
+        XCTAssertTrue(app.buttons["node.\(Self.relay)"].exists, "the relay is in the list")
+        keep(app, "relay-added")
+    }
+
+    /// "Backup relay list" is on until turned off, and is read as off from
+    /// then on. The screenshots are for the review.
+    func testTheBackupListSwitch() throws {
+        for (language, network, chats) in [("en", "Network", "Chats"), ("fr", "Réseau", "Discussions")] {
+            let app = openNetwork("siteUnreachable", language: language)
+            let toggle = app.switches["network.listWeb"]
+            XCTAssertTrue(toggle.waitUntil({ $0.exists && $0.isEnabled }, timeout: 10), language)
+            app.bring(toggle, above: app.tabBars.firstMatch.frame.minY)
+            XCTAssertEqual(toggle.value as? String, "1", language)
+            app.swipeUp()
+            keep(app, "backup-list-\(language)-on")
+            app.bring(toggle, above: app.tabBars.firstMatch.frame.minY)
+            toggle.switches.firstMatch.tap()
+            XCTAssertTrue(toggle.waitUntil({ $0.value as? String == "0" }, timeout: 5), language)
+            keep(app, "backup-list-\(language)-off")
+            app.tabBars.buttons[chats].tap()
+            app.tabBars.buttons[network].tap()
+            XCTAssertTrue(toggle.waitUntil({ $0.value as? String == "0" }, timeout: 5), language)
+            app.terminate()
+        }
+    }
+
+    /// Light, dark, and French at the largest text size: the whole text, and
+    /// both actions within reach. The screenshots are for the review.
+    func testTroubleAtEveryLook() throws {
+        let ax5 = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let looks: [(name: String, language: String, look: [String])] = [
+            ("light", "en", ["-barking.appearance", "light"]), ("dark", "en", ["-barking.appearance", "dark"]),
+            ("fr-light", "fr", ["-barking.appearance", "light"]), ("fr-ax5", "fr", ax5)]
+        for observed in ["relaysSilent", "siteUnreachable"] {
+            for (name, language, look) in looks {
+                let app = openNetwork(observed, language: language, look: look + ["-BarkingUITestNetwork", "relays=2,messages=1"])
+                let again = app.buttons[language == "fr" ? "Réessayer" : "Try again"]
+                XCTAssertTrue(again.waitForExistence(timeout: 10), "\(observed) \(name)")
+                keep(app, "\(observed)-\(name)-1")
+                let window = app.windows.firstMatch.frame
+                var actions = [again]
+                if observed == "relaysSilent" { actions.append(app.buttons["network.scan"]) }
+                for (i, action) in actions.enumerated() {
+                    app.bring(action, above: app.tabBars.firstMatch.frame.minY)
+                    XCTAssertTrue(action.isHittable, "\(observed) \(name) \(i)")
+                    XCTAssertTrue(action.frame.minX >= 0 && action.frame.maxX <= window.width, "\(action.frame)")
+                    keep(app, "\(observed)-\(name)-\(i + 2)")
+                }
+                app.terminate()
+            }
+        }
+    }
+}

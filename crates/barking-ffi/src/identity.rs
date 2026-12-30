@@ -152,7 +152,9 @@ pub enum RestoreSummary {
     NoBackup,
     /// Too few nodes answered: nothing was written, the restore stays
     /// pending. Try again, or go on without it (`abandon_restore`).
-    Unreachable,
+    /// `answered`: some node did answer, so the network works: no reason
+    /// for a rescue entry.
+    Unreachable { answered: bool },
 }
 
 /// One of my devices.
@@ -450,7 +452,9 @@ impl Device {
                         core.finish_restore(RestoreLookup::NoBackup, t, rng)?;
                         Ok(RestoreSummary::NoBackup)
                     }
-                    SlotLookup::Unreachable => Ok(RestoreSummary::Unreachable),
+                    SlotLookup::Unreachable { answered } => {
+                        Ok(RestoreSummary::Unreachable { answered })
+                    }
                 }
             })
         })

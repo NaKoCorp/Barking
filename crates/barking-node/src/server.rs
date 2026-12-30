@@ -127,6 +127,7 @@ use crate::limits::{
 };
 use crate::moderation::{self, Moderation};
 use crate::origin::{HickoryLookup, ipdb_answer, origin_loop};
+use crate::relay_lists::{self, RelayLists};
 use crate::rules::{self, MAX_MAILBOXES_PER_FETCH, Policy};
 use crate::store::{
     MAX_SLOT_SEQ, NodeStore, PURGE_BATCH, PutOutcome, READERS, SLOT_SEQ_MAX_AGE_SECS,
@@ -158,6 +159,8 @@ const SMALL_RESPONSE_BYTES: usize = 4 * 1024;
 const SLOT_RESPONSE_BYTES: usize = MAX_SLOT_PART + 1024;
 /// A bulletin part and its frame.
 const BULLETIN_RESPONSE_BYTES: usize = barking_proto::BULLETIN_PART_BYTES + 1024;
+/// A relay list file and its frame.
+const RELAY_LIST_RESPONSE_BYTES: usize = barking_proto::relay_list::MAX_LIST_BYTES + 1024;
 /// Reservation of a `Nodes` response (20 records of under 200 bytes).
 const NODES_RESPONSE_BYTES: usize = 8 * 1024;
 /// Reservation of a `Holdings` page: 1,024 fingerprints and the encoding
@@ -239,6 +242,12 @@ pub struct ServerConfig {
     /// `[moderation] bulletin_url`: fetched every 15 minutes; default: none
     /// (tests never fetch).
     pub bulletin_url: Option<String>,
+    /// The signed relay lists served to clients; default: none, no signer
+    /// trusted. Tests keep a handle to fill it.
+    pub relay_lists: Arc<RelayLists>,
+    /// `[relay_lists] urls`: each fetched every hour; default: none (tests
+    /// never fetch).
+    pub relay_list_urls: Vec<String>,
     /// Tests only (feature `test-harness`, never in a production build),
     /// never read from the configuration: answers `Ok` to `Deposit` and
     /// `Store` without keeping anything, as a node that loses messages
@@ -698,6 +707,8 @@ impl ServerConfig {
             probe_relays: Vec::new(),
             moderation: Arc::new(Moderation::new(barking_proto::bulletin::pinned_keys())),
             bulletin_url: None,
+            relay_lists: Arc::new(RelayLists::new(Vec::new())),
+            relay_list_urls: Vec::new(),
             #[cfg(feature = "test-harness")]
             test_swallow_deposits: false,
             #[cfg(feature = "test-harness")]
@@ -764,6 +775,8 @@ pub(crate) struct Shared {
     pub(crate) chunks: Chunks,
     /// The moderation bulletin (protocol 8).
     pub(crate) moderation: Arc<Moderation>,
+    /// The signed relay lists (protocol 10).
+    relay_lists: Arc<RelayLists>,
     /// This node's certificate, presented to a gate (`Request::Issue`).
     gate_identity: tls::NodeIdentity,
     /// Tests only: see `ServerConfig::test_gate_addr`.
@@ -1018,12 +1031,12 @@ pub async fn run(
         Some(db) => Some(ChunkDir::open(&chunks::data_dir_of(&db), &store)?),
         None => None,
     };
-    // The last bulletin saved beside the database, loaded before the first
-    // fetch (issue #165); none for a database in memory.
+    // The last bulletin and relay lists saved beside the database, loaded
+    // before the first fetch (issue #165); none for a database in memory.
     if let Some(db) = store.file_path() {
-        config
-            .moderation
-            .keep_in(&chunks::data_dir_of(&db), moderation::unix_now());
+        let dir = chunks::data_dir_of(&db);
+        config.moderation.keep_in(&dir, moderation::unix_now());
+        config.relay_lists.keep_in(&dir, moderation::unix_now());
     }
     if chunk_dir.is_none() && config.chunk_limits.max_bytes > 0 {
         tracing::warn!("database in memory: attachment chunks disabled");
@@ -1166,6 +1179,7 @@ pub async fn run(
         info: Arc::clone(&info),
         chunks,
         moderation: Arc::clone(&config.moderation),
+        relay_lists: Arc::clone(&config.relay_lists),
         gate_identity: tls::NodeIdentity::new(&config.key),
         #[cfg(feature = "test-harness")]
         test_gate_addr: config.test_gate_addr,
@@ -1196,6 +1210,13 @@ pub async fn run(
     if let Some(url) = config.bulletin_url.clone() {
         tasks.spawn(moderation::refresh_loop(
             Arc::clone(&config.moderation),
+            url,
+            stop_rx.clone(),
+        ));
+    }
+    for url in config.relay_list_urls.clone() {
+        tasks.spawn(relay_lists::refresh_loop(
+            Arc::clone(&config.relay_lists),
             url,
             stop_rx.clone(),
         ));
@@ -1757,6 +1778,7 @@ async fn serve_stream(
         Ok(Request::FindValue { .. }) if shared.dht.is_some() => HOLDINGS_RESPONSE_BYTES,
         Ok(Request::GetSlot { .. }) => SLOT_RESPONSE_BYTES,
         Ok(Request::Bulletin { .. }) => BULLETIN_RESPONSE_BYTES,
+        Ok(Request::RelayList { .. }) => RELAY_LIST_RESPONSE_BYTES,
         _ => SMALL_RESPONSE_BYTES,
     };
     let (bytes, held) = match Reservation::try_new(&shared, &state, reserve) {
@@ -2050,6 +2072,9 @@ async fn handle(req: Request, shared: &Arc<Shared>, state: &ConnState) -> Stored
         Request::Bulletin { have, part } => {
             Stored::Done(Response::Bulletin(shared.moderation.answer(have, part)))
         }
+        Request::RelayList { signer, have } => Stored::Done(Response::RelayList(
+            shared.relay_lists.answer(signer, have, unix_now()),
+        )),
         // Relayed to a listed gate, behind the base work; nothing logged
         // (spec §8.3, §8.7).
         Request::Issue { gate, sealed, pow } => {

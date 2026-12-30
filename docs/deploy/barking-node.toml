@@ -131,3 +131,12 @@ pow_bits = 18
 # that does not verify keeps the previous one. Empty: no fetch, nothing served.
 # [moderation]
 # bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
+
+# Signed relay lists: relays that a client tries when none of those it knows
+# answers. Fetched every hour, checked, and served to the clients; the node
+# does not use them itself. Default: no `urls` key, the addresses of the
+# signers built into this version.
+# Other https addresses replace them; the signers stay the same.
+# Not the default: an empty list turns it off, no fetch, nothing served.
+# [relay_lists]
+# urls = []
