@@ -242,7 +242,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "barking-agent"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-machine",
  "clap",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "barking-cli"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "assert_cmd",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "barking-core"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-core",
  "barking-hybrid",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "barking-dht"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-packet",
  "barking-proto",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "barking-ffi"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-core",
  "barking-dht",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "barking-gate"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-core",
  "barking-proto",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "barking-hybrid"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "hex-literal",
  "hkdf",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "barking-machine"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "barking-net"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-core",
  "barking-dht",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "barking-node"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-core",
  "barking-dht",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "barking-packet"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "barking-proto"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "barking-hybrid",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "barking-push"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "barking-proto",
  "barking-push",
