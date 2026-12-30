@@ -140,7 +140,7 @@ jobs:
     needs: gate
     # Also runs when the gate job failed (no output): only run=false skips.
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     permissions:
       contents: read
     steps:
