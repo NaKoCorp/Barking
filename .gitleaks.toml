@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "encrypted-secret"
+description = "Encrypted secret: not in a public repository either"
+regex = '''-----BEGIN (AGE ENCRYPTED FILE|PGP MESSAGE)-----|ENC\[AES256_GCM,|\$ANSIBLE_VAULT;'''
+
+[[rules]]
+id = "barking-private-key"
+description = "Barking moderation, bulletin or reserve private key"
+regex = '''barking-(moderation|bulletin|reserve)-key:[0-9A-Za-z+/=_-]{32,}'''

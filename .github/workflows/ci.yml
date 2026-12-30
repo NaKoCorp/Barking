@@ -220,6 +220,7 @@ jobs:
           else
             scripts/security-check.sh --all
           fi
+      - run: scripts/tests/security-check.sh
 
   # iOS app (spec iOS foundations §7): XCFramework, app and extension build,
   # XCTest on a simulator. Skipped steps (green job) when the pull request
