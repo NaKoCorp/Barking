@@ -15,6 +15,8 @@ struct ListHeader: View {
             HStack {
                 Text(title).font(BarkingFont.mono(.largeTitle, size: 30, weight: .semibold))
                     .tracking(-0.5).foregroundStyle(Color.fg)
+                    // One word: smaller at the largest sizes, never cut in two.
+                    .lineLimit(1).minimumScaleFactor(0.5)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button(action: action) {

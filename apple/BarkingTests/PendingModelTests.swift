@@ -3,7 +3,7 @@ import XCTest
 @testable import BarkingKit
 
 /// "Pending" (spec Lot M §6.6, §7.3, §7.4): what has not left this iPhone,
-/// the selection, "Cancel all", and the Network line that opens it.
+/// the selection, "Cancel all", and the sky above.
 @MainActor
 final class PendingModelTests: XCTestCase {
     private let t0: UInt64 = 1_800_000_000
@@ -52,7 +52,51 @@ final class PendingModelTests: XCTestCase {
         XCTAssertEqual(m.messages.map(\.id), [2, 1, 3, 4], "nearest expiry first, the id breaks a tie")
     }
 
-    func testWarnUnderTwoHours() throws {
+    /// A message goes from the sky, the rows and the counts at once when its
+    /// lifetime ends, each in its turn, with nothing else to say so.
+    /// The test's own clock: the model sleeps by moving it, so the machine's
+    /// load changes nothing.
+    func testAnExpiryReadsAgain() async {
+        let d = FakeDevice()
+        d.pendingInfo = info([msg(1, expiresIn: 0), msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)])
+        let m = make(d)
+        var clock = now
+        m.now = { clock }
+        await m.load()
+        XCTAssertEqual(m.nextExpiry, now)
+        // What the core still has at each waking, and what the screen shows
+        // until then.
+        var left = [[msg(2, expiresIn: 1), msg(3, expiresIn: 90_000)], [msg(3, expiresIn: 90_000)], []]
+        var slept: [TimeInterval] = [], shown: [[Int64]] = [], packets: [Int] = []
+        m.sleep = { seconds in
+            slept.append(seconds)
+            shown.append(m.messages.map(\.id))
+            packets.append(m.messagePackets)
+            XCTAssertEqual(m.packets?.messages.count, m.messages.count, "the sky's")
+            clock += seconds
+            d.pendingInfo = self.info(left.removeFirst())
+        }
+        await m.followExpiries()
+        XCTAssertEqual(slept, [1, 1, 89_999], "the second after each expiry, never early")
+        XCTAssertEqual(shown, [[1, 2, 3], [2, 3], [3]])
+        XCTAssertEqual(packets, [3, 2, 1])
+        XCTAssertTrue(m.isEmpty)
+        XCTAssertEqual(m.packets?.messages.count, 0)
+    }
+
+    /// The screen gone, its wait is cancelled: nothing is read again.
+    func testACancelledWaitReadsNothing() async {
+        let d = FakeDevice()
+        d.pendingInfo = info([msg(1, expiresIn: 10)])
+        let m = make(d)
+        await m.load()
+        d.pendingInfo = info([])
+        m.sleep = { _ in throw CancellationError() }
+        await m.followExpiries()
+        XCTAssertEqual(m.messages.map(\.id), [1])
+    }
+
+    func testWarnUnderADay() throws {
         let fr = try lang("fr"), en = try lang("en")
         func meta(_ expiresIn: UInt64, _ l: (bundle: Bundle, locale: Locale)) -> PendingModel.Meta {
             let row = PendingModel.Row(msg(1, expiresIn: expiresIn, sealedAgo: 7_200))
@@ -62,9 +106,9 @@ final class PendingModelTests: XCTestCase {
         XCTAssertTrue(soon.warn, "expires in 1 h: the warning colour and the triangle")
         XCTAssertEqual(flat(soon.expires), "expire dans 1 h")
         XCTAssertEqual(flat(soon.ago), "il y a 2 h")
-        XCTAssertTrue(meta(7_199, en).warn)
-        XCTAssertFalse(meta(7_200, en).warn, "two hours is not under two hours")
-        XCTAssertFalse(meta(79_200, en).warn)
+        XCTAssertTrue(meta(86_399, en).warn)
+        XCTAssertFalse(meta(86_400, en).warn, "a day is not under a day")
+        XCTAssertTrue(meta(79_200, en).warn)
         XCTAssertEqual(flat(meta(79_200, en).expires), "expires in 22 h")
         XCTAssertEqual(flat(meta(79_200, en).ago), "2 h ago")
         XCTAssertEqual(flat(meta(90, en).expires), "expires in 2 min", "rounded up to the minute")
@@ -86,7 +130,6 @@ final class PendingModelTests: XCTestCase {
         let d = FakeDevice()
         d.pendingInfo = info([msg(1, packets: 2), msg(2, packets: 1)],
                              sync: [PendingSync(kind: .ownCopy, packets: 3, names: []), PendingSync(kind: .ack, packets: 1, names: ["Sam"])])
-        d.pendingCountValue = 7
         let m = make(d)
         await m.load()
         XCTAssertEqual(m.messagePackets, 3)
@@ -94,7 +137,7 @@ final class PendingModelTests: XCTestCase {
         XCTAssertEqual(m.total, 7)
         let network = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
         await network.load()
-        XCTAssertEqual(network.pending, m.total, "the Network count is the sum of the two sections (§14.4)")
+        XCTAssertEqual(network.queue?.packets, UInt32(m.total), "the Network count is the sum of the two sections (§14.4)")
     }
 
     func testSyncSectionIsReadOnlyOneRowPerKind() async throws {
@@ -516,17 +559,6 @@ final class PendingModelTests: XCTestCase {
         XCTAssertEqual(fallback?.confirmation, .onNetwork)
     }
 
-    // MARK: Network line (§7.3)
-
-    func testNetworkLineSaysNothingPendingAtZero() throws {
-        let en = try lang("en"), fr = try lang("fr")
-        XCTAssertEqual(NetworkModel.pendingLine(0, bundle: en.bundle, locale: en.locale), "Nothing pending")
-        XCTAssertEqual(NetworkModel.pendingLine(0, bundle: fr.bundle, locale: fr.locale), "Rien en attente")
-        XCTAssertEqual(NetworkModel.pendingLine(1, bundle: en.bundle, locale: en.locale), "1 packet pending")
-        XCTAssertEqual(NetworkModel.pendingLine(3, bundle: en.bundle, locale: en.locale), "3 packets pending")
-        XCTAssertEqual(NetworkModel.pendingLine(3, bundle: fr.bundle, locale: fr.locale), "3 paquets en attente")
-    }
-
     // MARK: Names (§7)
 
     func testRecipientNamesListFormatter() throws {
@@ -541,22 +573,28 @@ final class PendingModelTests: XCTestCase {
 
     // MARK: Offline
 
-    func testUnreachableNetworkIsSaidAtTheTop() async {
+    /// The sky at its top is that of the network, with the packets this
+    /// screen has read.
+    func testTheSkySaysHowTheNetworkIs() async throws {
+        let en = try lang("en").locale
         let d = FakeDevice()
         d.pendingInfo = info([msg(1)])
         let core = CoreService(device: d, runner: DirectRunner())
-        let m = PendingModel(core: core)
+        let m = PendingModel(core: core), network = NetworkModel(core: core)
         await m.load()
-        XCTAssertFalse(m.unreachable, "no sync yet: nothing to say")
+        await network.load()
+        var sky: NetworkSky { network.sky(waiting: m.packets, at: now) }
+        XCTAssertEqual(sky.reach, .unknown, "no sync yet: nothing to say")
+        XCTAssertEqual(sky.packets, .init(own: 1, sync: 0))
 
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         _ = await core.sync(reason: .pull)
-        await m.apply(.network)
-        XCTAssertTrue(m.unreachable)
+        await network.load()
+        XCTAssertTrue(sky.description(locale: en).contains("The network did not answer at the last sync."))
 
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: true, error: nil)
         _ = await core.sync(reason: .pull)
-        await m.apply(.network)
-        XCTAssertFalse(m.unreachable)
+        await network.load()
+        XCTAssertTrue(sky.lit)
     }
 }

@@ -360,14 +360,14 @@ pub(crate) fn write_backup_if_due(
     Ok(())
 }
 
-/// Sends the deletion `del` to the slot's responsibles within `wait`;
-/// returns the short ids of the nodes that took it or hold nothing.
+/// Sends the deletion `del` to the slot's nodes within `wait`; returns the
+/// short ids of those asked, and of those that took it or hold nothing.
 pub(crate) fn delete_backup(
     core: &mut Core,
     del: &SlotDelete,
     wait: Duration,
     allow_private: bool,
-) -> Result<Vec<String>, BarkingError> {
+) -> Result<slots::Deletion, BarkingError> {
     let opts = slot_options(wait, allow_private);
     block_on(slots::delete_slot(core, &QuicDialer, del, opts))
 }

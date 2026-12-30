@@ -680,9 +680,10 @@ public actor CoreService {
         try await call("backup-enable") { try $0.enableBackup(deadlineMs: deadlineMs) }
     }
     /// Turns the backup off and erases it from its nodes within `deadlineMs`
-    /// (same budget as `enableBackup`); how far the erase got (R57).
+    /// (same budget as `enableBackup`); what is left to erase, nil once every
+    /// node took the deletion (R57).
     @discardableResult
-    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary {
+    public func eraseBackup(deadlineMs: UInt64 = Budget.appSyncMs) async throws -> EraseSummary? {
         try await call("backup-erase") { try $0.eraseBackup(deadlineMs: deadlineMs) }
     }
 
@@ -851,7 +852,7 @@ public actor CoreService {
     /// `Budget.appQuickSyncMs`: my mailboxes of yesterday and today, and
     /// those where a sent message awaits its receipt; then receipts only.
     /// During any sync it gets that sync's outcome (a full one fetches all of
-    /// these too). A failure gives `networkUp: false`.
+    /// these too). A failure gives `failedLocally`.
     public func quickSync() async -> SyncOutcome {
         await runSync("quick-sync", quick: true) { try $0.quickSync(deadlineMs: Budget.appQuickSyncMs) }
     }
@@ -898,7 +899,7 @@ public actor CoreService {
         await startNetwork()
         if let inFlight { return settle(await inFlight.value, inRound: inRound) }
         if closed {
-            return settle(SyncOutcome(networkUp: false, received: 0, sent: 0, lines: ["$ barking sync"]), inRound: inRound)
+            return settle(.localFailure, inRound: inRound)
         }
         let started = DispatchTime.now()
         let task = Task { () -> SyncOutcome in
@@ -913,8 +914,9 @@ public actor CoreService {
                 #endif
                 return SyncOutcome.from(summary)
             } catch {
-                return SyncOutcome(networkUp: false, received: 0, sent: 0,
-                                   lines: ["$ barking sync", "internet: network unreachable, nothing is lost"])
+                // Whether a relay answers is in the summary: what throws is
+                // here (the core closed, the database locked or unreadable).
+                return .localFailure
             }
         }
         inFlight = task
@@ -1251,8 +1253,6 @@ public actor CoreService {
     public func wakeStatus() async throws -> WakeStatus {
         try await call("wake-status") { try $0.wakeStatus() }
     }
-    /// Packets no node accepted yet (the pending packets screen's count).
-    public func pendingCount() async throws -> Int { Int(try await call("pending") { try $0.pendingCount() }) }
 
     // MARK: Media (spec GIF §6.6, spec media §6)
 

@@ -696,7 +696,7 @@ deploy_relay() { # SSH FROM
 # (and days/ while the source still has it), or, for the very first gate,
 # `barking-gate init`, whose bulletin entry is printed.
 deploy_gate() { # SSH FROM|-
-  local s="$1" from="$2" files="gate.key node.key seeds" entry
+  local s="$1" from="$2" files="gate.key node.key seeds" entry list
   if [ "$from" = - ]; then
     echo "==> $s: first gate: barking-gate init" >&2
     on "$s" 'cd ~/barking/deploy && docker compose --profile gate build gate' >&2 || { fleet_err "$s: gate image build failed"; return 1; }
@@ -709,7 +709,8 @@ deploy_gate() { # SSH FROM|-
     echo "Publish this gate entry in the moderation bulletin (Website moderation/exclusions.json, admission.gates):"
     echo "$entry"
   else
-    volume_list "$from" "$FLEET_GATE_VOLUME" | grep -qx days && files="$files days"
+    list="$(volume_list "$from" "$FLEET_GATE_VOLUME")" || { fleet_err "$from: cannot list $FLEET_GATE_VOLUME"; return 1; }
+    grep -qx days <<<"$list" && files="$files days"
     # shellcheck disable=SC2086 # one file per word
     copy_checked "$from" "$s" "$FLEET_GATE_VOLUME" $files || return 1
   fi
@@ -932,7 +933,7 @@ check_seed_age() {
   done
   if [ -n "$cur" ]; then
     echo "gate seed: the current seed started $((today - cur)) days ago (day $cur)"
-  elif printf '%s\n' "$list" | grep -qx "$today.der"; then
+  elif grep -qx "$today.der" <<<"$list"; then
     echo "gate seed: none started yet; today's key from days/, first seed on day ${next:-none}"
   else
     fleet_gap "$g: no current gate seed in $FLEET_GATE_VOLUME/seeds, and no key for today in days/"
@@ -947,8 +948,8 @@ check_dns() { # NAME ROLE
   have="$(printf '%s' "$current" | jq -r '.[].content' | sort -u)"
   # shellcheck disable=SC2086 # one address per word
   want="$(printf '%s\n' $want | grep . | sort -u)" || true
-  for a in $want; do printf '%s\n' "$have" | grep -qxF "$a" || fleet_gap "$name: missing $a"; done
-  for a in $have; do printf '%s\n' "$want" | grep -qxF "$a" || fleet_gap "$name: $a is not a $role of the inventory"; done
+  for a in $want; do grep -qxF "$a" <<<"$have" || fleet_gap "$name: missing $a"; done
+  for a in $have; do grep -qxF "$a" <<<"$want" || fleet_gap "$name: $a is not a $role of the inventory"; done
 }
 
 fleet_check() {
@@ -962,7 +963,7 @@ fleet_check() {
     if fleet_is_down "$s"; then fleet_gap "$s: unreachable over ssh"; continue; fi
     names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null | awk '{print $1}')" || names=""
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
-      if printf '%s\n' "$names" | grep -qx "barking-$c-1"; then
+      if grep -qx "barking-$c-1" <<<"$names"; then
         n="$(on "$s" "docker inspect -f '{{.RestartCount}}' barking-$c-1" 2>/dev/null)" || n=""
         case "$n" in "" | 0 | *[!0-9]*) ;; *) echo "containers: $s: barking-$c-1 restarted $n times" ;; esac
       else
@@ -1278,7 +1279,7 @@ wait_back() { # SSH ROLES OLD_BOOT
     names="$(on "$s" 'docker ps --format "{{.Names}}"' 2>/dev/null)" || continue
     ok=1
     for c in $(printf '%s' "$roles" | tr ',' ' '); do
-      printf '%s\n' "$names" | awk '{print $1}' | grep -qx "barking-$c-1" || ok=0
+      grep -qx "barking-$c-1" <<<"$(awk '{print $1}' <<<"$names")" || ok=0
     done
     [ "$ok" -eq 0 ] || return 0
   done

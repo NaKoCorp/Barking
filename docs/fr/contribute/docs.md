@@ -62,7 +62,7 @@ GitHub ne l'affiche pas. Le site la remplace par le dessin de ce nom, dans la la
 Les captures de l'app vont dans `docs/assets/screens/<lang>/` (`en` ou `fr`, chacune montrant l'app dans cette langue), en deux versions : `<nom>-light.png` et `<nom>-dark.png`. Faites le lien vers la version claire, avec un texte alternatif qui dit ce que montre l'écran :
 
 ```text
-![L'écran d'ajout d'un contact, avec le champ de la carte de contact](../../assets/screens/fr/add-contact-light.png)
+![L'ajout de Sam : le nom, l'empreinte, un champ d'alias et l'interrupteur Envoyer une invitation](../../assets/screens/fr/add-contact-light.png)
 ```
 
 GitHub affiche la version claire. Le site affiche celle qui correspond au thème du lecteur. Les deux fichiers doivent exister.

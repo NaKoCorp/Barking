@@ -1195,7 +1195,11 @@ final class SafetyCodeUITests: XCTestCase {
             let app = XCUIApplication.seeded(extra: ["-BarkingUITestBulletin"] + look)
             app.launch()
             app.tabBars.buttons["Network"].tap()
-            // The Internet card is one VoiceOver element: its label holds the line.
+            // With the technical details, which are folded.
+            let details = app.buttons["network.details"]
+            XCTAssertTrue(details.waitForExistence(timeout: 10), "no details with \(look)")
+            for _ in 0..<10 where !details.isHittable { app.swipeUp(velocity: .slow) }
+            details.tap()
             let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
                                                                             "Moderation list updated ")).firstMatch
             XCTAssertTrue(line.waitForExistence(timeout: 10), "no bulletin age with \(look)")
@@ -1356,8 +1360,8 @@ final class NetworkTroubleUITests: XCTestCase {
         let scan = app.buttons["network.scan"], again = app.buttons["Try again"]
         XCTAssertTrue(scan.exists)
         XCTAssertLessThan(again.frame.midY, scan.frame.minY, "another try comes first")
-        XCTAssertTrue(app.buttons["+ Add a relay"].exists)
-        XCTAssertTrue(app.staticTexts["No relay yet."].exists)
+        XCTAssertTrue(app.buttons["network.add"].exists)
+        XCTAssertEqual(app.staticTexts["network.state"].label, "No relay")
 
         scan.tap()
         XCTAssertTrue(app.buttons["relay.paste"].waitForExistence(timeout: 5))
@@ -1400,7 +1404,7 @@ final class NetworkTroubleUITests: XCTestCase {
             XCTAssertTrue(says(app, text).waitForExistence(timeout: 10), observed)
             XCTAssertEqual(app.buttons["Try again"].exists, again, observed)
             XCTAssertFalse(app.buttons["network.scan"].exists, observed)
-            XCTAssertTrue(app.buttons["+ Add a relay"].exists, observed)
+            XCTAssertTrue(app.buttons["network.add"].exists, observed)
             app.terminate()
         }
     }
@@ -1408,7 +1412,7 @@ final class NetworkTroubleUITests: XCTestCase {
     /// A relay added while nobody answers is kept, and not accused.
     func testARelayAddedWhileNobodyAnswersIsKept() throws {
         let app = openNetwork("siteUnreachable")
-        let add = app.buttons["+ Add a relay"]
+        let add = app.buttons["network.add"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         app.bring(add, above: app.tabBars.firstMatch.frame.minY)
         add.tap()
@@ -1425,7 +1429,7 @@ final class NetworkTroubleUITests: XCTestCase {
         let line = says(app, "Relay added. No relay answers for now, check your connection.")
         XCTAssertTrue(line.waitForExistence(timeout: 15))
         XCTAssertTrue(line.isHittable, "the outcome is off screen: \(line.frame)")
-        XCTAssertTrue(says(app, "203.0.113.7:4433").exists, "the relay is in the list")
+        XCTAssertTrue(app.buttons["node.\(Self.relay)"].exists, "the relay is in the list")
         keep(app, "relay-added")
     }
 
@@ -1460,7 +1464,7 @@ final class NetworkTroubleUITests: XCTestCase {
             ("fr-light", "fr", ["-barking.appearance", "light"]), ("fr-ax5", "fr", ax5)]
         for observed in ["relaysSilent", "siteUnreachable"] {
             for (name, language, look) in looks {
-                let app = openNetwork(observed, language: language, look: look)
+                let app = openNetwork(observed, language: language, look: look + ["-BarkingUITestNetwork", "relays=2,messages=1"])
                 let again = app.buttons[language == "fr" ? "Réessayer" : "Try again"]
                 XCTAssertTrue(again.waitForExistence(timeout: 10), "\(observed) \(name)")
                 keep(app, "\(observed)-\(name)-1")

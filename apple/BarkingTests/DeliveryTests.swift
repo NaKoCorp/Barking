@@ -347,17 +347,6 @@ final class DeliveryCoreTests: XCTestCase {
     }
 }
 
-@MainActor
-final class DeliveryNetworkLineTests: XCTestCase {
-    func testPendingCountFeedsTheNetworkLine() async {
-        let d = FakeDevice()
-        d.pendingCountValue = 4
-        let m = NetworkModel(core: CoreService(device: d, runner: DirectRunner()))
-        await m.load()
-        XCTAssertEqual(m.pending, 4)
-    }
-}
-
 final class DeleteBannerTests: XCTestCase {
     private func outcome(cancelled: UInt32 = 0, partly: UInt32 = 0, left: UInt32 = 0,
                          still: [String] = []) -> DeleteOutcome {

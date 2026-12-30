@@ -104,7 +104,7 @@ fn block_forgets_everything_about_node() {
         record_outcome(&mut s.ledger, content_hash(&msg(1)), id, &Ok(()), NOW);
     }
     let mut push = PushState::default();
-    push.apply_config(Some(&cfg()));
+    push.apply_config(Some(&cfg()), barking_core::mailbox::day_of(NOW));
     for id in [x, y] {
         push.note_subscribed(m, SubKind::Messages, 1, id, [1; 32]);
     }
@@ -189,7 +189,7 @@ fn block_drops_subscriptions_without_unsubscribe() {
     let mut s = state_with(&[0, 1, 2, 3, 4]);
     let c = cfg();
     let mut push = PushState::default();
-    push.apply_config(Some(&c));
+    push.apply_config(Some(&c), barking_core::mailbox::day_of(NOW));
     let today = barking_core::mailbox::day_of(NOW);
     let ranked = s.view.responsibles(&MB, NOW);
     let x = ranked[0];

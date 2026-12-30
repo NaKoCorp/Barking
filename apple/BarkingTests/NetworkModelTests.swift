@@ -2,7 +2,7 @@ import XCTest
 @testable import Barking
 @testable import BarkingKit
 
-/// The "Internet relays" list (node transparency spec §7.1, §7.3): the
+/// The relays of the Network page (node transparency spec §7.1, §7.3): the
 /// words and sentences of `NodeLabels`, the split between nodes in use and
 /// the others, and "Restore the default nodes".
 @MainActor
@@ -16,11 +16,11 @@ final class NodeListTests: XCTestCase {
     // MARK: Fixtures
 
     private func node(_ id: String, inUse: Bool = true, reliability: Reliability = .good, latency: UInt32? = 38,
-                      origin: OriginView? = nil, subs: UInt32 = 0, lastSeen: UInt64 = 0,
+                      origin: OriginView? = nil, subs: UInt32 = 0, leaving: UInt32 = 0, lastSeen: UInt64 = 0,
                       kind: NodeOriginKind = .discovered) -> NodeInfo {
         NodeInfo(id: id, addr: "51.38.12.4:7700", reliability: reliability, score: 0.73, manual: kind == .manual,
                  fromCard: kind == .fromCard, lastSeen: lastSeen, latencyMs: latency, inUse: inUse, origin: origin,
-                 mySubscriptions: subs, kind: kind)
+                 mySubscriptions: subs, kind: kind, myLeaving: leaving)
     }
 
     private func ovh(_ verdict: OriginVerdictView = .matches) -> OriginView {
@@ -60,7 +60,7 @@ final class NodeListTests: XCTestCase {
                     for latency in [nil, UInt32(38)] {
                         let row = NodeLabels.Row(node(Self.idA, reliability: r, latency: latency, origin: o, subs: 3),
                                                  now: now, lang: l)
-                        let texts = [row.country, row.name, row.status.text, row.idLine, row.verdict?.text ?? "",
+                        let texts = [row.name, row.reliability, row.place, row.verdict?.text ?? "",
                                      row.extras ?? "", row.accessibilityLabel]
                         for t in texts {
                             XCTAssertFalse(t.contains("%"), "\(code) \(r) \(String(describing: o)): \(t)")
@@ -72,16 +72,14 @@ final class NodeListTests: XCTestCase {
         }
     }
 
-    /// The sketch of §7.1: country in ISO code, host, status and latency,
-    /// short id and address, verdict · wakes · subscriptions.
+    /// Host and reliability, country in ISO code and latency, verdict ·
+    /// wakes · subscriptions.
     func testRowFollowsTheSketch() throws {
         let fr = try lang("fr")
         let row = NodeLabels.Row(node(Self.idA, origin: ovh(), subs: 3), now: now, lang: fr)
-        XCTAssertEqual(row.country, "FR")
         XCTAssertEqual(row.name, "OVH SAS")
-        XCTAssertEqual(row.status.state, .ok)
-        XCTAssertEqual(flat(row.status.text), "bonne · 38 ms")
-        XCTAssertEqual(row.idLine, "AAAAAA…AXQ · 51.38.12.4:7700")
+        XCTAssertEqual(row.reliability, "bonne")
+        XCTAssertEqual(flat(row.place), "FR · 38 ms · rapide")
         XCTAssertEqual(row.verdict?.state, .ok)
         // The network and the country are checked, not the name (free text).
         XCTAssertEqual(row.verdict?.text, "réseau et pays vérifiés")
@@ -93,16 +91,28 @@ final class NodeListTests: XCTestCase {
         }
     }
 
+    /// "wakes" counts the subscriptions relied on, not those being withdrawn.
+    func testRowLeavesOutWithdrawnSubscriptions() throws {
+        let en = try lang("en")
+        let mixed = node(Self.idA, subs: 3, leaving: 1)
+        XCTAssertEqual(NodeLabels.Row(mixed, now: now, lang: en).extras, "wakes · 2 subscriptions")
+        XCTAssertEqual(NodeLabels.Withdrawn(mixed), .some)
+        let gone = node(Self.idA, subs: 3, leaving: 3)
+        XCTAssertNil(NodeLabels.Row(gone, now: now, lang: en).extras)
+        XCTAssertFalse(NodeLabels.Row(gone, now: now, lang: en).accessibilityLabel.contains("wakes"))
+        XCTAssertEqual(NodeLabels.Withdrawn(gone), .all)
+        XCTAssertEqual(NodeLabels.Withdrawn(node(Self.idA, subs: 3)), .none)
+        XCTAssertEqual(NodeLabels.Withdrawn(node(Self.idA)), .none)
+    }
+
     /// Without an origin: the short id as the name, `—` as the country,
     /// no verdict; no subscription, no "wakes".
     func testRowWithoutOrigin() throws {
         let en = try lang("en")
         let row = NodeLabels.Row(node(Self.idA, reliability: .new, latency: nil), now: now, lang: en)
-        XCTAssertEqual(row.country, NodeLabels.noCountry)
         XCTAssertEqual(row.name, "AAAAAA…AXQ")
-        XCTAssertEqual(row.idLine, "51.38.12.4:7700", "the short id once")
-        XCTAssertEqual(row.status.state, .checking)
-        XCTAssertEqual(row.status.text, "new")
+        XCTAssertEqual(row.reliability, "new")
+        XCTAssertEqual(row.place, "\(NodeLabels.noCountry) · latency not measured yet")
         XCTAssertNil(row.verdict)
         XCTAssertNil(row.extras)
     }
@@ -316,27 +326,29 @@ final class NodeListTests: XCTestCase {
     /// A failed sync on opening is said as such.
     func testAppearSaysAFailedSync() async {
         let d = FakeDevice()
+        d.nodeList = [node("G1")]
         d.summary = SyncSummary(itemsReceived: 0, sent: 0, newMessages: [], networkUp: false, error: nil)
         let m = make(d)
         await m.appear()
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
         XCTAssertEqual(m.result, .unreachable(waiting: 0))
     }
 
-    /// A sync started elsewhere shows as "Checking…" until it ends.
+    /// A sync started elsewhere shows as "Syncing…" until it ends.
     func testSyncStartedElsewhereShows() async {
         let d = FakeDevice()
         d.syncDelay = 0.5
+        d.nodeList = [node("G1")]
         let core = CoreService(device: d, runner: DirectRunner())
         let m = NetworkModel(core: core)
         let changes = await core.changes
         let sync = Task.detached { _ = await core.sync(reason: .timer) }
         for await change in changes where change == .syncStarted { break }
         await m.syncStarted()
-        XCTAssertEqual(m.status, .checking)
+        XCTAssertEqual(m.state, .syncing)
         await sync.value
         await m.load()
-        XCTAssertNotEqual(m.status, .checking)
+        XCTAssertEqual(m.state, .answered)
     }
 
     func testResetLinkHiddenWithoutDismissed() async {
@@ -457,6 +469,7 @@ extension NetworkModelTests {
     /// A device no relay answers, whose rescues observe `result`.
     private func silentDevice(_ result: RescueResult = .notTested) -> FakeDevice {
         let d = FakeDevice()
+        d.nodeList = [Self.detail().node]
         d.summary = Self.summary(up: false)
         d.rescueResult = result
         return d
@@ -488,7 +501,7 @@ extension NetworkModelTests {
     func testAnOfflineRescueReadsAsOffline() async {
         let m = await synced(silentDevice(.offline))
         XCTAssertEqual(m.trouble, .offline)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
     }
 
     func testAnUnreachableSiteBlamesTheConnection() async {
@@ -501,20 +514,20 @@ extension NetworkModelTests {
         XCTAssertEqual(m.trouble, .relaysSilent)
     }
 
-    /// Nothing observed: today's plain "Unreachable".
-    func testNoTestIsPlainlyUnreachable() async {
+    /// Nothing observed: the plain "No relay answers".
+    func testNoTestIsPlainlySilent() async {
         let m = await synced(silentDevice(.notTested))
         XCTAssertNil(m.trouble)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
     }
 
     /// The rescue found relays, and the sync after it failed all the same.
-    func testAReachedRescueIsPlainlyUnreachable() async {
+    func testAReachedRescueIsPlainlySilent() async {
         let d = silentDevice(.reached(relays: 2))
         let m = await synced(d)
         XCTAssertEqual(d.syncCalls, 2)
         XCTAssertNil(m.trouble)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
     }
 
     /// The phone says it has no network: that wins over what a rescue saw.
@@ -540,7 +553,7 @@ extension NetworkModelTests {
         network.isOffline = true
         await m.syncNow()
         XCTAssertNil(m.trouble)
-        XCTAssertEqual(m.status, .reachable)
+        XCTAssertEqual(m.state, .answered)
     }
 
     /// The last sync failed on this iPhone (the database): it says nothing
@@ -553,7 +566,7 @@ extension NetworkModelTests {
         d.syncError = BarkingError.Locked
         await m.syncNow()
         XCTAssertNil(m.trouble)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .failedHere)
     }
 
     func testScanIsOfferedOnlyWhenRelaysAreSilent() async {
@@ -573,9 +586,9 @@ extension NetworkModelTests {
     }
 
     /// A result stands under 15 minutes, across rescues that tested nothing;
-    /// then the tab says "Unreachable" as soon as it shows again, with no
+    /// then the tab says "No relay answers" as soon as it shows again, with no
     /// change published in between.
-    func testAStaleTestFallsBackToUnreachable() async throws {
+    func testAStaleTestFallsBackToNoRelayAnswers() async throws {
         let d = silentDevice(.relaysSilent)
         let core = service(d)
         _ = await core.sync(reason: .timer)
@@ -592,7 +605,7 @@ extension NetworkModelTests {
         XCTAssertEqual(d.syncCalls, 2, "no sync: only the tab showing again")
         XCTAssertNil(m.trouble)
         XCTAssertFalse(m.offersScan)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
     }
 
     /// Another network: what the relays did on the last one says nothing of
@@ -612,7 +625,7 @@ extension NetworkModelTests {
         XCTAssertTrue(told, "the tab reads again")
         await m.syncStarted()
         XCTAssertNil(m.notice)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
         XCTAssertTrue(m.offersScan)
         XCTAssertEqual(d.syncCalls, 1, "no sync without a return online")
         // A rescue that tests nothing proves nothing either.
@@ -665,7 +678,44 @@ extension NetworkModelTests {
         XCTAssertTrue(over)
         await m.load()
         XCTAssertNil(m.trouble)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
+    }
+
+    /// The button says why no relay answered in the same announcement: a
+    /// second one would cut the first.
+    func testTheButtonSaysWhyNoRelayAnswers() async {
+        let en = Locale(identifier: "en")
+        let d = silentDevice(.siteUnreachable)
+        let m = NetworkModel(core: service(d))
+        var said: [String] = []
+        m.announce = { said.append($0) }
+        await m.syncAndSay(locale: en)
+        XCTAssertEqual(said, ["Still unreachable · nothing waits. Check your connection"])
+        d.rescueResult = .notTested
+        d.summary = Self.summary(up: true)
+        await m.syncAndSay(locale: en)
+        XCTAssertEqual(said.last, "Up to date")
+    }
+
+    /// Without any relay, the search shows too, and what to do stays.
+    func testTheSearchShowsWithoutARelay() async {
+        let d = silentDevice(.relaysSilent)
+        d.nodeList = []
+        let core = service(d)
+        let m = NetworkModel(core: core, sleep: { _ in })
+        await m.load()
+        XCTAssertEqual(m.state, .noRelay)
+        d.holdRescue = true
+        let sync = Task { await core.sync(reason: .timer) }
+        _ = await eventually { await core.rescuing }
+        await m.load()
+        let said = await eventually { m.state == .rescuing }
+        XCTAssertTrue(said)
+        XCTAssertTrue(m.hasNoRelay)
+        d.stopRescue()
+        _ = await sync.value
+        await m.load()
+        XCTAssertEqual(m.state, .noRelay)
     }
 
     // MARK: Looking for other relays
@@ -689,12 +739,12 @@ extension NetworkModelTests {
         let asked = await eventually { gate.count == 1 }
         XCTAssertTrue(asked)
         XCTAssertFalse(m.rescuing, "not at once")
-        XCTAssertEqual(m.status, .checking)
+        XCTAssertEqual(m.state, .syncing)
         XCTAssertEqual(m.notice, .relaysSilent, "what was known stays meanwhile")
         gate.open()
         let said = await eventually { m.rescuing }
         XCTAssertTrue(said)
-        XCTAssertEqual(m.status, .rescuing)
+        XCTAssertEqual(m.state, .rescuing)
         XCTAssertNil(m.notice, "no action during the search")
         XCTAssertFalse(m.offersScan)
         let last = gate.asked.last ?? .zero
@@ -703,7 +753,7 @@ extension NetworkModelTests {
         _ = await sync.value
         await m.load()
         XCTAssertFalse(m.rescuing)
-        XCTAssertEqual(m.status, .unreachable)
+        XCTAssertEqual(m.state, .silent)
         XCTAssertEqual(m.notice, .relaysSilent)
     }
 
@@ -934,6 +984,6 @@ extension NetworkModelTests {
         XCTAssertNil(said(.refused, en))
         let table = Bundle.strings(for: fr)
         XCTAssertEqual(table.localizedString(forKey: "Looking for other relays…", value: nil, table: nil), "Recherche d’autres relais…")
-        XCTAssertEqual(table.localizedString(forKey: "No relay yet.", value: nil, table: nil), "Aucun relais pour l’instant.")
+        XCTAssertEqual(table.localizedString(forKey: "Checking…", value: nil, table: nil), "Vérification…")
     }
 }

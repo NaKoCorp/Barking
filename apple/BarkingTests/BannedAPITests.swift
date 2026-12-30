@@ -65,7 +65,7 @@ final class BannedAPITests: XCTestCase {
         return try ["Features", "App"].flatMap { dir -> [(name: String, text: String)] in
             let root = app.appendingPathComponent(dir)
             guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
-                throw XCTSkip("sources not readable at \(root.path)")
+                throw SourcesNotRead(message: "sources not readable at \(root.path)")
             }
             return try walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
                 .map { ($0.lastPathComponent, try String(contentsOf: $0, encoding: .utf8)) }

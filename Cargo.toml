@@ -41,7 +41,8 @@ hyper-util = { version = "0.1.21", default-features = false }
 libc = "0.2.191"
 p256 = { version = "0.14.0", default-features = false }
 ml-kem = { version = "0.3.3", features = ["zeroize"] }
-postcard = { version = "1.1.3", features = ["alloc"] }
+# Its only default feature is heapless 0.7, with the unmaintained atomic-polyfill.
+postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 predicates = "3.1.4"
 proptest = "1.12.0"
 # QUIC: `ring` cryptographic provider everywhere (no aws-lc: no
@@ -55,7 +56,7 @@ rand_core = "0.10.1"
 # binary (no aws-lc).
 reqwest = { version = "0.13.5", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
-rpassword = "7.5.4"
+rpassword = "8.0.0"
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 # System calls without `unsafe` (barking-agent); already in the tree through tempfile.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }

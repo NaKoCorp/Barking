@@ -618,6 +618,43 @@ final class VoiceRecorderModelTests: XCTestCase {
         XCTAssertEqual(idle, [true, false])
     }
 
+    // MARK: The erase
+
+    /// An erase ends the recording and lets the microphone go before the core
+    /// closes; the conversation that goes then keeps no draft.
+    func testAnEraseLeavesNoRecording() async throws {
+        let model = makeModel(), router = AppRouter(start: .onboarding)
+        router.recorder = model
+        await model.toggle()
+        engine.ms = 2500
+        var running: Bool?
+        try await router.eraseAndRestart { _ in running = self.engine.isRecording }
+        XCTAssertEqual(running, false, "recording while the data goes")
+        XCTAssertEqual(model.phase, .idle)
+        model.leave()
+        XCTAssertEqual(draftFiles, [], "a draft after the erase")
+        XCTAssertEqual(scratchFiles, [])
+        XCTAssertEqual(idle, [true, false])
+        await model.toggle()
+        XCTAssertEqual(engine.starts, 1, "a recording after the erase")
+    }
+
+    /// The erase comes while the microphone starts.
+    func testAnEraseEndsAStart() async throws {
+        engine.suspendStart = true
+        engine.stopThrowsStart = true
+        let model = makeModel(), router = AppRouter(start: .onboarding)
+        router.recorder = model
+        let press = Task { await model.toggle() }
+        try await waitUntil { engine.waiting }
+        try await router.eraseAndRestart { _ in }
+        engine.resume()
+        await press.value
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertFalse(engine.isRecording)
+        XCTAssertEqual(draftFiles + scratchFiles, [])
+    }
+
     /// The screen went without `leave()` (fix 1): the model's deinit stops
     /// the recording into a draft and gives the idle timer back.
     func testDeinitWhileLockedKeepsDraft() async throws {
@@ -751,6 +788,7 @@ private final class ModelFakeEngine: VoiceRecorderEngine {
     private(set) var threwStopped = false
     private var stoppedWhileWaiting = false
     private(set) var starts = 0
+    var isRecording: Bool { current != nil }
     private(set) var urls: [URL] = []
     private(set) var waiting = false
     private(set) var startedWhileRecording = false

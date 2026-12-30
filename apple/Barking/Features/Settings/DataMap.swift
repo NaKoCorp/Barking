@@ -55,8 +55,11 @@ struct DataMap: Equatable {
     /// The copy of the contacts that nodes may hold.
     enum Backup: Equatable {
         case notHeld, held
-        /// Off, on a device that does not manage it: whether every node has
-        /// erased its copy is only known to the one that does.
+        /// Off, and a node may still hold a copy: it has not confirmed the
+        /// deletion.
+        case erasing
+        /// Off, on a device that does not manage it: the one that does may
+        /// not say, on an earlier version, that a node still holds a copy.
         case managedElsewhere
     }
 
@@ -96,7 +99,8 @@ struct DataMap: Equatable {
         switch wake {
         case .on: .on
         case .off: .off("Instant notifications are turned off.")
-        case .denied, .notAsked: .off("Notifications are not allowed on this iPhone.")
+        case .denied: .off("Notifications are not allowed on this iPhone.")
+        case .notAsked: .off("Barking has not asked to send notifications yet.")
         case .noRelay: .off("This build of the app has no wake-up relay.")
         case nil: .unavailable
         }
@@ -202,6 +206,9 @@ struct DataMap: Equatable {
         case .held?:
             sees.append(t("Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person."))
             keeps.append(t("The contacts backup: 90 days after the last write."))
+        case .erasing?:
+            sees.append(t("Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person."))
+            keeps.append(t("The contacts backup being erased: 90 days at most after the last write."))
         case nil:
             sees.append(t("Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person."))
             keeps.append(t("A contacts backup, if there is one: 90 days after the last write."))

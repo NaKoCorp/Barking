@@ -77,6 +77,58 @@ final class DataMapUITests: XCTestCase {
         }
     }
 
+    /// A backup being erased, on the device that holds the phrase and on a
+    /// linked one: the row, the page and the card of the relays say so, and
+    /// only the first has something to press.
+    func testABackupBeingErasedSaysSoEverywhere() throws {
+        try erasing(language: "en", settings: "Settings", row: "Being erased", page: "Being erased: 3 nodes left",
+                    map: "being erased")
+    }
+
+    func testABackupBeingErasedSaysSoInFrench() throws {
+        try erasing(language: "fr", settings: "Réglages", row: "En cours d’effacement",
+                    page: "En cours d’effacement\u{00A0}: il reste 3 nœuds", map: "en cours d’effacement")
+    }
+
+    /// Pictures too with `TEST_RUNNER_BARKING_ERASE_SHOTS` (a folder on the
+    /// Mac), `..._NAME` (a prefix) and `..._DARK`.
+    private func erasing(language: String, settings: String, row: String, page: String, map: String) throws {
+        let env = ProcessInfo.processInfo.environment
+        let look = env["BARKING_ERASE_SHOTS_DARK"] == nil ? "light" : "dark"
+        for device in ["admin", "linked"] {
+            let app = XCUIApplication.seeded(language: language, extra: [
+                "-BarkingUITestBackupErasing", device, "-barking.appearance", look])
+            app.launch()
+            func shot(_ screen: String) throws {
+                guard let dir = env["BARKING_ERASE_SHOTS"], !dir.isEmpty else { return }
+                let name = [env["BARKING_ERASE_SHOTS_NAME"] ?? "shot", language, look, device, screen].joined(separator: "-")
+                try app.screenshot().pngRepresentation
+                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+            }
+            let tab = app.tabBars.buttons[settings]
+            XCTAssertTrue(tab.waitForExistence(timeout: 15))
+            tab.tap()
+            let backup = app.buttons["settings.backup"]
+            XCTAssertTrue(backup.waitForExistence(timeout: 10))
+            app.bring(backup, above: app.tabBars.firstMatch.frame.minY)
+            XCTAssertTrue(backup.waitUntil({ $0.label.contains(row) }, timeout: 10), "\(device): \(backup.label)")
+            try shot("1-row")
+            backup.tap()
+            XCTAssertTrue(app.staticTexts[page].waitForExistence(timeout: 10), device)
+            XCTAssertEqual(app.buttons["backup.retryErase"].exists, device == "admin", device)
+            try shot("2-page")
+            let who = app.buttons["backup.who"]
+            app.bring(who, above: app.tabBars.firstMatch.frame.minY)
+            who.tap()
+            XCTAssertTrue(card(app, "relays").waitForExistence(timeout: 10), device)
+            let sees = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", map)).firstMatch
+            XCTAssertTrue(sees.waitForExistence(timeout: 5), device)
+            app.bring(sees, above: app.tabBars.firstMatch.frame.minY)
+            try shot("3-map")
+            app.terminate()
+        }
+    }
+
     /// At the largest text sizes, the seven cards and no map.
     func testTheCardsAloneAtTheLargestSizes() throws {
         let app = XCUIApplication.seeded(extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

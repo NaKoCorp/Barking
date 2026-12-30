@@ -83,6 +83,8 @@ final class VoiceRecorderModel {
     @ObservationIgnored private var hintRun = 0
     /// The microphone prompt is up: another press asks nothing more.
     @ObservationIgnored private var asking = false
+    /// Set by `abandon`.
+    @ObservationIgnored private var abandoned = false
 
     init(contact: String, engine: VoiceRecorderEngine, drafts: VoiceDraftStore,
          access: @escaping () -> MicAccess = MicAccess.current,
@@ -264,7 +266,7 @@ final class VoiceRecorderModel {
         if phase == .idle, starting == nil { notice = nil }
         // The store's, app-wide: a draft another screen of this contact
         // is sending stays out of sight (final review I1).
-        guard phase == .idle, starting == nil,
+        guard !abandoned, phase == .idle, starting == nil,
               let draft = drafts.restore(for: contact)
         else { return }
         phase = .review(draft)
@@ -282,6 +284,20 @@ final class VoiceRecorderModel {
             return
         }
         stopToReview()
+    }
+
+    /// The data is being erased: a recording ends and is deleted, never a
+    /// draft (it would be written after the erase), and none starts again.
+    func abandon() {
+        abandoned = true
+        if var waiting = starting {
+            waiting.ended = .cancelled
+            starting = waiting
+            _ = engine.stop()
+        } else if recording != nil {
+            discard()
+        }
+        phase = .idle
     }
 
     /// Something other than the user stopped the recording: an
@@ -304,7 +320,7 @@ final class VoiceRecorderModel {
 
     private func start(locked: Bool) async {
         // One recording at a time: never a second `start` before `stop`.
-        guard starting == nil, recording == nil else { return }
+        guard !abandoned, starting == nil, recording == nil else { return }
         notice = nil
         let url: URL
         do {

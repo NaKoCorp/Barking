@@ -484,6 +484,22 @@ final class NodeDetailModelTests: XCTestCase {
         XCTAssertEqual(flat(NodeLabels.explainText(.latency, lang: fr).first ?? ""),
                        "Le temps que met ce relais à répondre à ton iPhone. Plus c'est bas, plus tes messages partent vite.")
         XCTAssertEqual(NodeLabels.explainTitle(.reliability, lang: fr), "Comment Barking juge un relais")
+        // A relay whose subscriptions are being withdrawn is not said to
+        // alert anyone; one that also holds current ones is.
+        let alert = "Ce relais te préviendra dès qu'un message t'arrive chez lui."
+        func mine(_ withdrawn: NodeLabels.Withdrawn, _ l: NodeLabels.Lang) -> [String] {
+            NodeLabels.explainText(.mySubscriptions, withdrawn: withdrawn, lang: l).map(flat)
+        }
+        XCTAssertEqual(mine(.none, fr), [alert])
+        XCTAssertEqual(mine(.some, fr), [alert, "Il n'a pas encore confirmé avoir retiré d'anciens abonnements. "
+            + "Ils restent comptés ici jusque-là, ou jusqu'à leur expiration."])
+        XCTAssertEqual(mine(.all, fr), ["Barking ne compte plus sur ce relais pour te prévenir. "
+            + "Il n'a pas encore confirmé avoir retiré tes abonnements : Barking le lui redemande à chaque synchronisation, "
+            + "et ils expirent d'eux-mêmes en 9 jours au plus."])
+        XCTAssertEqual(mine(.all, en), ["Barking no longer relies on this relay to alert you. "
+            + "It has not confirmed yet that it dropped your subscriptions: Barking asks it again at each sync, "
+            + "and they expire by themselves within 9 days."])
+        XCTAssertEqual(mine(.some, en).count, 2)
         // "Unknown" adds why the node doesn't say.
         XCTAssertEqual(NodeLabels.explainText(.pushLink, unknownPushLink: true, lang: fr).count,
                        NodeLabels.explainText(.pushLink, lang: fr).count + 1)

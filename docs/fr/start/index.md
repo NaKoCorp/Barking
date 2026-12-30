@@ -20,7 +20,7 @@ Barking est une messagerie open source, chiffrée de bout en bout, qui ne dépen
 
 - **Pas audité.** Aucun audit de sécurité externe n'a eu lieu. Le code est public et peut être relu.
 - **Pas anonyme vis-à-vis des relais.** Un relais voit l'adresse IP d'où vous vous connectez et les boîtes aux lettres que vous lui demandez. Masquer l'adresse des clients (Tor ou un mixnet) figure dans la feuille de route, pas dans le code. Voir [Limites](limits.md).
-- **Ni groupes, ni pièces jointes.** Barking gère des conversations entre deux personnes.
+- **Pas de conversations de groupe.** Barking gère des conversations entre deux personnes.
 - **Pas d'app Android.** L'app iPhone n'est pas encore sortie sur l'App Store : vous pouvez la compiler depuis les sources. Voir [Installer](install.md#app-iphone).
 
 ## De quoi il est fait

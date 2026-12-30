@@ -42,6 +42,8 @@ enum Call {
     /// A slot part written, read.
     PutSlot(NodeId),
     GetSlot(NodeId),
+    /// A slot deletion.
+    DeleteSlot(NodeId),
     /// A moderation bulletin asked for.
     Bulletin(NodeId),
     /// A relay list asked for: node, signer, `have`.
@@ -110,8 +112,6 @@ struct Net {
     no_address: HashSet<NodeId>,
     /// Connections to these nodes never complete.
     hang_connect: HashSet<NodeId>,
-    /// Time a connection to that node takes.
-    connect_delay: HashMap<NodeId, Duration>,
     /// A `Ping` to that node returns this record (someone else's).
     ping_record: HashMap<NodeId, NodeRecord>,
     /// Proof work of a message deposit; beyond the budget: `PowBudget`.
@@ -142,6 +142,31 @@ struct Net {
     no_wake: HashSet<NodeId>,
     /// Subscriptions on that node are refused with this reason.
     refuse_subscribe: HashMap<NodeId, ErrorReason>,
+    /// Cancels on that node are refused with this reason.
+    refuse_unsubscribe: HashMap<NodeId, ErrorReason>,
+    /// Cancels on these nodes fail: the session dies.
+    fail_unsubscribe: HashSet<NodeId>,
+    /// Cancels on these nodes never get an answer.
+    hang_unsubscribe: HashSet<NodeId>,
+    /// Slot deletions on these nodes never get an answer.
+    hang_delete: HashSet<NodeId>,
+    /// Time each subscription or cancel takes.
+    wake_delay: Duration,
+    /// The same on that node.
+    wake_delay_on: HashMap<NodeId, Duration>,
+    /// Time this device takes for the proof of work of a subscription.
+    proof_delay: Duration,
+    /// Time each connection takes.
+    connect_delay: Duration,
+    /// The same to that node.
+    connect_delay_on: HashMap<NodeId, Duration>,
+    /// Subscriptions and cancels go through a node's default request limit
+    /// (50 at first, 20 more per second, 100 at most).
+    wake_limit: bool,
+    /// What is left of it on each node, and when that was.
+    wake_tokens: Mutex<HashMap<NodeId, (f64, Instant)>>,
+    /// Dials going on, and the most there were at once.
+    dialling: Mutex<(usize, usize)>,
     /// Nodes that refuse a subscription with `MailboxFull` unless its owner
     /// proves it (`subscribe_owned`).
     full_unless_owned: HashSet<NodeId>,
@@ -170,12 +195,32 @@ struct Net {
 
 type ListReply = Result<Option<Vec<u8>>, DialError>;
 
+/// Counts a dial as going on until dropped (a cut dial never completes).
+struct Dialling<'a>(&'a Mutex<(usize, usize)>);
+
+impl<'a> Dialling<'a> {
+    fn new(count: &'a Mutex<(usize, usize)>) -> Self {
+        let mut c = count.lock().unwrap();
+        c.0 += 1;
+        c.1 = c.1.max(c.0);
+        Dialling(count)
+    }
+}
+
+impl Drop for Dialling<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().0 -= 1;
+    }
+}
+
 /// A session of the test network: the node, and the connection's number.
 struct Conn {
     id: NodeId,
     n: usize,
     /// The address dialled: what the node is seen answering on.
     addr: Option<SocketAddr>,
+    /// Round trip times of the wake requests, without their proofs of work.
+    rtt: Vec<Duration>,
 }
 
 impl Net {
@@ -194,6 +239,35 @@ impl Net {
 
     fn on_conn(&self) -> Vec<(usize, Call)> {
         self.on_conn.lock().unwrap().clone()
+    }
+
+    async fn wake_time(&self, conn: &mut Conn) {
+        let delay = self.wake_delay_on.get(&conn.id).unwrap_or(&self.wake_delay);
+        tokio::time::sleep(*delay).await;
+        conn.rtt.push(*delay);
+    }
+
+    /// What a subscription's proof counts: never nothing, as in the client
+    /// (`Session::prove`).
+    fn proof_cost(&self) -> u64 {
+        self.pow_cost.max(1)
+    }
+
+    /// One more wake request on `id`: false when it is over its limit.
+    fn wake_admitted(&self, id: NodeId) -> bool {
+        if !self.wake_limit {
+            return true;
+        }
+        let now = Instant::now();
+        let mut tokens = self.wake_tokens.lock().unwrap();
+        let (left, at) = tokens.entry(id).or_insert((50.0, now));
+        *left = (*left + 20.0 * (now - *at).as_secs_f64()).min(100.0);
+        *at = now;
+        let admitted = *left >= 1.0;
+        if admitted {
+            *left -= 1.0;
+        }
+        admitted
     }
 
     fn up(&self, id: &NodeId) -> bool {
@@ -259,11 +333,11 @@ impl Connector for Net {
             calls.len()
         };
         if self.hang_connect.contains(&id) {
+            let _dial = Dialling::new(&self.dialling);
             std::future::pending::<()>().await;
         }
-        if let Some(delay) = self.connect_delay.get(&id) {
-            tokio::time::sleep(*delay).await;
-        }
+        let delay = self.connect_delay_on.get(&id);
+        tokio::time::sleep(*delay.unwrap_or(&self.connect_delay)).await;
         if self.no_address.contains(&id) {
             Err(DialError::NoAddress)
         } else if self.refuse_connect.contains(&id) {
@@ -273,6 +347,7 @@ impl Connector for Net {
                 id,
                 n,
                 addr: addrs.first().copied(),
+                rtt: Vec::new(),
             })
         } else {
             Err(DialError::Unreachable)
@@ -290,7 +365,7 @@ impl Connector for Net {
     }
 
     fn rtt_samples(&self, conn: &Conn) -> Vec<Duration> {
-        self.rtt.get(&conn.id).cloned().unwrap_or_default()
+        self.rtt.get(&conn.id).unwrap_or(&conn.rtt).clone()
     }
 
     fn info_supported(&self, conn: &Conn) -> bool {
@@ -561,9 +636,13 @@ impl Slotter for Net {
 
     async fn delete_slot(
         &self,
-        _conn: &mut Conn,
+        conn: &mut Conn,
         _del: &barking_core::core::SlotDelete,
     ) -> Result<Result<(), ErrorReason>, DialError> {
+        self.log(Call::DeleteSlot(conn.id));
+        if self.hang_delete.contains(&conn.id) {
+            std::future::pending::<()>().await;
+        }
         Ok(Ok(()))
     }
 }
@@ -581,6 +660,8 @@ impl Subscriber for Net {
     ) -> SubscribeReply {
         self.log(Call::Subscribe(conn.id, sub.mailbox, sub.kind));
         self.log_on(conn.n, Call::Subscribe(conn.id, sub.mailbox, sub.kind));
+        tokio::time::sleep(self.proof_delay).await;
+        self.wake_time(conn).await;
         if self.dead(conn) {
             return SubscribeReply {
                 outcome: Err(DialError::Unreachable),
@@ -593,7 +674,9 @@ impl Subscriber for Net {
                 pow_spent: 0,
             };
         }
-        let result = if self.full_unless_owned.contains(&conn.id) {
+        let result = if !self.wake_admitted(conn.id) {
+            Err(ErrorReason::RateLimited)
+        } else if self.full_unless_owned.contains(&conn.id) {
             Err(ErrorReason::MailboxFull)
         } else {
             self.refuse_subscribe
@@ -602,7 +685,7 @@ impl Subscriber for Net {
         };
         SubscribeReply {
             outcome: Ok(DepositOutcome::Answered(result)),
-            pow_spent: self.pow_cost,
+            pow_spent: self.proof_cost(),
         }
     }
 
@@ -638,7 +721,7 @@ impl Subscriber for Net {
             .map_or(Ok(()), |reason| Err(*reason));
         SubscribeReply {
             outcome: Ok(DepositOutcome::Answered(result)),
-            pow_spent: self.pow_cost,
+            pow_spent: self.proof_cost(),
         }
     }
 
@@ -650,8 +733,18 @@ impl Subscriber for Net {
     ) -> Result<(), DialError> {
         self.log(Call::Unsubscribe(conn.id, mailbox));
         self.log_on(conn.n, Call::Unsubscribe(conn.id, mailbox));
-        if self.dead(conn) {
+        self.wake_time(conn).await;
+        if self.hang_unsubscribe.contains(&conn.id) {
+            std::future::pending::<()>().await;
+        }
+        if self.dead(conn) || self.fail_unsubscribe.contains(&conn.id) {
             return Err(DialError::Unreachable);
+        }
+        if let Some(reason) = self.refuse_unsubscribe.get(&conn.id) {
+            return Err(DialError::Refused(*reason));
+        }
+        if !self.wake_admitted(conn.id) {
+            return Err(DialError::Refused(ErrorReason::RateLimited));
         }
         Ok(())
     }
@@ -3177,13 +3270,7 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     let first = sync(&mut core, &net, push_opts()).await;
     let before = push_state(&core);
     let holder = before.subs.values().next().unwrap().nodes[0].0;
-    let held = |st: &PushState| -> usize {
-        st.subs
-            .values()
-            .filter(|b| b.nodes.iter().any(|(n, _)| *n == holder))
-            .count()
-    };
-    let holder_subs = held(&before);
+    let holder_subs = held_on(&core, holder).len();
     assert!(holder_subs > 0);
     // An expired subscription on the same node: never worth keeping.
     let mut st = before.clone();
@@ -3204,14 +3291,15 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     assert_eq!(report.unsubscribed, first.subscribed - holder_subs);
     let st = push_state(&core);
     assert_eq!(st.config_hash, None);
-    assert_eq!(held(&st), holder_subs);
+    assert!(st.subs.is_empty());
+    assert_eq!(held_on(&core, holder).len(), holder_subs);
     assert!(
-        st.subs
+        st.leaving
             .values()
             .all(|b| b.nodes == vec![(holder, b.nodes[0].1)])
     );
     assert!(
-        !st.subs
+        !st.leaving
             .contains_key(&(MailboxId([0xEE; 16]), SubKind::Messages))
     );
     let kept = core
@@ -3225,7 +3313,7 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     let report = sync(&mut core, &net, opts()).await;
     assert_eq!(report.unsubscribed, holder_subs);
     assert!(unsubscribes(&net.calls()).iter().all(|(n, _)| *n == holder));
-    assert!(push_state(&core).subs.is_empty());
+    assert_eq!(push_state(&core).held().count(), 0);
 
     // Or push comes back on: they are cancelled first, then the mailboxes
     // subscribed afresh.
@@ -3244,6 +3332,594 @@ async fn unreached_unsubscribe_is_kept_and_retried() {
     assert_eq!(report.subscribed, first.subscribed);
 }
 
+/// Every subscription `core` says `node` may hold, one entry per mailbox
+/// and kind.
+fn held_on(core: &Core, node: NodeId) -> Vec<(MailboxId, SubKind)> {
+    push_state(core)
+        .held()
+        .flat_map(|(key, b)| {
+            let here = b.nodes.iter().filter(|(n, _)| *n == node).count();
+            std::iter::repeat_n(*key, here)
+        })
+        .collect()
+}
+
+/// The receipt came, so the mailbox where it was awaited is wanted no more,
+/// but a node holding its subscription is down: the subscription still
+/// counts as held there, and the next syncs cancel it.
+#[tokio::test(start_paused = true)]
+async fn unreached_cancel_of_an_unwanted_mailbox_is_kept_and_retried() {
+    let (_dir, mut core, ack) = subject_with_ack(NOW);
+    let mut net = setup_with(&mut core);
+    let (reply, _) = core.awaited_ack_mailboxes(NOW).unwrap()[0];
+    let key = (reply, SubKind::Acks);
+    sync(&mut core, &net, push_opts()).await;
+    let holder = push_state(&core).subs[&key].nodes[0].0;
+    net.mailbox_items.entry(reply).or_default().push(ack);
+    net.down.insert(holder);
+    for _ in 0..2 {
+        sync(&mut core, &net, push_opts()).await;
+        assert!(core.awaited_ack_mailboxes(NOW).unwrap().is_empty());
+        assert!(held_on(&core, holder).contains(&key), "still held there");
+        let elsewhere = push_state(&core)
+            .held()
+            .filter(|(k, _)| **k == key)
+            .flat_map(|(_, b)| b.nodes.clone())
+            .filter(|(n, _)| *n != holder)
+            .count();
+        assert_eq!(elsewhere, 0, "the others acknowledged");
+    }
+    // The node is back: cancelled, then nothing is left to do.
+    net.down.clear();
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert!(unsubscribes(&net.calls()).contains(&(holder, reply)));
+    assert!(!held_on(&core, holder).contains(&key));
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert!(unsubscribes(&net.calls()).is_empty());
+}
+
+/// A new token while a node is down: its subscriptions made with the old
+/// configuration still count, are cancelled once it answers, and only then
+/// is it subscribed again.
+#[tokio::test(start_paused = true)]
+async fn unreached_cancel_after_a_new_token_is_kept_and_retried() {
+    let (_dir, mut core, mut net) = setup();
+    sync(&mut core, &net, push_opts()).await;
+    let holder = push_state(&core).subs.values().next().unwrap().nodes[0].0;
+    let old = held_on(&core, holder);
+    assert!(!old.is_empty());
+    let new_token = || SyncOptions {
+        push: Some(PushConfig {
+            apns_token: vec![0xCD; 32],
+            ..push_config()
+        }),
+        ..opts()
+    };
+    net.down.insert(holder);
+    for _ in 0..2 {
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, new_token()).await;
+        let st = push_state(&core);
+        assert_eq!(
+            st.config_hash,
+            new_token().push.as_ref().map(PushState::config_hash_of)
+        );
+        assert_eq!(held_on(&core, holder), old, "still held there");
+        assert!(subscribes(&net.calls()).iter().all(|(n, _)| *n != holder));
+        // The push relay of the new configuration is never named to it.
+        assert!(!st.subscribed_nodes().contains(&holder));
+    }
+    net.down.clear();
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, new_token()).await;
+    let calls = net.calls();
+    let cancelled = positions_of(
+        &calls,
+        |c| matches!(c, Call::Unsubscribe(n, _) if *n == holder),
+    );
+    let again = positions_of(
+        &calls,
+        |c| matches!(c, Call::Subscribe(n, ..) if *n == holder),
+    );
+    assert_eq!(cancelled.len(), old.len());
+    assert!(again.iter().all(|s| cancelled.iter().all(|c| c < s)));
+    // One subscription at most per mailbox and kind on a node.
+    let mut now_held = held_on(&core, holder);
+    let all = now_held.len();
+    now_held.dedup();
+    assert_eq!((now_held.len(), all), (again.len(), again.len()));
+}
+
+/// The nodes holding each current subscription of `core`: three distinct
+/// ones per mailbox and kind wanted, none of them `except`.
+fn assert_all_subscribed(core: &Core, except: &[NodeId]) {
+    let st = push_state(core);
+    let mut wanted: Vec<(MailboxId, SubKind)> = horizon(core)
+        .into_iter()
+        .map(|(m, _)| (m, SubKind::Messages))
+        .collect();
+    let awaited = core.awaited_ack_mailboxes(NOW).unwrap();
+    wanted.extend(awaited.into_iter().map(|(m, _)| (m, SubKind::Acks)));
+    for key in wanted {
+        let b = st.subs.get(&key).expect("subscribed");
+        let nodes: HashSet<NodeId> = b.nodes.iter().map(|(n, _)| *n).collect();
+        assert_eq!(nodes.len(), crate::push::WAKE_NODES, "{key:?}");
+        assert!(except.iter().all(|n| !nodes.contains(n)), "{key:?}");
+    }
+}
+
+/// Nodes that owe a cancel and no longer answer, in the time an app's sync
+/// gets (8 s) and a background one (25 s): everything is subscribed, the
+/// bulletin is asked, and they cost one bounded wait together.
+#[tokio::test(start_paused = true)]
+async fn silent_nodes_owing_a_cancel_never_block_the_sync() {
+    for secs in [8, 25] {
+        let (_dir, mut core, mut net) = setup();
+        let mut state = load(&mut core);
+        let mut st = PushState::default();
+        st.apply_config(Some(&push_config()), barking_core::mailbox::day_of(NOW));
+        let silent: Vec<NodeId> = (0..5).map(|i| NodeId([0xF0 + i; 32])).collect();
+        for (i, id) in silent.iter().enumerate() {
+            let addr = crate::test_support::addr(9, 9, i as u8).into();
+            state.view.add_manual(*id, addr, NOW);
+            state.view.confirm(id, NOW);
+            net.hang_connect.insert(*id);
+            st.leaving.insert(
+                (MailboxId([0xE0 + i as u8; 16]), SubKind::Messages),
+                crate::push::BoxSubs {
+                    day: barking_core::mailbox::day_of(NOW),
+                    nodes: vec![(*id, [3; 32])],
+                },
+            );
+        }
+        state.save(&mut core).unwrap();
+        st.save(&mut core).unwrap();
+        let start = Instant::now();
+        let options = SyncOptions {
+            deadline: Duration::from_secs(secs),
+            ..push_opts()
+        };
+        sync(&mut core, &net, options).await;
+        assert_all_subscribed(&core, &silent);
+        assert_eq!(push_state(&core).leaving.len(), silent.len(), "still owed");
+        let calls = net.calls();
+        assert!(calls.iter().any(|c| matches!(c, Call::Bulletin(_))));
+        // Their cancels were still tried, once each.
+        for id in &silent {
+            let dials = calls.iter().filter(|c| **c == Call::Connect(*id)).count();
+            assert_eq!(dials, 1);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+}
+
+/// A new token, and a node that holds subscriptions of the old one but
+/// never lets them be cancelled: silent, rate-limiting every wake request,
+/// failing or not answering the request. In the same sync, another responsible takes its
+/// place for every mailbox.
+#[tokio::test(start_paused = true)]
+async fn a_node_that_never_acknowledges_a_cancel_is_replaced() {
+    for case in 0..4 {
+        let (_dir, mut core, mut net) = setup();
+        sync(&mut core, &net, push_opts()).await;
+        let holder = push_state(&core).subs.values().next().unwrap().nodes[0].0;
+        let old = held_on(&core, holder);
+        match case {
+            0 => drop(net.hang_connect.insert(holder)),
+            1 => {
+                net.refuse_unsubscribe
+                    .insert(holder, ErrorReason::RateLimited);
+                net.refuse_subscribe
+                    .insert(holder, ErrorReason::RateLimited);
+            }
+            2 => drop(net.fail_unsubscribe.insert(holder)),
+            _ => drop(net.hang_unsubscribe.insert(holder)),
+        }
+        let new = PushConfig {
+            apns_token: vec![0xCD; 32],
+            ..push_config()
+        };
+        let state = load(&mut core);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+        run.push_stage(Some(&new), false).await;
+        assert!(!run.over(), "case {case}: time left for the other stages");
+        run.cancel_stage().await;
+        assert!(!run.over(), "case {case}");
+        drop(run);
+        let st = push_state(&core);
+        assert_eq!(st.config_hash, Some(PushState::config_hash_of(&new)));
+        assert_all_subscribed(&core, &[holder]);
+        assert_eq!(held_on(&core, holder), old, "case {case}: still counted");
+        assert_eq!(
+            st.leaving.values().map(|b| b.nodes.len()).sum::<usize>(),
+            old.len()
+        );
+    }
+}
+
+/// Keeps only the first `n` test nodes in the view of `core`.
+fn keep_nodes(core: &mut Core, net: &mut Net, n: usize) -> Vec<NodeId> {
+    let mut state = NetState::new(true);
+    let ids: Vec<NodeId> = (0..n).map(id_of).collect();
+    for (i, id) in ids.iter().enumerate() {
+        state.view.insert(record(i, NOW), NOW);
+        state.view.confirm(id, NOW);
+    }
+    state.save(core).unwrap();
+    net.records.retain(|id, _| ids.contains(id));
+    ids
+}
+
+/// `core` subscribed with an earlier token: `count` mailboxes on each of
+/// `nodes`, those wanted now included.
+fn old_subscriptions(core: &mut Core, nodes: &[NodeId], count: u8) {
+    let today = barking_core::mailbox::day_of(NOW);
+    let old = PushConfig {
+        apns_token: vec![0xCD; 32],
+        ..push_config()
+    };
+    let mut st = PushState::default();
+    st.apply_config(Some(&old), today);
+    let mut boxes: Vec<MailboxId> = (0..count).map(|i| MailboxId([i; 16])).collect();
+    for (slot, (m, _)) in boxes.iter_mut().rev().zip(horizon(core)) {
+        *slot = m;
+    }
+    for (i, m) in boxes.into_iter().enumerate() {
+        let nodes = nodes.iter().map(|n| (*n, [i as u8; 32])).collect();
+        let subs = crate::push::BoxSubs { day: today, nodes };
+        st.subs.insert((m, SubKind::Messages), subs);
+    }
+    st.save(core).unwrap();
+}
+
+/// How many subscriptions each node should hold.
+fn wanted_count(core: &Core) -> usize {
+    horizon(core).len() + core.awaited_ack_mailboxes(NOW).unwrap().len()
+}
+
+/// A new token with many old subscriptions on few healthy nodes, which
+/// limit the requests as real ones do: a long list of cancels is no silence
+/// and leaves room under the limit. The first sync, the app's 8 s or 25 s,
+/// makes every new subscription and asks the bulletin, also with a node
+/// among them that no longer answers cancels; the next ones end the
+/// cancels.
+#[tokio::test(start_paused = true)]
+async fn a_long_cancel_list_never_costs_a_healthy_node_its_subscriptions() {
+    for (count, millis) in [(60, 50), (60, 10), (170, 10)] {
+        for (secs, silent) in [(25, false), (8, false), (25, true), (8, true)] {
+            let case = format!("{count} old, {millis} ms, {secs} s, silent {silent}");
+            let (_dir, mut core, mut net) = setup();
+            let nodes = keep_nodes(&mut core, &mut net, 3);
+            net.wake_delay = Duration::from_millis(millis);
+            net.wake_limit = true;
+            let healthy = if silent {
+                net.hang_unsubscribe.insert(nodes[0]);
+                &nodes[1..]
+            } else {
+                &nodes[..]
+            };
+            old_subscriptions(&mut core, &nodes, count);
+            let options = || SyncOptions {
+                deadline: Duration::from_secs(secs),
+                ..push_opts()
+            };
+            let report = sync(&mut core, &net, options()).await;
+            let wanted = wanted_count(&core);
+            // Nobody can replace the silent one, which still takes
+            // subscriptions: it gets its own at the end.
+            assert_eq!(report.subscribed, wanted * nodes.len(), "{case}");
+            for b in push_state(&core).subs.values() {
+                let on: HashSet<NodeId> = b.nodes.iter().map(|(n, _)| *n).collect();
+                assert_eq!(on, nodes.iter().copied().collect(), "{case}");
+            }
+            let calls = net.calls();
+            assert!(
+                calls.iter().any(|c| matches!(c, Call::Bulletin(_))),
+                "{case}"
+            );
+            // The sessions of the healthy nodes serve it all.
+            let wake = positions_of(&calls, |c| {
+                matches!(c, Call::Unsubscribe(..) | Call::Subscribe(..))
+            });
+            let stage = &calls[wake[0]..=wake[wake.len() - 1]];
+            for n in healthy {
+                assert!(!stage.contains(&Call::Connect(*n)), "{case}: dialled again");
+            }
+            let mut cancelled = report.unsubscribed;
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                cancelled += sync(&mut core, &net, options()).await.unsubscribed;
+            }
+            assert_eq!(cancelled, usize::from(count) * healthy.len(), "{case}");
+        }
+    }
+}
+
+/// `RateLimited` to a cancel means "not now": the node still takes the new
+/// subscriptions.
+#[tokio::test(start_paused = true)]
+async fn a_rate_limited_cancel_leaves_the_node_its_subscriptions() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    for n in &nodes {
+        net.refuse_unsubscribe.insert(*n, ErrorReason::RateLimited);
+    }
+    old_subscriptions(&mut core, &nodes, 60);
+    let report = sync(&mut core, &net, push_opts()).await;
+    assert_eq!(report.subscribed, wanted_count(&core) * nodes.len());
+    assert_eq!(report.unsubscribed, 0);
+    assert_eq!(push_state(&core).owing_nodes().len(), nodes.len());
+}
+
+/// Nodes that take 1.9 s to answer, one of three or all of them: the others
+/// are subscribed first, the slow ones get some at each sync, and the
+/// bulletin is asked in each of the app's syncs, with cancels owed or not.
+#[tokio::test(start_paused = true)]
+async fn slow_nodes_are_subscribed_last_and_never_cost_the_bulletin() {
+    for (slow, owing) in [(1, true), (3, true), (1, false), (3, false)] {
+        let case = format!("{slow} slow, owing {owing}");
+        let (_dir, mut core, mut net) = setup();
+        let nodes = keep_nodes(&mut core, &mut net, 3);
+        net.wake_delay = Duration::from_millis(10);
+        for n in &nodes[..slow] {
+            net.wake_delay_on.insert(*n, Duration::from_millis(1_900));
+        }
+        if owing {
+            old_subscriptions(&mut core, &nodes, 60);
+        }
+        for round in 0..4 {
+            net.calls.lock().unwrap().clear();
+            let options = SyncOptions {
+                deadline: Duration::from_secs(8),
+                ..push_opts()
+            };
+            let report = sync(&mut core, &net, options).await;
+            let calls = net.calls();
+            assert!(
+                calls.iter().any(|c| matches!(c, Call::Bulletin(_))),
+                "{case}, sync {round}"
+            );
+            assert!(report.subscribed > 0, "{case}, sync {round}");
+            let st = push_state(&core);
+            for n in &nodes[slow..] {
+                let on = |b: &&crate::push::BoxSubs| b.nodes.iter().any(|(h, _)| h == n);
+                let held = st.subs.values().filter(on).count();
+                assert_eq!(held, wanted_count(&core), "{case}, sync {round}");
+            }
+        }
+    }
+}
+
+/// The proof of work is this device's time: a slow phone does not make the
+/// nodes slow, whatever is left of the sync.
+#[tokio::test(start_paused = true)]
+async fn a_long_proof_does_not_make_a_node_slow() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(10);
+    net.proof_delay = Duration::from_millis(1_100);
+    let state = load(&mut core);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.push_stage(Some(&push_config()), false).await;
+    assert!(run.wake_slow.is_empty());
+    assert_eq!(run.report.subscribed, wanted_count(run.core) * nodes.len());
+}
+
+/// Every responsible takes 2.5 s per request and owes cancels, which it
+/// never answers in time: with nobody to replace them, they are subscribed
+/// all the same, some at each of the app's syncs, once the bulletin was
+/// asked.
+#[tokio::test(start_paused = true)]
+async fn slow_nodes_that_owe_cancels_are_subscribed_when_nobody_else_is_left() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(2_500);
+    old_subscriptions(&mut core, &nodes, 60);
+    let mut held = 0;
+    for round in 0..4 {
+        net.calls.lock().unwrap().clear();
+        let options = SyncOptions {
+            deadline: Duration::from_secs(8),
+            ..push_opts()
+        };
+        let report = sync(&mut core, &net, options).await;
+        let calls = net.calls();
+        assert!(report.subscribed > 0, "sync {round}");
+        let asked = positions_of(&calls, |c| matches!(c, Call::Bulletin(_)));
+        let made = positions_of(&calls, |c| matches!(c, Call::Subscribe(..)));
+        assert!(!asked.is_empty(), "sync {round}");
+        assert!(made.len() < 2 || asked[0] < made[1], "sync {round}");
+        let now_held: usize = push_state(&core).subs.values().map(|b| b.nodes.len()).sum();
+        assert!(now_held > held, "sync {round}: what was made stays");
+        held = now_held;
+    }
+}
+
+/// The same with a node that no longer answers at all: it does not take the
+/// time of the others.
+#[tokio::test(start_paused = true)]
+async fn a_dead_node_does_not_take_the_last_tries_of_the_slow_ones() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.wake_delay = Duration::from_millis(2_500);
+    net.hang_connect.insert(nodes[0]);
+    old_subscriptions(&mut core, &nodes, 60);
+    let state = load(&mut core);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.push_stage(Some(&push_config()), false).await;
+    run.cancel_stage().await;
+    assert_eq!(run.report.subscribed, 0);
+    let start = Instant::now();
+    run.push_stage(Some(&push_config()), true).await;
+    assert!(run.report.subscribed > 0);
+    assert!(run.bulletin_asked);
+    // A bounded round: what it began may still be answered.
+    let most = WAKE_LAST_ROUND + WAKE_LAST_SILENCE;
+    assert!(start.elapsed() <= most, "{:?}", start.elapsed());
+}
+
+/// A relay silent in one sync keeps the subscriptions it holds: others
+/// stand in for it, and it is not cancelled once it answers again.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_keeps_its_subscriptions() {
+    let (_dir, mut core, net) = setup();
+    sync(&mut core, &net, push_opts()).await;
+    let before = push_state(&core);
+    let silent = *before.subscribed_nodes().iter().min().unwrap();
+    let held = |push: &PushState| {
+        let nodes = push.subs.iter().flat_map(|(k, b)| {
+            let mine = b.nodes.iter().filter(|(n, _)| *n == silent);
+            mine.map(move |(_, secret)| (*k, *secret))
+        });
+        nodes.collect::<HashSet<_>>()
+    };
+    let kept = held(&before);
+    assert!(!kept.is_empty());
+    for left_out in [true, false] {
+        let state = load(&mut core);
+        let deadline = Instant::now() + SYNC_DEADLINE;
+        let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+        if left_out {
+            run.left_out.insert(silent);
+        }
+        run.push_stage(Some(&push_config()), false).await;
+        assert_eq!(run.report.subscribed > 0, left_out, "stand-ins, once");
+        let push = push_state(&core);
+        assert_eq!(held(&push), kept, "left out: {left_out}");
+        assert!(!push.owing_nodes().contains(&silent));
+    }
+    // The places are back to what one plan gives.
+    let total = |push: &PushState| push.subs.values().map(|b| b.nodes.len()).sum::<usize>();
+    assert_eq!(total(&push_state(&core)), total(&before));
+}
+
+/// A relay left out as silent is not dialled for its cancels either: it
+/// still owes them, for a later sync.
+#[tokio::test(start_paused = true)]
+async fn a_relay_left_out_keeps_its_cancels_for_later() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    old_subscriptions(&mut core, &nodes, 2);
+    let state = load(&mut core);
+    let mut push = push_state(&core);
+    push.apply_config(Some(&push_config()), barking_core::mailbox::day_of(NOW));
+    let deadline = Instant::now() + SYNC_DEADLINE;
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.left_out.insert(nodes[0]);
+    assert!(run.cancel_round(&mut push, None).await);
+    assert!(!run.cancel_failed.contains(&nodes[0]));
+    assert!(!net.calls().contains(&Call::Connect(nodes[0])));
+    assert!(net.calls().contains(&Call::Connect(nodes[1])));
+    assert_eq!(push.owing_nodes(), HashSet::from([nodes[0]]));
+}
+
+/// The round's time is checked again after a dial: a slow one is not
+/// followed by a request, and the session is kept.
+#[tokio::test(start_paused = true)]
+async fn no_cancel_starts_after_a_dial_that_outlasts_the_round() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 3);
+    net.connect_delay = Duration::from_millis(1_900);
+    net.wake_delay = Duration::from_millis(1_900);
+    old_subscriptions(&mut core, &nodes, 60);
+    let state = load(&mut core);
+    let mut push = push_state(&core);
+    push.apply_config(Some(&push_config()), barking_core::mailbox::day_of(NOW));
+    let planned = nodes
+        .iter()
+        .map(|n| (MailboxId([0; 16]), SubKind::Messages, *n))
+        .collect();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(4);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    assert!(run.cancel_round(&mut push, Some(&planned)).await);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(run.conns.len(), nodes.len());
+    assert!(run.cancel_failed.is_empty());
+    assert!(unsubscribes(&net.calls()).is_empty());
+}
+
+/// Dozens of silent nodes that owe a cancel: never dialled all at once, and
+/// still a bounded wait.
+#[tokio::test(start_paused = true)]
+async fn cancels_dial_a_few_nodes_at_a_time() {
+    let (_dir, mut core, mut net) = setup();
+    let mut state = load(&mut core);
+    let mut st = PushState::default();
+    let today = barking_core::mailbox::day_of(NOW);
+    for i in 0..60u8 {
+        let id = NodeId([0x80 + i; 32]);
+        let addr = crate::test_support::addr(9, 9, i).into();
+        state.view.add_manual(id, addr, NOW);
+        net.hang_connect.insert(id);
+        st.leaving.insert(
+            (MailboxId([i; 16]), SubKind::Messages),
+            crate::push::BoxSubs {
+                day: today,
+                nodes: vec![(id, [3; 32])],
+            },
+        );
+    }
+    st.save(&mut core).unwrap();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(25);
+    let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+    run.cancel_stage().await;
+    drop(run);
+    let most = net.dialling.lock().unwrap().1;
+    assert!((8..=16).contains(&most), "{most} dials at once");
+    assert!(start.elapsed() < Duration::from_secs(8));
+}
+
+/// A protocol 3 node took the place of a newer one that never acknowledges
+/// a cancel: the next sync keeps it there instead of cancelling and
+/// subscribing it again.
+#[tokio::test(start_paused = true)]
+async fn an_older_replacement_is_kept_by_the_next_sync() {
+    let (_dir, mut core, mut net) = setup();
+    let nodes = keep_nodes(&mut core, &mut net, 5);
+    let (stuck, old) = (nodes[0], [nodes[3], nodes[4]]);
+    net.fail_unsubscribe.insert(stuck);
+    let mut st = PushState::default();
+    st.leaving.insert(
+        (MailboxId([0xEE; 16]), SubKind::Messages),
+        crate::push::BoxSubs {
+            day: barking_core::mailbox::day_of(NOW),
+            nodes: vec![(stuck, [3; 32])],
+        },
+    );
+    st.save(&mut core).unwrap();
+    let mut first = None;
+    for round in 0..2 {
+        net.calls.lock().unwrap().clear();
+        let state = load(&mut core);
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut run = Run::new(&mut core, &net, state, NOW, deadline, SYNC_POW_BUDGET);
+        run.short_lived.extend(old);
+        run.push_stage(Some(&push_config()), false).await;
+        run.cancel_stage().await;
+        drop(run);
+        assert_all_subscribed(&core, &[stuck]);
+        let subs = push_state(&core).subs;
+        let first = first.get_or_insert(subs.clone());
+        assert!(*first == subs, "round {round}: moved");
+        if round == 1 {
+            let calls = net.calls();
+            assert!(subscribes(&calls).is_empty(), "subscribed again");
+            assert!(unsubscribes(&calls).iter().all(|(n, _)| *n == stuck));
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn push_stage_leaves_scores_and_log_alone() {
     let (_dir, mut core, mut net) = setup();
@@ -3260,9 +3936,9 @@ async fn push_stage_leaves_scores_and_log_alone() {
     let log_before = core.transparency_log(10_000).unwrap().len();
     let cfg = push_config();
     let mut run = run_on(&mut core, &net);
-    run.push_stage(Some(&cfg)).await;
+    run.push_stage(Some(&cfg), false).await;
     assert!(run.report.subscribed > 0);
-    run.push_stage(None).await;
+    run.push_stage(None, false).await;
     assert!(run.report.unsubscribed > 0);
     run.save();
     drop(run);
@@ -4793,6 +5469,7 @@ fn calls_to(calls: &[Call], node: NodeId) -> Vec<Call> {
             | Call::Info(n, _)
             | Call::Close(n)
             | Call::PutSlot(n)
+            | Call::DeleteSlot(n)
             | Call::GetSlot(n)
             | Call::Bulletin(n)
             | Call::RelayList(n, ..) => *n == node,
@@ -5304,6 +5981,110 @@ async fn sync_cover_reads_the_backup_after_a_write() {
     net.on_conn.lock().unwrap().clear();
     sync(&mut core, &net, later).await;
     assert!(slot_read_sessions(&net).is_empty());
+}
+
+/// `core`'s backup was on the nodes of `asked`, and `taken` alone took its
+/// deletion.
+fn erase_pending(core: &mut Core, asked: &[NodeId], taken: &[NodeId]) {
+    let names = |ids: &[NodeId]| ids.iter().map(short_id).collect::<Vec<_>>();
+    let rng = &mut rand::rng();
+    core.enable_backup(NOW - 200, rng).unwrap();
+    let w = core.backup_due(NOW - 200).unwrap().unwrap();
+    core.record_backup_written(
+        w.seq,
+        w.generation,
+        names(asked),
+        w.size_bucket,
+        NOW - 200,
+        rng,
+    )
+    .unwrap();
+    core.erase_backup(NOW - 100, rng).unwrap();
+    core.record_erase(names(asked), names(taken), NOW - 100, rng)
+        .unwrap();
+}
+
+fn deletions(calls: &[Call]) -> HashSet<NodeId> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::DeleteSlot(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A full sync of the device that holds the root sends the deletion again to
+/// the nodes left, and to them only, after everything else; then no more. A
+/// quick sync, a locked root, a sync without time left: nothing.
+#[tokio::test(start_paused = true)]
+async fn sync_finishes_a_pending_erase() {
+    let (_dir, mut core, net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    let left = |core: &Core| core.backup_status().unwrap().erase.map(|e| e.left);
+    quick_sync(&mut core, &net, quick_opts()).await;
+    core.protect_root(&[4; 32]).unwrap();
+    core.lock_root().unwrap();
+    sync(&mut core, &net, push_opts()).await;
+    core.unlock_root(&[4; 32], NOW, &mut rand::rng()).unwrap();
+    let short = SyncOptions {
+        deadline: ERASE_RETRY_MIN_TIME - Duration::from_millis(1),
+        ..opts()
+    };
+    sync(&mut core, &net, short).await;
+    assert_eq!(left(&core), Some(2));
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+    net.calls.lock().unwrap().clear();
+    assert!(sync(&mut core, &net, push_opts()).await.network_up);
+    let calls = net.calls();
+    assert_eq!(deletions(&calls), nodes[3..].iter().copied().collect());
+    let first = positions_of(&calls, |c| matches!(c, Call::DeleteSlot(_)))[0];
+    let last = positions_of(&calls, |c| {
+        !matches!(c, Call::DeleteSlot(_) | Call::Connect(_) | Call::Close(_))
+    });
+    assert!(last.iter().all(|i| *i < first));
+    assert_eq!(left(&core), None);
+    net.calls.lock().unwrap().clear();
+    sync(&mut core, &net, push_opts()).await;
+    assert_eq!(deletions(&net.calls()), HashSet::new());
+}
+
+/// A node that never answers a deletion, on a short sync: my message, the
+/// fetches and the wake subscriptions are done as without it, the sync ends
+/// in time, and the node is left alone for a while.
+#[tokio::test(start_paused = true)]
+async fn a_node_silent_to_an_erase_holds_no_sync() {
+    let short = |now: u64| SyncOptions {
+        deadline: Duration::from_secs(8),
+        now: Some(now),
+        ..push_opts()
+    };
+    let (_dir, mut core, net) = setup();
+    let (bytes, _) = message(&mut core);
+    let expected = sync(&mut core, &net, short(NOW)).await;
+    let deposits = deposits_of(&net, &bytes);
+    assert!(deposits > 0 && expected.subscribed > 0);
+    let (_dir, mut core, mut net) = setup();
+    let nodes: Vec<NodeId> = (0..5).map(id_of).collect();
+    erase_pending(&mut core, &nodes, &nodes[..3]);
+    net.hang_delete.insert(nodes[4]);
+    let (bytes, _) = message(&mut core);
+    let start = Instant::now();
+    let report = sync(&mut core, &net, short(NOW)).await;
+    let took = start.elapsed();
+    assert!(took <= ERASE_RETRY_TIME, "{took:?}");
+    assert_eq!(deposits_of(&net, &bytes), deposits);
+    assert!(report.polled_all_sessions);
+    assert_eq!(report.subscribed, expected.subscribed);
+    let status = core.backup_status().unwrap();
+    assert_eq!(status.nodes, [short_id(&nodes[4])]);
+    // Not asked again before the back-off ends.
+    for (now, asked) in [(NOW + 59, 0), (NOW + 60, 1)] {
+        net.calls.lock().unwrap().clear();
+        sync(&mut core, &net, short(now)).await;
+        assert_eq!(deletions(&net.calls()).len(), asked);
+    }
 }
 
 // Moderation bulletin (anti-abuse plan lot 5.3, spec §6.5).
@@ -6112,7 +6893,7 @@ async fn slow_relays_are_not_silent_ones() {
     let (_dir, mut core, mut net) = setup();
     for n in 0..NODES {
         let secs = if n < 5 { 3 } else { 5 };
-        net.connect_delay
+        net.connect_delay_on
             .insert(id_of(n), Duration::from_secs(secs));
     }
     let report = sync(&mut core, &net, app_sync(&[0])).await;

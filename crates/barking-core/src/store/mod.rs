@@ -500,8 +500,8 @@ pub struct DeliverySummary {
     /// (past the nodes' ack grace, or a migrated delivery without a queue
     /// row): the relays can no longer confirm it.
     pub awaiting_verdict: bool,
-    /// When a rescue copy last carried the message (`messages.rescue_sent_at`),
-    /// so a bubble can say when it left; `None` if none ever did, and for a
+    /// When a rescue copy carrying the message was last prepared, not when it
+    /// left (`messages.rescue_sent_at`), for the bubble; `None` if none ever did, and for a
     /// reaction's send.
     pub rescue_sent_at: Option<u64>,
 }
@@ -2409,19 +2409,23 @@ pub trait Queries {
         Ok(rows.into_iter().map(|(b, at)| (b, to_u64(at))).collect())
     }
 
-    /// Deletes expired packets, except the deposited ones whose delivery
-    /// still awaits its verdict (`OnNetwork`, spec §15.5) up to the nodes'
+    /// Deletes expired packets, except the deposited ones whose delivery or
+    /// rescue packet still awaits its verdict (`OnNetwork`, spec §15.5; the
+    /// same set as `Core::awaiting_verdict_packets`) up to the nodes'
     /// ack grace (`expires_at + ACK_GRACE_SECS`): past it, no node can hold
     /// their ack any more, and they leave the queue unconfirmed, their
-    /// delivery still `OnNetwork`. Returns the number of rows deleted.
+    /// delivery or rescue packet still `OnNetwork`. Returns the number of
+    /// rows deleted.
     fn outbox_purge_expired(&self, now: u64) -> Result<usize> {
         let grace_start = now.saturating_sub(crate::packet::ACK_GRACE_SECS);
         self.conn()
             .execute(
                 "DELETE FROM outbox WHERE expires_at < ?1 AND NOT ( \
                  expires_at >= ?3 AND deposited_at IS NOT NULL \
-                 AND EXISTS (SELECT 1 FROM deliveries d \
-                 WHERE d.packet_id = outbox.packet_id AND d.status = ?2))",
+                 AND (EXISTS (SELECT 1 FROM deliveries d \
+                 WHERE d.packet_id = outbox.packet_id AND d.status = ?2) \
+                 OR EXISTS (SELECT 1 FROM rescue_packets r \
+                 WHERE r.packet_id = outbox.packet_id AND r.status = ?2)))",
                 params![
                     to_i64(now),
                     MessageStatus::OnNetwork as i64,

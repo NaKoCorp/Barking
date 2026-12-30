@@ -212,9 +212,9 @@ pub enum TransparencyEvent {
     RescueKeyRefused {
         from: Fingerprint,
     },
-    /// A rescue copy went to the rescue device of `to`, a contact that has
-    /// not acknowledged my messages for two days: my card and `messages` of
-    /// those messages. No content. Added last.
+    /// A rescue copy was sealed and queued for the rescue device of `to`, a
+    /// contact that has not acknowledged my messages for two days: my card
+    /// and `messages` of those messages. No relay has it yet. No content. Added last.
     RescueSent {
         to: Fingerprint,
         messages: u8,
@@ -789,7 +789,7 @@ impl TransparencyEvent {
                  sign it. It was not kept."
             ),
             Self::RescueSent { to, messages } => format!(
-                "A rescue copy was sent to {to}, who has not acknowledged your messages for two \
+                "A rescue copy was prepared for {to}, who has not acknowledged your messages for two \
                  days: your contact card and {messages} of those messages, encrypted for the \
                  rescue key of its contact card. Relays see a first message, like an invitation."
             ),
@@ -1209,6 +1209,22 @@ mod tests {
                 issued_at: 1_800_000_000,
             },
         ]
+    }
+
+    /// Logged as the copy is sealed (`Core::send_rescues`), before any relay
+    /// took it: the sentence never says that it left.
+    #[test]
+    fn a_rescue_copy_is_logged_as_prepared() {
+        let text = TransparencyEvent::RescueSent {
+            to: Fingerprint([18; 32]),
+            messages: 2,
+        }
+        .describe();
+        assert!(
+            text.starts_with("A rescue copy was prepared for "),
+            "{text}"
+        );
+        assert!(!text.contains("sent"), "{text}");
     }
 
     #[test]

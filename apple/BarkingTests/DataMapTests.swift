@@ -143,6 +143,10 @@ final class DataMapTests: XCTestCase {
             (.held, ["Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
                     "Sauvegarde des contacts : un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
              ["The contacts backup: 90 days after the last write.", "La sauvegarde des contacts : 90 jours après la dernière écriture."]),
+            (.erasing, ["Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
+                        "Sauvegarde des contacts : en cours d’effacement. Un nœud qui n’a pas confirmé peut encore la garder. Ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
+             ["The contacts backup being erased: 90 days at most after the last write.",
+              "La sauvegarde des contacts en cours d’effacement : 90 jours au plus après la dernière écriture."]),
             (nil, ["Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.",
                    "Sauvegarde des contacts : son état est indisponible. S’il y en a une, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne."],
              ["A contacts backup, if there is one: 90 days after the last write.",
@@ -208,7 +212,7 @@ final class DataMapTests: XCTestCase {
         let wakes: [(NotificationsState, [String])] = [
             (.off, ["Instant notifications are turned off.", "Les notifications instantanées sont désactivées."]),
             (.denied, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
-            (.notAsked, ["Notifications are not allowed on this iPhone.", "Les notifications ne sont pas autorisées sur cet iPhone."]),
+            (.notAsked, ["Barking has not asked to send notifications yet.", "Barking n’a pas encore demandé à envoyer des notifications."]),
             (.noRelay, ["This build of the app has no wake-up relay.", "Cette version de l’app n’a pas de relais de réveil."]),
         ]
         var cases: [(DataPoint, DataMap, [[String]])] = []

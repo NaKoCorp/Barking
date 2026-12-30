@@ -353,6 +353,7 @@ final class LocalizationTests: XCTestCase {
                     "Waiting for Apple's token", "Unavailable", "until %@", "messages", "receipts",
                     "Off: instant notifications are turned off",
                     "Off: notifications are not allowed on this iPhone", "Off: no wake-up relay in this build",
+                    "Off: Barking has not asked to send notifications yet",
                     "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content."] {
             XCTAssertNotNil(fr[key], "missing French for \(key)")
         }
@@ -366,7 +367,7 @@ final class LocalizationTests: XCTestCase {
     func testPluralsInBothLanguages() throws {
         for lang in ["en", "fr"] {
             let d = try XCTUnwrap(table(lang, "Localizable", "stringsdict"), lang)
-            for key in ["%lld packets pending", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
+            for key in ["%lld messages waiting", "%lld unread", "%lld of 8 devices", "Internet · %lld relays",
                         "downloaded (%lld)", "sent (%lld)", "downloaded items (%lld)", "sent items (%lld)",
                         "expired items (%lld)"] {
                 let rule = (d[key] as? NSDictionary)?["n"] as? NSDictionary
@@ -610,8 +611,9 @@ final class LocalizationTests: XCTestCase {
         for key in ["Pick one word per row.", "See the 24 words again", "Word %lld", "Recover (%lld/24)",
                     "Word %lld is not in the word list.", "Check now",
                     "Opens the 3-word check.", "Check three words while you still have your copy.",
-                    "Opens the safety code.", "verified", "not verified", "Unreachable · nothing is lost",
-                    "Checking…", "Up to date", "Still unreachable · nothing waits", "%lld KB", "expires %@"] where fr[key] == nil {
+                    "Opens the safety code.", "verified", "not verified", "Up to date", "Still unreachable · nothing waits",
+                    "Could not sync just now", "Could not sync just now.", "The last sync was stopped on this iPhone.",
+                    "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.", "%lld KB", "expires %@"] where fr[key] == nil {
             XCTFail("missing French for \(key)")
         }
         for key in ["Still unreachable · %lld packets wait", "Sent %lld packets", "%lld messages received"] {
@@ -1037,11 +1039,11 @@ final class LocalizationTests: XCTestCase {
     func testPendingStrings() throws {
         let fr = try XCTUnwrap(table("fr"))
         let expected: [String: String] = [
-            "Nothing pending": "Rien en attente", "Select": "Sélectionner", "Done": "OK",
+            "Nothing waits on this iPhone": "Rien n’attend sur cet iPhone", "Select": "Sélectionner", "Done": "OK",
             "Couldn’t read the list. Your messages are unchanged.": "Impossible de lire la liste. Tes messages n’ont pas changé.",
             "Select all": "Tout sélectionner", "Cancel all · %lld": "Tout annuler · %lld",
             "Select messages to delete.": "Sélectionne des messages à supprimer.",
-            "Nothing pending. Everything has gone out.": "Rien en attente. Tout est parti.",
+            "Nothing pending.": "Rien en attente.",
             "None of your messages are waiting.": "Aucun de tes messages n’attend.",
             "Only your messages. Sync packets stay.": "Seulement tes messages. Les paquets de synchronisation restent.",
         ]
@@ -1178,6 +1180,7 @@ final class LocalizationTests: XCTestCase {
         "20 reactions at most on a message.",
         "24 words. They alone let you recover your identity on a new phone.",
         "5 min",
+        "A node that never answers cannot confirm. It drops its copy by itself, on %@ at the latest.",
         "Accept",
         "Accepted",
         "Add a contact",
@@ -1194,6 +1197,7 @@ final class LocalizationTests: XCTestCase {
         "Backup is managed from the device that holds your phrase",
         "Barking could not erase everything. Try again.",
         "Barking recovery phrase",
+        "Being erased",
         "Block",
         "Block %@?",
         "Block this contact",
@@ -1441,6 +1445,7 @@ final class LocalizationTests: XCTestCase {
         "Suggested password",
         "The PDF is only as safe as its password: anyone who gets the file can try passwords offline, as fast as they like.",
         "The admin key is on its way to your other device.",
+        "The app tries again by itself while it is open on the iPhone that holds your phrase.",
         "The clipboard holds no words.",
         "The contacts in your backup won’t come back. You can then turn on a new backup.",
         "The handover to %@ did not finish. Nothing was erased: this device is still your admin.",
@@ -1478,7 +1483,6 @@ final class LocalizationTests: XCTestCase {
         "Try again",
         "Turn off and erase from the network",
         "Turn on backup",
-        "Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write.",
         "Type my own password",
         "Type your name to continue.",
         "Use %@?",
@@ -1573,7 +1577,7 @@ final class LocalizationTests: XCTestCase {
         "%lld nodes",
         "%lld words left to fill in.",
         "Backed up on %lld of 5 nodes",
-        "Erased on %lld of %lld nodes",
+        "Being erased: %lld nodes left",
         "Found %lld words; 24 are needed.",
         "Found %lld words; 24 are needed. The clipboard was cleared.",
         "Internet · %lld relays",

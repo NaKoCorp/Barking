@@ -78,7 +78,7 @@ Packets can also move by hand: `barking send --out <dir>` writes `.pkt` files, a
 
 When a device receives a message, it sends back an acknowledgement packet. The packet identifier of a message is derived from a secret that exists only inside the encrypted content. Publishing that secret proves receipt without revealing who acknowledged. A message is then shown as delivered.
 
-Until its receipt comes back, a message stays in the outgoing queue. `barking outbox` rewrites the packets still waiting for a receipt as files, to send them again by hand.
+A message stays in the outgoing queue until its receipt comes back or it expires, about 7 days after it was sealed. `barking outbox` rewrites the packets still waiting for a receipt as files, to send them again by hand.
 
 ## Linked devices
 

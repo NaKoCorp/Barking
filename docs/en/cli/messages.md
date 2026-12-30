@@ -116,7 +116,7 @@ What the lines mean:
 - **`introductions: partial poll, the rest at the next sync`**, **`proof-of-work budget exhausted: remaining messages at the next sync`**, **`<n> item(s) not processed: fetched again at the next sync`**. Work left for later; nothing is lost.
 - **`admission: …`.** When the bulletin lists an admission gate, what the token request of this sync came to: `tokens issued for day <n>`; `the gate refused (<reason>): no request before tomorrow (UTC)`, with `Excluded`, `Quota` or `Busy` among the reasons; `the gate was not reached, tried again at the next sync`; `the gate's answer did not verify`; or `no node relayed the request`. No line when no request was due. See [Admission](../server/admission.md).
 - **`relay lists: …`.** No relay answered, and the client tried those of the [signed relay list](../security/index.md#the-signed-relay-list): `<n> relay(s) answered, syncing again`, or why none did. This version trusts no signer yet and never prints this line.
-- **`network unreachable, nothing is lost`.** No relay answered (your connection is down, for instance). Everything stays queued; the command exits with code 0.
+- **`network unreachable, nothing is lost`.** No relay answered (your connection is down, for instance). Everything stays queued until it expires; the command exits with code 0.
 
 `sync` fails with exit code 1 when it knows no relay at all (`no known node: add a contact or a node`), or when the sync itself fails (`Sync failed: <reason>`). To give the client relays, see [Relay nodes](nodes.md).
 

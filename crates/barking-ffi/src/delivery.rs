@@ -31,8 +31,8 @@ pub enum DeliveryState {
     Pending,
     /// A node accepted it; no receipt yet.
     OnNetwork,
-    /// A rescue copy carrying it left and no receipt came back (spec §10):
-    /// "Secours envoyé". Never the state of one device's delivery.
+    /// A rescue copy carrying it is prepared, waiting here or on the network,
+    /// and no receipt came back (spec §10): "Rescue prepared". Never the state of one device's delivery.
     Rescued,
     /// A receipt is verified.
     Received,
@@ -71,8 +71,8 @@ pub struct Delivery {
     /// stays `OnNetwork`.
     #[uniffi(default = false)]
     pub awaiting_verdict: bool,
-    /// When a rescue copy last carried the message (Unix seconds), so the
-    /// bubble can say when it left; `None` if none ever did. Same value as
+    /// When a rescue copy carrying the message was last prepared, not when it
+    /// left (Unix seconds), for the bubble; `None` if none ever did. Same value as
     /// `MessageDelivery::rescue_sent_at`.
     #[uniffi(default = None)]
     pub rescue_sent_at: Option<u64>,
@@ -125,8 +125,8 @@ pub struct MessageDelivery {
     /// First acceptance first.
     pub relays: Vec<RelayHop>,
     pub own_copies: OwnCopies,
-    /// When a rescue copy last carried the message (Unix seconds), for the
-    /// timeline; `None` if none ever did. The rescue copy is not in
+    /// When a rescue copy carrying the message was last prepared, not when it
+    /// left (Unix seconds), for the timeline; `None` if none ever did. The rescue copy is not in
     /// `devices` nor in `relays`.
     #[uniffi(default = None)]
     pub rescue_sent_at: Option<u64>,
@@ -157,7 +157,7 @@ pub struct DeliveryCounts {
     pub on_network: u32,
     pub received: u32,
     pub not_delivered: u32,
-    /// Rescue copy sent, no receipt (`DeliveryState::Rescued`): counted in
+    /// Rescue copy prepared, no receipt (`DeliveryState::Rescued`): counted in
     /// no other state.
     #[uniffi(default = 0)]
     pub rescued: u32,
@@ -766,7 +766,7 @@ mod tests {
     }
 
     /// The bubble's delivery carries the rescue time with the state, so
-    /// VoiceOver can say when the rescue copy left.
+    /// VoiceOver can say when the rescue copy was prepared.
     #[test]
     fn delivery_carries_the_rescue_time() {
         let summary = DeliverySummary {
@@ -854,7 +854,7 @@ mod tests {
         let _ = dates;
     }
 
-    /// A message whose rescue copy left without an answer has a state of
+    /// A message whose rescue copy has no answer has a state of
     /// its own, both ways (spec §10): the bubble, the sheet and the
     /// "Sent" group of rescued messages.
     #[test]

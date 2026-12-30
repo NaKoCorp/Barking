@@ -59,7 +59,7 @@ lib() {
   set -e
 }
 no_ssh() { ! grep -q '^ssh ' "$w/all.log"; }
-says() { printf '%s\n' "$out" | grep -qF -- "$1"; }
+says() { grep -qF -- "$1" <<<"$out"; }
 
 # --- Task 1: inventory, state cache, command skeleton ----------------------
 
@@ -128,7 +128,7 @@ mk_nodes() { # N: N nodes N01..NNN, sorted
 nodes12="$(mk_nodes 12)"
 lib 'printf "%s\n" "$1" | bootstrap_for N05' "$nodes12"
 check bootstrap_caps_at_eight eval '[ "$code" -eq 0 ] && [ "$(printf "%s\n" "$out" | wc -l | tr -d " ")" -eq 8 ] \
-  && ! printf "%s\n" "$out" | grep -q "^N05@" && [ "$(printf "%s\n" "$out" | sort -u | wc -l | tr -d " ")" -eq 8 ]'
+  && ! grep -q "^N05@" <<<"$out" && [ "$(printf "%s\n" "$out" | sort -u | wc -l | tr -d " ")" -eq 8 ]'
 
 # Adding N13 (between N12 and N01 in id order): at most one entry changes
 # per node, for at least 10 of the 12.
@@ -407,17 +407,17 @@ mkdir -p "$w/hosts/$T/vol/barking_node-data"; echo OLD-ID > "$w/hosts/$T/vol/bar
 printf 'INFO barking_node: node CCC started\n' > "$w/hosts/$T/node.log"
 fleet add "$T" ovh node --version 0.15.0
 check add_node_copies_release_and_keeps_existing_identity eval '[ "$code" -eq 0 ] \
-  && [ "$(cat "$w/hosts/$T/vol/barking_node-data/node.key")" = OLD-ID ] && ! tlog | grep -q "node	init" \
+  && [ "$(cat "$w/hosts/$T/vol/barking_node-data/node.key")" = OLD-ID ] && ! grep -q "node	init" <<<"$(tlog)" \
   && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env" \
   && [ -f "$w/hosts/$T/home/barking/dist/barking-node-0.15.0-x86_64-unknown-linux-musl" ] \
   && [ -f "$w/hosts/$T/home/barking/deploy/compose.yaml" ] \
   && grep -q "public_addr = \[\"192.0.2.30:4433\"\]" "$(toml "$T")" \
-  && grep -q "^$T  *ovh  *node$" "$inv" && tlog | grep -q "compose	up	-d"'
+  && grep -q "^$T  *ovh  *node$" "$inv" && grep -q "compose	up	-d" <<<"$(tlog)"'
 
 world_add
 fleet add "$T" ovh node
 check add_node_defaults_to_the_fleet_version_and_creates_an_identity eval '[ "$code" -eq 0 ] \
-  && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env" && tlog | grep -q "node	init"'
+  && grep -qx "BARKING_VERSION=0.15.0" "$w/hosts/$T/home/barking/deploy/.env" && grep -q "node	init" <<<"$(tlog)"'
 
 world_add
 mkdir -p "$w/hosts/$T/vol/barking_node-data"
@@ -427,7 +427,7 @@ check add_relay_on_a_host_with_a_node eval '[ "$code" -eq 0 ] \
   && cmp -s "$w/hosts/$R/vol/barking_relay-secrets/seal1.key" "$w/hosts/$T/vol/barking_relay-secrets/seal1.key" \
   && cmp -s "$w/hosts/$R/vol/barking_relay-secrets/apns.p8" "$w/hosts/$T/vol/barking_relay-secrets/apns.p8" \
   && grep -q "key_id = \"KLMNO12345\"" "$w/hosts/$T/home/barking/deploy/config/barking-push.toml" \
-  && tlog | grep -q "compose	--profile	relay	up	-d" \
+  && grep -q "compose	--profile	relay	up	-d" <<<"$(tlog)" \
   && jq -e "any(.[]; .name == \"push.barking.nakocorp.com\" and .content == \"192.0.2.30\")" "$w/cf/records.json" >/dev/null \
   && ! says APNS && ! says SEAL1'
 
@@ -437,7 +437,7 @@ check add_gate_copies_identity_and_seeds eval '[ "$code" -eq 0 ] \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/gate.key" "$w/hosts/$T/vol/barking_gate-data/gate.key" \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/100.key" "$w/hosts/$T/vol/barking_gate-data/seeds/100.key" \
   && [ ! -e "$w/hosts/$T/vol/barking_gate-data/days" ] \
-  && tlog | grep -q "compose	--profile	gate	up	-d" && ! tlog | grep -q "gate	init" \
+  && grep -q "compose	--profile	gate	up	-d" <<<"$(tlog)" && ! grep -q "gate	init" <<<"$(tlog)" \
   && jq -e "any(.[]; .name == \"gate.barking.nakocorp.com\" and .content == \"192.0.2.30\")" "$w/cf/records.json" >/dev/null'
 world_add
 mkdir -p "$w/hosts/$G/vol/barking_gate-data/days"; echo DAY > "$w/hosts/$G/vol/barking_gate-data/days/99.der"
@@ -446,12 +446,18 @@ check add_gate_copies_days_while_the_source_has_them eval '[ "$code" -eq 0 ] \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/days/99.der" "$w/hosts/$T/vol/barking_gate-data/days/99.der"'
 
 world_add
+echo ls > "$w/hosts/$G/fail"
+fleet add "$T" ovh gate --version 0.15.0
+check add_gate_stops_when_the_source_cannot_be_listed eval '[ "$code" -eq 1 ] && says "$G: cannot list" \
+  && [ ! -e "$w/hosts/$T/vol/barking_gate-data" ]'
+
+world_add
 printf '%s\n' "$R ovh node,relay" > "$inv"
 fleet add "$T" ovh node,gate --version 0.15.0
 check first_gate_runs_init eval '[ "$code" -eq 0 ] \
-  && tlog | grep -q "gate	init	--data	/var/lib/barking-gate	--host	gate.barking.nakocorp.com	--port	4435" \
+  && grep -q "gate	init	--data	/var/lib/barking-gate	--host	gate.barking.nakocorp.com	--port	4435" <<<"$(tlog)" \
   && says "\"host\":\"gate.barking.nakocorp.com\"" && says bulletin \
-  && printf "%s\n" "$out" | grep -x "{\"id\":\"GATEID\",\"host\":\"gate.barking.nakocorp.com\",\"port\":4435,\"seal\":\"SEAL\"}" >/dev/null \
+  && grep -qx "{\"id\":\"GATEID\",\"host\":\"gate.barking.nakocorp.com\",\"port\":4435,\"seal\":\"SEAL\"}" <<<"$out" \
   && grep -qx "@gate_id GATEID" "$(dirname "$inv")/fleet.state"'
 
 world_add
@@ -464,13 +470,13 @@ world_add
 touch "$w/hosts/$T/hashes-wrong"
 fleet add "$T" ovh gate --version 0.15.0
 check add_refuses_a_mismatched_key_hash eval '[ "$code" -eq 1 ] && says mismatch \
-  && ! tlog | grep -q "profile	gate	up" && [ ! -e "$w/hosts/$T/vol/barking_gate-data" ] \
+  && ! grep -q "profile	gate	up" <<<"$(tlog)" && [ ! -e "$w/hosts/$T/vol/barking_gate-data" ] \
   && ! grep -q "^$T " "$inv"'
 
 world_add
 fleet add "$T" ovh node,gate --version 0.15.0 --dry-run
 check add_dry_run_changes_nothing eval '[ "$code" -eq 0 ] && [ ! -e "$w/hosts/$T/home/barking" ] && ! grep -q "^$T " "$inv" \
-  && ! tlog | grep -qE "compose|run|volume" && says "would"'
+  && ! grep -qE "compose|run|volume" <<<"$(tlog)" && says "would"'
 
 world_add
 fleet add "$R" ovh node
@@ -512,7 +518,7 @@ fleet remove "$R"
 rc_relay=$code out_relay="$out"
 fleet remove "$G"
 check remove_refuses_the_last_relay_and_gate eval '[ "$rc_relay" -eq 1 ] && [ "$code" -eq 1 ] \
-  && printf "%s" "$out_relay" | grep -q -- --last-relay && says --last-gate \
+  && grep -q -- --last-relay <<<"$out_relay" && says --last-gate \
   && [ "$(cat "$inv")" = "$before" ] && ! grep -qs "^curl DELETE" "$w/curl.log" \
   && ! grep -q "stop" "$w/hosts/$R/docker.log" 2>/dev/null'
 fleet remove "$G" --last-gate
@@ -548,14 +554,14 @@ world_check() {
   for h in "$R" "$G" "$T"; do : > "$w/hosts/$h/docker.log"; done
   : > "$w/curl.log"; : > "$w/gh.log"; : > "$w/all.log"
 }
-gap() { [ "$code" -eq 1 ] && printf '%s\n' "$out" | grep "^gap: " | grep -qF -- "$1"; }
+gap() { [ "$code" -eq 1 ] && grep -qF -- "$1" <<<"$(grep "^gap: " <<<"$out")"; }
 
 world_check
 fleet check
 check check_clean_fleet_passes eval '[ "$code" -eq 0 ] && ! says "gap: " \
   && ! grep -qE "^curl (POST|DELETE|PUT|PATCH)" "$w/curl.log" && [ ! -s "$w/gh.log" ] \
-  && ! cat "$w/hosts/$R/docker.log" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep -qE "(^|	)(up|stop|rm|down|create)(	|$)" \
-  && printf "%s\n" "$out" | grep -qE "seed .*[0-9]+ days"'
+  && ! grep -qE "(^|	)(up|stop|rm|down|create)(	|$)" <<<"$(cat "$w/hosts/$R/docker.log" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log")" \
+  && grep -qE "seed .*[0-9]+ days" <<<"$out"'
 
 world_check
 sed -i.bak "/barking-relay-1/d" "$w/hosts/$R/containers"
@@ -637,7 +643,7 @@ world_check
 echo 1 > "$w/verify-code"
 fleet deploy 0.16.0
 check deploy_verifies_the_release_first eval '[ "$code" -eq 1 ] \
-  && head -n 1 "$w/all.log" | grep -q "^verify-release 0.16.0 --from-dir $ROOT/dist" \
+  && grep -q "^verify-release 0.16.0 --from-dir $ROOT/dist" <<<"$(head -n 1 "$w/all.log")" \
   && [ "$(grep -cv "^verify-release" "$w/all.log")" -eq 0 ]'
 
 world_check
@@ -668,7 +674,7 @@ world_check
 fleet rotate-gate-seed --start 30000
 check rotate_draws_once_and_copies_everywhere eval '[ "$code" -eq 0 ] \
   && [ "$(cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep -c "seed-new")" -eq 1 ] \
-  && cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--start	30000" \
+  && grep -q -- "--start	30000" <<<"$(grep -h "seed-new" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log")" \
   && [ -s "$w/hosts/$G/vol/barking_gate-data/seeds/30000.key" ] \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/30000.key" "$w/hosts/$T/vol/barking_gate-data/seeds/30000.key"'
 
@@ -681,13 +687,13 @@ world_check
 today=$(( $(date +%s) / 86400 ))
 fleet rotate-gate-seed --start "$today" --now
 check rotate_now_allows_a_near_start eval '[ "$code" -eq 0 ] && says "cuts" \
-  && cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--now" \
+  && grep -q -- "--now" <<<"$(grep -h "seed-new" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log")" \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/$today.key" "$w/hosts/$T/vol/barking_gate-data/seeds/$today.key"'
 
 world_check
 fleet rotate-gate-seed
 check rotate_default_start_is_the_gates eval '[ "$code" -eq 0 ] \
-  && ! cat "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log" | grep "seed-new" | grep -q -- "--start" \
+  && ! grep -q -- "--start" <<<"$(grep -h "seed-new" "$w/hosts/$G/docker.log" "$w/hosts/$T/docker.log")" \
   && cmp -s "$w/hosts/$G/vol/barking_gate-data/seeds/20015.key" "$w/hosts/$T/vol/barking_gate-data/seeds/20015.key"'
 
 # --- Task 10: OS updates ------------------------------------------------------------
@@ -721,7 +727,7 @@ world3
 touch "$w/hosts/$C/no-sudo"
 fleet apply
 check apply_skips_os_steps_without_passwordless_sudo eval '[ "$code" -eq 1 ] \
-  && printf "%s\n" "$out" | grep "$C" | grep -q NOPASSWD \
+  && grep -q NOPASSWD <<<"$(grep "$C" <<<"$out")" \
   && [ ! -e "$(conf "$C")" ] && [ -e "$(conf "$A")" ] && says "BARKING_BOOTSTRAP_NODES"'
 
 world_check
@@ -759,7 +765,7 @@ touch "$w/hosts/$T/root/var/run/reboot-required"
 echo 'VERSION_ID="13"' > "$w/hosts/$T/root/etc/os-release"; echo "864000.5 1.0" > "$w/hosts/$T/root/proc/uptime"
 fleet check
 check check_reports_pending_updates_and_reboot eval '[ "$code" -eq 0 ] \
-  && printf "%s\n" "$out" | grep "$T" | grep "Debian 13" | grep "up 10 days" | grep "4 pending" | grep -q "reboot required"'
+  && [ -n "$(printf "%s\n" "$out" | grep "$T" | grep "Debian 13" | grep "up 10 days" | grep "4 pending" | grep "reboot required")" ]'
 
 world_check
 rm -f "$(conf "$R")"
@@ -817,7 +823,7 @@ sed -i.bak "s/^public_addr = .*/public_addr = [\"node.example.org:4433\"]/" "$(t
 echo 203.0.113.20 > "$w/hosts/$C/addr4"
 lib 'fleet_load "$BARKING_FLEET"; discover "$1"; discover "$2"; state_get "$1" ipv6; state_get "$2" ipv4' "$A" "$C"
 check discover_checks_and_canonicalizes_addresses eval '[ "$(printf "%s\n" "$out" | tail -n 2)" = "$(printf "%s\n" 2001:db8::10 203.0.113.20)" ] \
-  && printf "%s\n" "$out" | grep "$C" | grep -q "node.example.org"'
+  && grep -q "node.example.org" <<<"$(grep "$C" <<<"$out")"'
 
 # M2: odd remote file names and versions are not reused.
 world_add
@@ -840,7 +846,7 @@ fleet deploy 0.15.0
 c1=$code o1="$out"
 fleet os-upgrade
 check empty_inventory_is_a_clean_error eval '[ "$c1" -eq 1 ] && [ "$code" -eq 1 ] && says "inventory is empty" \
-  && printf "%s" "$o1" | grep -q "inventory is empty" && ! says "unbound"'
+  && grep -q "inventory is empty" <<<"$o1" && ! says "unbound"'
 
 # M6: deploy and os-upgrade take the same canary, the first host with a relay.
 world_check
@@ -852,7 +858,7 @@ check deploy_canary_is_the_first_relay eval '[ "$code" -eq 0 ] && says "on $T (c
 world_check
 mkdir -p "$w/hosts/$T/restarts"; echo 3 > "$w/hosts/$T/restarts/barking-relay-1"
 fleet check
-check check_reports_container_restarts eval '[ "$code" -eq 0 ] && printf "%s\n" "$out" | grep "$T" | grep -q "barking-relay-1 restarted 3 times"'
+check check_reports_container_restarts eval '[ "$code" -eq 0 ] && grep -q "barking-relay-1 restarted 3 times" <<<"$(grep "$T" <<<"$out")"'
 world_check
 echo wrongid > "$w/probe/192.0.2.30:4434"
 fleet check

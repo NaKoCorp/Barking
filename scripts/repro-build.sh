@@ -72,9 +72,10 @@ nom_agent="barking-agent-${version}-${cible}"
 # shellcheck disable=SC2016  # the script is interpreted by the bash of the container or the host, not here
 controle_node='
   arbre="$(cargo tree --locked -p barking-node -e normal,features --target "$TARGET")" || exit 1
-  if printf "%s\n" "$arbre" | grep -qiE "openssl|sqlcipher"; then
+  interdits="$(printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" || true)"
+  if [ -n "$interdits" ]; then
     echo "error: barking-node depends on OpenSSL or SQLCipher:" >&2
-    printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" >&2
+    printf "%s\n" "$interdits" >&2
     exit 1
   fi'
 # barking-push and barking-agent are likewise built on their own and must stay OpenSSL-free: they talk
@@ -86,9 +87,10 @@ controle_node='
 controle_rustls='
   arbre="$(cargo tree --locked -p "$PROGRAMME" -e normal,features --target "$TARGET")" || exit 1
   arbre="$(printf "%s\n" "$arbre" | grep -vE "openssl-probe( |$)" || true)"
-  if printf "%s\n" "$arbre" | grep -qiE "openssl|sqlcipher"; then
+  interdits="$(printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" || true)"
+  if [ -n "$interdits" ]; then
     echo "error: $PROGRAMME depends on OpenSSL or SQLCipher:" >&2
-    printf "%s\n" "$arbre" | grep -iE "openssl|sqlcipher" >&2
+    printf "%s\n" "$interdits" >&2
     exit 1
   fi'
 mkdir -p "$sortie"
@@ -183,7 +185,9 @@ else
       cargo build --release --locked -p barking-agent --target "$TARGET"
       for bin in barking barking-node barking-push barking-gate barking-agent; do
         file="/tmp/target/$TARGET/release/$bin"
-        if readelf -l "$file" | grep -q INTERP || readelf -d "$file" | grep -q NEEDED; then
+        segments="$(readelf -l "$file")"
+        dynamic="$(readelf -d "$file")"
+        if [[ $segments == *INTERP* || $dynamic == *NEEDED* ]]; then
           echo "error: $bin is not a static executable" >&2
           exit 1
         fi

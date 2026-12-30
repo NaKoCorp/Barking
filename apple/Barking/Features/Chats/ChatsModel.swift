@@ -62,6 +62,8 @@ final class ChatsModel {
     /// Every pending contact request, hidden ones included.
     private(set) var requests: [ContactRequestInfo] = []
     private(set) var offline = false
+    /// Something on this iPhone stopped the last sync: no relay is at fault.
+    private(set) var syncFailedHere = false
     /// A sync has ended: `offline` is known, not supposed.
     private(set) var synced = false
     /// The first read has answered: an empty list is really empty.
@@ -162,7 +164,8 @@ final class ChatsModel {
 
     func reload() async {
         let last = await core.lastSync
-        offline = last.map { !$0.networkUp } ?? false
+        syncFailedHere = last?.failedLocally ?? false
+        offline = last.map { !$0.networkUp && !$0.failedLocally } ?? false
         synced = last != nil
         // A failed read keeps the last list rather than blanking it.
         if let requests = try? await core.requests() { self.requests = requests }

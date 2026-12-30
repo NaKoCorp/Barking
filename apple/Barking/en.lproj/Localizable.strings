@@ -167,6 +167,8 @@
 "Instant notifications are turned off." = "Instant notifications are turned off.";
 "As long as a node keeps your subscription, it can still ask for a wake-up." = "As long as a node keeps your subscription, it can still ask for a wake-up.";
 "Notifications are not allowed on this iPhone." = "Notifications are not allowed on this iPhone.";
+"Off: Barking has not asked to send notifications yet" = "Off: Barking has not asked to send notifications yet";
+"Barking has not asked to send notifications yet." = "Barking has not asked to send notifications yet.";
 "This build of the app has no wake-up relay." = "This build of the app has no wake-up relay.";
 "This setting could not be read. If it is on, here is what applies." = "This setting could not be read. If it is on, here is what applies.";
 "Reading your settings…" = "Reading your settings…";
@@ -201,6 +203,8 @@
 "A sealed token, if there is one: 9 days at most after your iPhone last left it." = "A sealed token, if there is one: 9 days at most after your iPhone last left it.";
 "Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.";
 "The contacts backup: 90 days after the last write." = "The contacts backup: 90 days after the last write.";
+"Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.";
+"The contacts backup being erased: 90 days at most after the last write." = "The contacts backup being erased: 90 days at most after the last write.";
 "Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.";
 "Contacts backup: managed from the device that holds your phrase. If a node keeps a copy, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Contacts backup: managed from the device that holds your phrase. If a node keeps a copy, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person.";
 "A contacts backup, if there is one: 90 days after the last write." = "A contacts backup, if there is one: 90 days after the last write.";
@@ -224,8 +228,51 @@
 "This relay answers" = "This relay answers";
 "This relay does not answer" = "This relay does not answer";
 "Relay added. No relay answers for now, check your connection." = "Relay added. No relay answers for now, check your connection.";
-"No relay yet." = "No relay yet.";
 
 /* Network: the signed relay list, downloaded from its site when no relay answers. */
 "Backup relay list" = "Backup relay list";
 "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only.";
+
+/* The network: its state, what waits, its relays. */
+"The network answers" = "The network answers";
+"No relay answers" = "No relay answers";
+"Syncing…" = "Syncing…";
+"No relay" = "No relay";
+"No relay in use" = "No relay in use";
+"Relays unavailable" = "Relays unavailable";
+"last try %@" = "last try %@";
+"Your messages wait here. Barking tries again on its own while the app is open." = "Your messages wait here. Barking tries again on its own while the app is open.";
+"Could not sync just now" = "Could not sync just now";
+"Could not sync just now." = "Could not sync just now.";
+"Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open.";
+"Something on this iPhone stopped the sync. Barking tries again on its own while the app is open." = "Something on this iPhone stopped the sync. Barking tries again on its own while the app is open.";
+"The last sync was stopped on this iPhone." = "The last sync was stopped on this iPhone.";
+"Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone.";
+"See all ›" = "See all ›";
+"Opens what waits." = "Opens what waits.";
+"Nothing waits on this iPhone" = "Nothing waits on this iPhone";
+"What waits could not be read" = "What waits could not be read";
+"This may have changed: the last read failed." = "This may have changed: the last read failed.";
+"Messages wait here until one answers. They expire after about 7 days." = "Messages wait here until one answers. They expire after about 7 days.";
+"Reading what waits…" = "Reading what waits…";
+"waiting for %@" = "waiting for %@";
+"expired" = "expired";
+"Relays in use · %lld" = "Relays in use · %lld";
+"Technical details" = "Technical details";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"waiting" = "waiting";
+"Your iPhone, without a relay." = "Your iPhone, without a relay.";
+"Your iPhone and a relay it does not use." = "Your iPhone and a relay it does not use.";
+"This relay did not answer just now." = "This relay did not answer just now.";
+"Your iPhone. Its relays could not be read yet." = "Your iPhone. Its relays could not be read yet.";
+"The network answered at the last sync." = "The network answered at the last sync.";
+"The network did not answer at the last sync." = "The network did not answer at the last sync.";
+"Not synced yet." = "Not synced yet.";
+"A sync is running." = "A sync is running.";
+"Nothing waits." = "Nothing waits.";
+"latency not measured yet" = "latency not measured yet";
+"New relay" = "New relay";
+"Good reliability" = "Good reliability";
+"Fair reliability" = "Fair reliability";
+"Weak reliability" = "Weak reliability";

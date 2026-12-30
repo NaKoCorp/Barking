@@ -1,4 +1,6 @@
 import ImageIO
+import PhotosUI
+import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import Barking
@@ -548,6 +550,51 @@ final class PickedMediaTests: XCTestCase {
             return XCTFail("a failed copy is said")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: other.path))
+    }
+
+    /// An erase while a photo or a movie is copied: the copy goes with the
+    /// rest, and nothing is handed over.
+    @MainActor func testAnEraseGivesUpWhatIsBeingPicked() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "pick-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() }
+        let router = AppRouter(start: .onboarding)
+        let items = [PhotosPickerItem(itemIdentifier: "a"), PhotosPickerItem(itemIdentifier: "b")]
+        var copied = 0, late: URL?
+        let kept = await PickedMedia.load(items) { _ in .image(dir.appending(path: "no-erase")) }
+        XCTAssertEqual(kept.files.count, 2)
+
+        let (files, failed) = await PickedMedia.load(items) { _ in
+            copied += 1
+            let url = try! SharedPaths.preparing.appending(path: "picked-\(copied)")
+            late = url
+            // The erase ends while this one is being made.
+            if copied == 1 { try? await router.eraseAndRestart { _ in } }
+            // The erase took the folder; the late copy makes it again.
+            try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try! Data([1]).write(to: url)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            return .image(url)
+        }
+        XCTAssertEqual(files, [])
+        XCTAssertEqual(failed, 0)
+        XCTAssertEqual(copied, 1, "the next one is not copied")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(late).path), "the copy outlives the erase")
+
+        let movie = dir.appending(path: "camera.mov")
+        try Data([1, 2, 3]).write(to: movie)
+        guard case .movieNotKept = await CameraResult.keep(movie, into: { PickedCopies.giveUp(); return dir }) else {
+            return XCTFail("the movie outlives the erase")
+        }
+        XCTAssertEqual(try names(), [])
+    }
+
+    /// What was copied for a preview when the erase began goes too.
+    @MainActor func testAnEraseEmptiesThePreparingFolder() async throws {
+        let copy = try SharedPaths.preparing.appending(path: "picked-\(UUID().uuidString).jpg")
+        try await AppRouter(start: .onboarding).eraseAndRestart { _ in try Data([1]).write(to: copy) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
     }
 
     /// Restricted (parental controls, a managed device) is not refused:

@@ -131,10 +131,10 @@ final class RemovedBannerTests: XCTestCase {
         return window
     }
 
-    private func until(_ failure: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+    private func until(_ failure: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(30)
         while !condition() {
-            if Date() > deadline { return XCTFail(failure, line: line) }
+            if Date() > deadline { return XCTFail(failure, file: file, line: line) }
             try await Task.sleep(for: .seconds(0.05))
         }
     }

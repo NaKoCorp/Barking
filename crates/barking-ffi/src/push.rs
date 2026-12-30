@@ -1,9 +1,10 @@
 //! Wake-up settings: the relay the app was built with and the APNs token iOS
 //! gave it. Kept in the core's encrypted database, read by every full sync.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::UnwindSafe;
 
+use barking_core::mailbox::MailboxId;
 use barking_net::push::{Preview, PushConfig, PushPrefs, PushState, expires_day};
 use barking_proto::NodeId;
 use barking_proto::push::{
@@ -122,7 +123,8 @@ impl Device {
     }
 
     /// Where the wake subscriptions stand: whether the settings are set, and
-    /// the nodes holding a subscription for this device.
+    /// the nodes holding a subscription for this device, those that did not
+    /// acknowledge its cancel yet included.
     pub fn wake_status(&self) -> Result<WakeStatus, BarkingError> {
         guard(|| {
             self.with_core_read(|core| {
@@ -209,7 +211,9 @@ impl From<PushPrefs> for NotificationPrefs {
 pub struct WakeNode {
     /// First 8 hex characters of the node identifier.
     pub node: String,
-    /// Subscriptions held there (a mailbox counts once per kind).
+    /// Distinct mailboxes with a subscription there: one counts once,
+    /// whatever its kinds, and also when an earlier subscription is still
+    /// being withdrawn beside the current one.
     pub mailboxes: u32,
     /// Holds a subscription for messages.
     pub messages: bool,
@@ -217,6 +221,11 @@ pub struct WakeNode {
     pub acks: bool,
     /// Last day any of these subscriptions is valid.
     pub expires_day: u32,
+    /// How many of `mailboxes` have only subscriptions this device is
+    /// withdrawing: the node may still hold them, but they are not to be
+    /// counted on for a wake.
+    #[uniffi(default = 0)]
+    pub leaving: u32,
 }
 
 /// The wake subscriptions as the settings screen shows them.
@@ -228,10 +237,15 @@ pub struct WakeStatus {
     pub nodes: Vec<WakeNode>,
 }
 
-/// The subscriptions of `state`, grouped by node and sorted by node.
+/// The subscriptions a node holds or may still hold (the current ones and
+/// those being withdrawn), grouped by node and sorted by node.
 fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
     let mut by_node: BTreeMap<String, WakeNode> = BTreeMap::new();
-    for ((_, kind), subs) in &state.subs {
+    let mut seen: HashSet<(NodeId, MailboxId)> = HashSet::new();
+    // The current ones first: a mailbox seen there is not withdrawn.
+    let current = state.subs.iter().map(|e| (e, false));
+    let leaving = state.leaving.iter().map(|e| (e, true));
+    for (((mailbox, kind), subs), leaving) in current.chain(leaving) {
         let expires = expires_day(subs.day, *kind);
         for (id, _) in &subs.nodes {
             let name: String = id.0[..4].iter().map(|b| format!("{b:02x}")).collect();
@@ -241,8 +255,12 @@ fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
                 messages: false,
                 acks: false,
                 expires_day: 0,
+                leaving: 0,
             });
-            n.mailboxes += 1;
+            if seen.insert((*id, *mailbox)) {
+                n.mailboxes += 1;
+                n.leaving += u32::from(leaving);
+            }
             match kind {
                 SubKind::Messages => n.messages = true,
                 SubKind::Acks => n.acks = true,
@@ -255,9 +273,7 @@ fn wake_nodes(state: &PushState) -> Vec<WakeNode> {
 
 #[cfg(test)]
 mod tests {
-    use barking_core::mailbox::MailboxId;
     use barking_net::push::BoxSubs;
-    use barking_proto::NodeId;
 
     use super::*;
 
@@ -331,7 +347,8 @@ mod tests {
         let nodes = wake_nodes(&state);
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].node, "aaaaaaaa");
-        assert_eq!(nodes[0].mailboxes, 3);
+        // Mailbox 1 counts once, for messages and receipts.
+        assert_eq!(nodes[0].mailboxes, 2);
         assert!(nodes[0].messages && nodes[0].acks);
         assert_eq!(
             nodes[0].expires_day,
@@ -340,5 +357,31 @@ mod tests {
         assert_eq!(nodes[1].node, "bbbbbbbb");
         assert_eq!(nodes[1].mailboxes, 1);
         assert!(!nodes[1].messages && nodes[1].acks);
+        assert!(nodes.iter().all(|n| n.leaving == 0));
+        // A subscription whose cancel was not acknowledged counts too, and
+        // is told apart.
+        state.leaving.insert(
+            (MailboxId([3; 16]), SubKind::Messages),
+            held(day, &[0xbb, 0xcc]),
+        );
+        let counts: Vec<(String, u32, u32)> = wake_nodes(&state)
+            .into_iter()
+            .map(|n| (n.node, n.mailboxes, n.leaving))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("aaaaaaaa".into(), 2, 0),
+                ("bbbbbbbb".into(), 2, 1),
+                ("cccccccc".into(), 1, 1),
+            ]
+        );
+        // One mailbox, held by "aa" with the current configuration and, not
+        // cancelled yet, with an earlier one: once, and not as withdrawn.
+        state
+            .leaving
+            .insert((MailboxId([1; 16]), SubKind::Messages), held(day, &[0xaa]));
+        let aa = &wake_nodes(&state)[0];
+        assert_eq!((aa.mailboxes, aa.leaving), (2, 0));
     }
 }

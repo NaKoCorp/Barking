@@ -9,6 +9,7 @@ struct NodeExplainSheet: View {
     let topic: ExplainTopic
     var mismatch = false
     var unknownPushLink = false
+    var withdrawn: NodeLabels.Withdrawn = .none
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -33,7 +34,7 @@ struct NodeExplainSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(NodeLabels.explainText(topic, mismatch: mismatch, unknownPushLink: unknownPushLink,
-                                                   lang: lang), id: \.self) { paragraph in
+                                                   withdrawn: withdrawn, lang: lang), id: \.self) { paragraph in
                         Text(verbatim: paragraph).font(.bBody).foregroundStyle(Color.fg)
                             .fixedSize(horizontal: false, vertical: true)
                     }

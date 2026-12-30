@@ -96,7 +96,7 @@ BARKING_IPV6=false" ] \
   && grep -q $'build\tnode' "$FAKE_DOCKER_LOG" \
   && grep -q $'run\t--rm\tnode\tinit\t--config\t/etc/barking-node.toml' "$FAKE_DOCKER_LOG" \
   && ! grep -q relay "$FAKE_DOCKER_LOG" && [ ! -e "$repo/deploy/config/barking-push.toml" ] \
-  && printf '%s' "$out" | grep -qF "$node_id"; then ok "$t"; else ko "$t"; fi
+  && grep -qF "$node_id" <<<"$out"; then ok "$t"; else ko "$t"; fi
 
 # --- relay_prints_xcconfig_block
 fresh
@@ -109,7 +109,7 @@ BARKING_RELAY_PORT = 4434
 BARKING_RELAY_ID = $relay_id
 BARKING_RELAY_SEAL_ID = 3
 BARKING_RELAY_SEAL_PUBLIC = $seal_pub"
-if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -qF "$block" \
+if [ "$code" -eq 0 ] && grep -qF "$block" <<<"$out" \
   && has "$pcfg" 'listen = ["0.0.0.0:4434"]' \
   && has "$pcfg" 'node_key_file = "/var/lib/barking-push/node.key"' \
   && has "$pcfg" '{ id = 3, file = "/var/lib/barking-push/seal3.key" }' \
@@ -120,7 +120,7 @@ if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -qF "$block" \
   && grep -q $'seal-keygen\t--out\t/var/lib/barking-push/seal3.key$' "$FAKE_DOCKER_LOG" \
   && grep -q $'seal-public\t--key\t/var/lib/barking-push/seal3.key$' "$FAKE_DOCKER_LOG" \
   && ! grep -q 'keygen-seal' "$FAKE_DOCKER_LOG" \
-  && printf '%s' "$out" | grep -qF 'v3 key ids must not reuse v2 ids' \
+  && grep -qF 'v3 key ids must not reuse v2 ids' <<<"$out" \
   && grep -qF "type=bind,src=$repo/Key Dir/AuthKey.p8,dst=/in/apns.p8,readonly" "$FAKE_DOCKER_LOG" \
   && grep -q 'barking_relay-secrets:/s' "$FAKE_DOCKER_LOG" \
   && has "$repo/deploy/config/barking-node.toml" '[info]' \
@@ -144,7 +144,7 @@ cp "$repo/deploy/config/barking-node.toml" "$tmp/before.toml" 2>/dev/null || : >
 : > "$FAKE_DOCKER_LOG"
 run --version 0.1.0 --public-addr 80.67.169.40:4433
 t=second_run_without_force_keeps_keys
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -q "already initialized" \
+if [ "$code" -eq 1 ] && grep -q "already initialized" <<<"$out" \
   && ! grep -qE $'\tinit\t|keygen' "$FAKE_DOCKER_LOG" \
   && cmp -s "$tmp/before.toml" "$repo/deploy/config/barking-node.toml"; then ok "$t"; else ko "$t"; fi
 run --version 0.1.0 --public-addr 80.67.169.40:4433 --force
@@ -157,7 +157,7 @@ fresh
 grep -v "barking-node-0.1.0-$arch-" "$repo/dist/SHA256SUMS" > "$tmp/sums" && cp "$tmp/sums" "$repo/dist/SHA256SUMS"
 run --version 0.1.0 --public-addr 80.67.169.12:4433
 t=missing_binary_for_arch
-if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qF "barking-node-0.1.0-$arch-unknown-linux-musl" \
+if [ "$code" -eq 1 ] && grep -qF "barking-node-0.1.0-$arch-unknown-linux-musl" <<<"$out" \
   && ! grep -q build "$FAKE_DOCKER_LOG"; then ok "$t"; else ko "$t"; fi
 fresh
 run --version 9.9.9 --public-addr 80.67.169.12:4433
@@ -184,13 +184,13 @@ for missing in --relay-host --apns-key --team-id --key-id; do
     args+=("${ra[$i]}"); i=$((i + 1))
   done
   run --version 0.1.0 --public-addr 80.67.169.12:4433 "${args[@]}"
-  if [ "$code" -eq 2 ] && printf '%s' "$out" | grep -qF -- "$missing" && [ ! -s "$FAKE_DOCKER_LOG" ]
+  if [ "$code" -eq 2 ] && grep -qF -- "$missing" <<<"$out" && [ ! -s "$FAKE_DOCKER_LOG" ]
   then ok "$t $missing"; else ko "$t $missing (code $code)"; fi
 done
 fresh
 run --version 0.1.0 --public-addr 80.67.169.12:4433 --relay --relay-host relay.example.org \
   --apns-key "$repo/Key Dir/AuthKey.p8" --team-id ABC --key-id FGHIJ67890
-if [ "$code" -eq 2 ] && printf '%s' "$out" | grep -qF -- --team-id; then ok "$t short team id"; else ko "$t short team id"; fi
+if [ "$code" -eq 2 ] && grep -qF -- --team-id <<<"$out"; then ok "$t short team id"; else ko "$t short team id"; fi
 
 # --- relay_added_later_keeps_node
 fresh
@@ -203,7 +203,7 @@ t=relay_added_later_keeps_node
 if [ "$code" -eq 0 ] && ! grep -q $'\tinit\t' "$FAKE_DOCKER_LOG" && grep -q keygen-node "$FAKE_DOCKER_LOG" \
   && cmp -s "$tmp/before.toml" "$repo/deploy/config/barking-node.toml" \
   && [ -e "$repo/deploy/config/barking-push.toml" ] \
-  && printf '%s' "$out" | grep -qF "probe_relays = [\"$relay_id@relay.example.org:4434\"]"; then ok "$t"; else ko "$t"; fi
+  && grep -qF "probe_relays = [\"$relay_id@relay.example.org:4434\"]" <<<"$out"; then ok "$t"; else ko "$t"; fi
 
 # --- force_first_run_without_env
 fresh
@@ -248,7 +248,7 @@ relay_args
 FAKE_SEAL_PUB="${seal_pub:0:64}" run --version 0.1.0 --public-addr 80.67.169.12:4433 "${ra[@]}"
 t=rejects_v2_seal_public
 if [ "$code" -eq 1 ] && [ ! -e "$repo/deploy/config/barking-push.toml" ] \
-  && printf '%s' "$out" | grep -qF "printed no 1216-byte public key"; then ok "$t"; else ko "$t (code $code)"; fi
+  && grep -qF "printed no 1216-byte public key" <<<"$out"; then ok "$t"; else ko "$t (code $code)"; fi
 
 # --- a failed run deletes only a volume it created
 fresh
@@ -336,7 +336,7 @@ fresh
 run --version 0.1.0 --public-addr '[2a01:e0a::1]:4433' --relay --relay-host '[2a01:e0a::1]' \
   --apns-key "$repo/Key Dir/AuthKey.p8" --team-id ABCDE12345 --key-id FGHIJ67890
 pcfg="$repo/deploy/config/barking-push.toml"
-if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -qxF 'BARKING_RELAY_HOST = [2a01:e0a::1]' \
+if [ "$code" -eq 0 ] && grep -qxF 'BARKING_RELAY_HOST = [2a01:e0a::1]' <<<"$out" \
   && has "$pcfg" 'listen = ["[::]:4434"]'; then ok "$t"; else ko "$t (code $code)"; fi
 for h in '[fe80::1]' '2a01:e0a::1' '[2a01:e0a::1]:4434'; do
   fresh
@@ -363,7 +363,7 @@ t=force_node_keeps_relay_running
 if [ "$code" -eq 0 ] && ! grep -q $'\tdown' "$FAKE_DOCKER_LOG" \
   && grep -q $'rm\t--stop\t--force\tnode' "$FAKE_DOCKER_LOG" \
   && ! grep -q 'barking_relay-secrets' "$FAKE_DOCKER_LOG" \
-  && printf '%s' "$out" | grep -qF -- '--profile relay up -d'; then ok "$t"; else ko "$t (code $code)"; fi
+  && grep -qF -- '--profile relay up -d' <<<"$out"; then ok "$t"; else ko "$t (code $code)"; fi
 
 # --- apns_key_path_with_colon_or_comma
 fresh
@@ -385,7 +385,7 @@ if [ "$code" -eq 2 ] && [ ! -s "$FAKE_DOCKER_LOG" ]; then ok "$t"; else ko "$t (
 fresh
 run --version 0.1.0 --public-addr 80.67.169.12:4433
 t=dynamic_ip_note
-if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -q "public IP changes"; then ok "$t"; else ko "$t"; fi
+if [ "$code" -eq 0 ] && grep -q "public IP changes" <<<"$out"; then ok "$t"; else ko "$t"; fi
 
 # --- usage
 fresh

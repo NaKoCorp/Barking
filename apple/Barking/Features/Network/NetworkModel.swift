@@ -3,55 +3,74 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// What the Internet card says (U-19): a glyph and a word, and amber, not
-/// red, when unreachable: nothing is lost, messages wait.
-enum NetworkStatus: Equatable {
-    case reachable, unreachable, notSynced, checking, rescuing
+/// What the Network page says under its drawing, in a sentence.
+enum NetworkState: Equatable {
+    case answered, silent, notSynced, syncing
+    /// No relay answered, and those of the signed lists are being tried.
+    case rescuing
+    /// Something on this iPhone stopped the last sync: no relay is at fault.
+    case failedHere
+    /// The relays were read and there is none: nothing can leave.
+    case noRelay
+    /// Some are known, none is in use.
+    case noneInUse
+    /// The relays are not read yet, or could not be: never "No relay".
+    case loading, unreadable
 
-    var dot: StatusDot.State {
+    var title: String.LocalizationValue {
         switch self {
-        case .reachable: .ok
-        case .unreachable: .waiting
-        case .notSynced, .checking, .rescuing: .checking
-        }
-    }
-
-    var label: LocalizedStringKey {
-        switch self {
-        case .reachable: "Reachable"
-        case .unreachable: "Unreachable · nothing is lost"
+        case .answered: "The network answers"
+        case .silent: "No relay answers"
         case .notSynced: "Not synced yet"
-        case .checking: "Checking…"
+        case .failedHere: "Could not sync just now"
+        case .syncing: "Syncing…"
         case .rescuing: "Looking for other relays…"
+        case .noRelay: "No relay"
+        case .noneInUse: "No relay in use"
+        case .loading: "Loading the relays…"
+        case .unreadable: "Relays unavailable"
         }
     }
+
+    /// What it means for the messages.
+    var note: String.LocalizationValue? {
+        switch self {
+        case .silent: "Your messages wait here. Barking tries again on its own while the app is open."
+        case .failedHere: "Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open."
+        case .noRelay: "Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone."
+        default: nil
+        }
+    }
+
+    /// Without a relay, a sync would reach nobody: adding one comes first.
+    var canSync: Bool { self != .noRelay }
 }
 
 /// Network tab (screen 7, spec §5.7): Internet only in this block.
 @MainActor @Observable
 final class NetworkModel {
-    /// The line under "Sync now" once it ran, from the counts the core gave.
+    /// What "Sync now" did, from the counts the core gave.
     enum SyncResult: Equatable {
-        case unreachable(waiting: Int)
+        /// `waiting`: nil when what waits could not be read.
+        case unreachable(waiting: Int?)
+        case failedHere
         case done(sent: Int, received: Int)
 
-        var text: String {
+        func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
             switch self {
-            case .unreachable(let n):
-                n > 0 ? String(localized: "Still unreachable · \(n) packets wait")
-                    : String(localized: "Still unreachable · nothing waits")
+            case .failedHere: String(localized: "Could not sync just now", bundle: bundle, locale: locale)
+            case .unreachable(nil): String(localized: "No relay answers", bundle: bundle, locale: locale)
+            case .unreachable(let n?):
+                n > 0 ? String(localized: "Still unreachable · \(n) packets wait", bundle: bundle, locale: locale)
+                    : String(localized: "Still unreachable · nothing waits", bundle: bundle, locale: locale)
             case .done(let sent, let received):
-                if sent == 0, received == 0 { String(localized: "Up to date") }
+                if sent == 0, received == 0 { String(localized: "Up to date", bundle: bundle, locale: locale) }
                 else {
-                    [sent > 0 ? String(localized: "Sent \(sent) packets") : nil,
-                     received > 0 ? String(localized: "\(received) messages received") : nil]
+                    [sent > 0 ? String(localized: "Sent \(sent) packets", bundle: bundle, locale: locale) : nil,
+                     received > 0 ? String(localized: "\(received) messages received", bundle: bundle, locale: locale) : nil]
                         .compactMap { $0 }.joined(separator: " · ")
                 }
             }
-        }
-
-        var dot: StatusDot.State {
-            if case .unreachable = self { .waiting } else { .ok }
         }
     }
 
@@ -96,16 +115,23 @@ final class NetworkModel {
         }
     }
 
+    /// What a load reads, each kept from its latest one.
+    private enum Read { case sync, queue, nodes, blocked, dismissed, moderation, trouble, listWeb, outcome }
+
     private let core: CoreService
+    /// Whether a relay answered the last sync; nil when it is not known,
+    /// also after a sync stopped on this iPhone.
     private(set) var internetReachable: Bool?
     /// "Backup relay list": the signed list may be downloaded from its site
     /// when no relay answers. Nil until read.
     private(set) var listWeb: Bool?
     /// The last change of it was not stored.
     private(set) var listWebNotSaved = false
+    /// Something on this iPhone stopped the last sync.
+    private(set) var syncFailedHere = false
     private(set) var lastSync: Date?
     /// Nil unless the last sync reached nobody, and without a recent test of
-    /// the connection: then the tab only says "Unreachable".
+    /// the connection: then the tab only says "No relay answers".
     private(set) var trouble: Trouble?
     /// How long what a rescue observed stands.
     static let testStandsFor: TimeInterval = 15 * 60
@@ -117,7 +143,10 @@ final class NetworkModel {
     /// Waits out `rescueNotice` for the rescue started at `rescueSeen`.
     private var rescueWait: Task<Void, Never>?
     private var rescueSeen: Date?
-    private(set) var pending = 0
+    /// What waits on this iPhone, nil until read.
+    private(set) var queue: PendingPackets?
+    /// The last read of what waits failed: what was shown stays.
+    private(set) var queueFailed = false
     /// Nodes in use (§7.1), by reliability then latency.
     private(set) var inUse: [NodeInfo] = []
     /// The rest of the view, behind "Other known nodes", in the same order.
@@ -164,6 +193,10 @@ final class NetworkModel {
     /// The time and the wait of `rescueNotice`; replaced in tests.
     private let clock: () -> Date
     private let sleep: (Duration) async -> Void
+    private var loads = 0
+    private var latest: [Read: Int] = [:]
+    /// Posts a VoiceOver announcement (tests record it).
+    var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
     init(core: CoreService, clock: @escaping () -> Date = { Date() },
          sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
@@ -172,14 +205,23 @@ final class NetworkModel {
         self.sleep = sleep
     }
 
-    var status: NetworkStatus {
+    private var isSyncing: Bool { syncing || coreSyncing }
+
+    /// The relays were read and there is none.
+    var hasNoRelay: Bool { loaded && inUse.isEmpty && others.isEmpty }
+
+    var state: NetworkState {
         // First: a sync runs all along a rescue.
         if rescuing { return .rescuing }
-        if syncing || coreSyncing { return .checking }
-        switch internetReachable {
-        case true?: return .reachable
-        case false?: return .unreachable
-        case nil: return .notSynced
+        if hasNoRelay { return .noRelay }
+        if isSyncing { return .syncing }
+        guard loaded else { return loadFailed ? .unreadable : .loading }
+        if inUse.isEmpty { return .noneInUse }
+        return switch NetworkSky.reach(internetReachable, failed: syncFailedHere) {
+        case .answered: .answered
+        case .silent: .silent
+        case .failed: .failedHere
+        case .unknown, .syncing: .notSynced
         }
     }
 
@@ -193,10 +235,30 @@ final class NetworkModel {
     /// this network or the one before.
     private var relaysWereSilent = false
 
-    /// "Nothing pending" at zero, otherwise the packets (§7.3).
-    static func pendingLine(_ count: Int, bundle: Bundle = .main, locale: Locale = .current) -> String {
-        count == 0 ? String(localized: "Nothing pending", bundle: bundle, locale: locale)
-            : String(localized: "\(count) packets pending", bundle: bundle, locale: locale)
+    /// The network as it is known here, with what still waits of `queue` at
+    /// `now`: a packet whose lifetime is over is drawn nowhere.
+    func sky(waiting queue: PendingPackets?, at now: Date) -> NetworkSky {
+        .make(nodes: loaded ? inUse : nil, pending: queue?.alive(at: now), up: internetReachable, failed: syncFailedHere,
+              syncing: isSyncing)
+    }
+
+    /// One relay alone, without what waits. Its path is dim when it did not
+    /// answer just now, whatever the last sync said of the network, and
+    /// there is none to a relay not in use: this iPhone may never have asked
+    /// it anything.
+    func sky(of node: NodeInfo, unreachable: Bool) -> NetworkSky {
+        .make(nodes: [node], pending: nil, up: internetReachable, failed: syncFailedHere, syncing: isSyncing,
+              lights: !unreachable)
+    }
+
+    /// "last sync 14:02 · Sent 3 packets", or "last try 14:02" when no relay
+    /// answered or it was stopped here; nil before the first.
+    func lastSyncLine(bundle: Bundle = .main, locale: Locale = .current) -> String? {
+        guard let lastSync else { return nil }
+        let time = lastSync.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale))
+        guard internetReachable == true, !syncFailedHere else { return String(localized: "last try \(time)", bundle: bundle, locale: locale) }
+        let line = String(localized: "last sync \(time)", bundle: bundle, locale: locale)
+        return ([line] + (isSyncing ? [] : [result?.text(bundle: bundle, locale: locale)].compactMap(\.self))).joined(separator: " · ")
     }
 
     /// "Moderation list updated 2 hours ago", "out of date" past its expiry
@@ -220,42 +282,85 @@ final class NetworkModel {
 
     /// Reads what the tab shows. A read that fails keeps what was shown (a
     /// database held by the notification extension, say) and sets
-    /// `loadFailed`: the relays never vanish behind "No relay yet".
+    /// `loadFailed`: the relays never vanish behind "No relay yet". Loads may
+    /// overlap: a read that ends late never replaces a newer one.
     func load() async {
-        internetReachable = await core.lastSync?.networkUp
-        lastSync = await core.lastSyncAt
-        coreSyncing = await core.isSyncing
-        await readTrouble()
-        var failed = false
-        func read<T>(_ body: () async throws -> T) async -> T? {
-            do { return try await body() } catch { failed = true; return nil }
+        loads += 1
+        let turn = loads
+        let last = await core.lastSync, at = await core.lastSyncAt, running = await core.isSyncing
+        if isNewest(.sync, turn) {
+            syncFailedHere = last?.failedLocally ?? false
+            internetReachable = last.flatMap { $0.failedLocally && !$0.networkUp ? nil : $0.networkUp }
+            lastSync = at
+            coreSyncing = running
         }
-        if let n = await read({ try await core.pendingCount() }) { pending = n }
-        if let nodes = await read({ try await core.nodes() }) {
+        await readTrouble(turn)
+        var failed = false
+        func read<T>(_ what: Read, _ body: () async throws -> T, _ keep: (T) -> Void) async {
+            do {
+                let value = try await body()
+                if isNewest(what, turn) { keep(value) }
+            } catch { failed = true }
+        }
+        await readQueue(turn)
+        await read(.nodes) { try await core.nodes() } _: { nodes in
             inUse = Self.sorted(nodes.filter(\.inUse))
             others = Self.sorted(nodes.filter { !$0.inUse })
             loaded = true
         }
-        if let n = await read({ try await core.blockedNodes().count }) { blockedCount = n }
-        if let n = await read({ try await core.dismissedDefaultsCount() }) { dismissedDefaults = n }
-        if let m = await read({ try await core.moderationStatus() }) { moderation = m }
+        await read(.blocked) { try await core.blockedNodes().count } _: { blockedCount = $0 }
+        await read(.dismissed) { try await core.dismissedDefaultsCount() } _: { dismissedDefaults = $0 }
+        await read(.moderation) { try await core.moderationStatus() } _: { moderation = $0 }
         // Not over a change being stored, which it may have been read before.
-        if let on = await read({ try await core.relayListWeb() }), storingListWeb == nil { listWeb = on }
-        loadFailed = failed
+        await read(.listWeb) { try await core.relayListWeb() } _: { if storingListWeb == nil { listWeb = $0 } }
+        if isNewest(.outcome, turn) { loadFailed = failed }
+    }
+
+    /// What waits alone: a delivery that moved does not touch the relays.
+    func loadQueue() async {
+        loads += 1
+        await readQueue(loads)
+    }
+
+    private func readQueue(_ turn: Int) async {
+        do {
+            let packets = try await core.pendingPackets()
+            if isNewest(.queue, turn) { (queue, queueFailed) = (packets, false) }
+        } catch {
+            if isNewest(.queue, turn) { queueFailed = true }
+        }
+    }
+
+    /// The title over `queue`. Never "nothing" before what waits was read,
+    /// and a later read that fails does not hide what is still shown.
+    func title(of queue: NetworkQueue?, locale: Locale) -> String {
+        if let queue { return queue.title(locale: locale) }
+        let key: String.LocalizationValue = queueFailed ? "What waits could not be read" : "Reading what waits…"
+        return String(localized: key, bundle: .strings(for: locale), locale: locale)
+    }
+
+    private func isNewest(_ what: Read, _ turn: Int) -> Bool {
+        guard turn > latest[what, default: 0] else { return false }
+        latest[what] = turn
+        return true
     }
 
     /// A sync started elsewhere: only the status moves.
     func syncStarted() async {
+        loads += 1
+        let turn = loads
         coreSyncing = await core.isSyncing
-        await readTrouble()
+        await readTrouble(turn)
     }
 
-    private func readTrouble() async {
-        watchRescue(since: await core.rescuingSince)
+    private func readTrouble(_ turn: Int) async {
+        let since = await core.rescuingSince
         let reachedNobody = await core.lastSync?.reachedNobody == true
         let offline = await core.isOffline
         let last = await core.lastRescue
         let elsewhere = await core.lastRescueIsElsewhere
+        guard isNewest(.trouble, turn) else { return }
+        watchRescue(since: since)
         relaysWereSilent = false
         guard reachedNobody else { trouble = nil; return }
         if offline { trouble = .offline; return }
@@ -380,14 +485,25 @@ final class NetworkModel {
         storingListWeb = nil
     }
 
+    /// The button: VoiceOver, still on it, hears what the sync did, and
+    /// why no relay answered if that is known.
+    func syncAndSay(locale: Locale = .current) async {
+        await syncNow()
+        guard let result else { return }
+        // In one announcement: a second one would cut the first.
+        let said = [result.text(bundle: .strings(for: locale), locale: locale), notice?.text(bundle: .strings(for: locale), locale: locale)]
+        announce(said.compactMap(\.self).joined(separator: ". "))
+    }
+
     func syncNow() async {
         syncing = true
         defer { syncing = false }
         let outcome = await core.sync(reason: .pull)
         terminal = outcome.lines
         await load()
-        lastResult = outcome.networkUp ? .done(sent: outcome.sent, received: outcome.received)
-            : .unreachable(waiting: pending)
+        lastResult = outcome.failedLocally ? .failedHere
+            : outcome.networkUp ? .done(sent: outcome.sent, received: outcome.received)
+            : .unreachable(waiting: queue.map { Int($0.alive(at: Date()).packets) })
         resultSync = lastSync
     }
 

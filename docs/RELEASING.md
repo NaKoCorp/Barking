@@ -195,6 +195,7 @@ In the same pull request:
 
   They are in `docs/{en,fr}/app/{network,recover}.md`, `security/index.md`, `start/limits.md`, `server/{configuration,network,machine}.md`, `cli/{reference,messages,nodes}.md`, `docs/deploy/barking-node.toml` and `README.md`. Reread each hit: some lines only mention a limit and stay.
 - Update the published privacy policy and the App Store privacy answers. From that version on, GitHub, which hosts the site, sees the IP address of a client that no relay answered. Do not release before both are updated.
+- Add that site to "Who sees what" in the app (`apple/Barking/Features/Settings/DataMap.swift`), and to its description in `docs/{en,fr}/app/settings.md`.
 
 ### Update the relays first
 

@@ -2,7 +2,7 @@ import BarkingKit
 import Foundation
 
 /// Every word and sentence a node is shown with (node transparency spec
-/// §7.1 to §7.3), shared by the "Internet relays" list and the node's
+/// §7.1 to §7.3), shared by the relays of the Network page and the node's
 /// detail screen. A state is always a glyph and a word, never a colour
 /// alone, and never a percentage.
 enum NodeLabels {
@@ -97,6 +97,20 @@ enum NodeLabels {
             }
             let day = end.formatted(Date.FormatStyle(locale: lang.locale, timeZone: lang.timeZone).day().month())
             return lang.text("avoided until \(day) (date)")
+        }
+    }
+
+    /// The title of the relay's own page.
+    static func reliabilityTitle(_ r: Reliability, now: Date = .now, lang: Lang = .current) -> String {
+        switch r {
+        case .new: lang.text("New relay")
+        case .good: lang.text("Good reliability")
+        case .fair: lang.text("Fair reliability")
+        case .weak: lang.text("Weak reliability")
+        case .avoided:
+            // "Avoided until 14:00".
+            reliabilityWord(r, now: now, lang: lang).prefix(1).uppercased(with: lang.locale)
+                + reliabilityWord(r, now: now, lang: lang).dropFirst()
         }
     }
 
@@ -304,10 +318,20 @@ enum NodeLabels {
         }
     }
 
+    /// How many of the subscriptions a relay holds this iPhone is
+    /// withdrawing: counted until the relay confirms, but not relied on.
+    enum Withdrawn: Equatable {
+        case none, some, all
+
+        init(_ node: NodeInfo) {
+            self = node.myLeaving == 0 ? .none : node.myLeaving < node.mySubscriptions ? .some : .all
+        }
+    }
+
     /// The paragraphs of an ⓘ sheet, in plain words: what it means for the
     /// user's messages, never the mechanism.
     static func explainText(_ topic: ExplainTopic, mismatch: Bool = false, unknownPushLink: Bool = false,
-                            lang: Lang = .current) -> [String] {
+                            withdrawn: Withdrawn = .none, lang: Lang = .current) -> [String] {
         switch topic {
         case .reliability:
             return [lang.text("Each time your iPhone leaves or picks up a message, it notes whether the relay answered and whether it kept what it was given. This judgement is made by your iPhone alone: it is sent to no one, and another phone may see the same relay differently."),
@@ -327,7 +351,14 @@ enum NodeLabels {
                 ? [text, lang.text("This relay checks that service by itself every few minutes and has not been able to tell yet.")]
                 : [text]
         case .mySubscriptions:
-            return [lang.text("This relay will alert you as soon as a message reaches you there.")]
+            let alert = lang.text("This relay will alert you as soon as a message reaches you there.")
+            switch withdrawn {
+            case .none: return [alert]
+            case .some:
+                return [alert, lang.text("It has not confirmed yet that it dropped some older subscriptions. They stay counted here until it does, or until they expire.")]
+            case .all:
+                return [lang.text("Barking no longer relies on this relay to alert you. It has not confirmed yet that it dropped your subscriptions: Barking asks it again at each sync, and they expire by themselves within 9 days.")]
+            }
         }
     }
 
@@ -336,35 +367,32 @@ enum NodeLabels {
     /// The texts of one row of the list, and the one sentence VoiceOver
     /// reads for it.
     struct Row {
-        let country: String
         let name: String
-        let status: Line
-        /// Short id and address; empty when the name is the short id and
-        /// the address is unknown.
-        let idLine: String
+        /// How reliable it is, in a word.
+        let reliability: String
+        /// "FR · 38 ms · fast": its country and its latency, or a dash and
+        /// "latency not measured yet".
+        let place: String
         let verdict: Line?
         /// "wakes · 3 subscriptions" when it holds wake-ups of mine.
         let extras: String?
         let accessibilityLabel: String
 
         init(_ node: NodeInfo, now: Date = .now, lang: Lang = .current) {
-            country = NodeLabels.country(node)
             name = NodeLabels.name(node)
             let word = NodeLabels.reliabilityWord(node.reliability, now: now, lang: lang)
+            reliability = word
             let ms = node.latencyMs.map { NodeLabels.milliseconds($0, lang: lang) }
-            status = Line(state: NodeLabels.reliabilityState(node.reliability),
-                          text: [word, ms].compactMap { $0 }.joined(separator: " · "))
-            // The short id once: as the name when no host is declared.
-            let short = NodeLabels.shortId(node.id)
-            idLine = [name == short ? nil : short, node.addr.isEmpty ? nil : node.addr]
-                .compactMap { $0 }.joined(separator: " · ")
+            place = [NodeLabels.country(node), node.latencyMs.map { NodeLabels.latency(ms: $0, lang: lang) }
+                ?? lang.text("latency not measured yet")].joined(separator: " · ")
             verdict = node.origin.map { NodeLabels.verdictWord($0.verdict, lang: lang) }
-            let subs = node.mySubscriptions > 0
-                ? NodeLabels.subscriptions(Int(node.mySubscriptions), lang: lang) : nil
+            // Those this iPhone relies on, not those being withdrawn.
+            let current = Int(node.mySubscriptions) - Int(node.myLeaving)
+            let subs = current > 0 ? NodeLabels.subscriptions(current, lang: lang) : nil
             extras = subs.map { "\(lang.text("wakes")) · \($0)" }
-            let place = node.origin.map { NodeLabels.countryName($0.country, lang: lang) }
+            let country = node.origin.map { NodeLabels.countryName($0.country, lang: lang) }
                 ?? lang.text("origin unknown")
-            accessibilityLabel = [place, name, lang.text("reliability \(word)"), ms, verdict?.text,
+            accessibilityLabel = [country, name, lang.text("reliability \(word)"), ms, verdict?.text,
                                   subs.map { "\(lang.text("wakes")), \($0)" }]
                 .compactMap { $0 }.joined(separator: ", ")
         }

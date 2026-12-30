@@ -40,14 +40,17 @@ final class NodeDetailUITests: XCTestCase {
         let verdict = app.descendants(matching: .any)["node.verdict"]
         XCTAssertTrue(verdict.waitForExistence(timeout: 10))
         XCTAssertTrue(verdict.label.contains("Network and country verified"), verdict.label)
-        // The title is the node's own name: said so under it.
+        // The title is how reliable it has been, with its sentence; the bar
+        // has the name.
+        XCTAssertEqual(app.staticTexts["node.reliability.title"].label, "Good reliability")
+        XCTAssertEqual(app.staticTexts["node.reliability.sentence"].label, "This relay has been answering your iPhone well lately.")
+        XCTAssertTrue(app.navigationBars["OVH SAS"].exists)
+        // The name is the node's own: said so under it.
         XCTAssertEqual(app.staticTexts["node.statedName"].label, "name stated by the node")
         XCTAssertTrue(app.descendants(matching: .any)["node.version"].label.contains("0.5.0 · protocol 5"))
         let reliability = app.buttons["node.reliability"]
         reveal(reliability, in: app)
-        // Value, then the sentence always shown under it (§7.3).
         XCTAssertTrue(reliability.label.contains("good"), reliability.label)
-        XCTAssertTrue(reliability.label.contains("This relay has been answering your iPhone well lately."))
         reliability.tap()
         XCTAssertTrue(app.staticTexts["How Barking judges a relay"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "your iPhone alone"))

@@ -77,14 +77,14 @@ L'autre valeur d'un contrôle est `alert`. C'est aussi la réponse quand le cont
 
 ## Ce que contient l'inventaire
 
-Une fois par jour, et dans l'heure quand elle change, l'agent envoie la liste des paquets Debian installés à l'API. L'exploitant peut ainsi la comparer aux listes publiques de failles connues.
+Une fois par jour, et dans l'heure quand elle change, l'agent envoie la liste des paquets Debian installés à l'API. L'exploitant peut ainsi la comparer aux listes publiques de failles connues. Un paquet dont l'installation, la mise à jour ou la suppression n'est pas allée au bout y figure aussi, avec la version que donne `dpkg`. Un paquet supprimé dont il ne reste que les fichiers de configuration n'y figure pas.
 
 | Champ | Contenu |
 |---|---|
 | `version` | La version du format de l'inventaire. |
 | `sent_at` | Le moment où l'inventaire a été fait (secondes Unix). |
 | `running_kernel` | La version du noyau en marche. |
-| `packages[].name`, `packages[].version` | Un paquet installé et sa version. |
+| `packages[].name`, `packages[].version` | Un paquet et sa version. |
 | `packages[].source`, `packages[].source_version` | Le paquet source Debian dont il est issu, et sa version. |
 
 ## Ce que la machine envoie une seule fois

@@ -2,7 +2,8 @@
 //! the contacts backup (spec §8.3 to §8.5), outside the sync's executor.
 //! Writes happen at most hourly, and reads after a recovery or, on the
 //! admin, as a daily cover read (`cover_read`), so each call dials the
-//! nodes it needs, all at once, and closes them.
+//! nodes it needs, all at once, and closes them. A deletion some nodes did
+//! not take is sent to them again by later syncs (`retry_erase`).
 //!
 //! **Which nodes.** A slot's place among the nodes is `slot_mailbox`: the
 //! first 16 bytes of the slot, read as a mailbox (the bytes its proof of
@@ -98,7 +99,7 @@ pub const MIN_NOT_FOUND: usize = 3;
 pub const MIN_FOUND_AGREE: usize = 3;
 /// How long a node keeps a slot after its last write or its deletion
 /// (`barking_node::store::SLOT_RETENTION_SECS`, pinned by a test).
-pub const SLOT_RETENTION_SECS: u64 = 90 * 86_400;
+pub use barking_core::core::SLOT_RETENTION_SECS;
 /// Margin past `SLOT_RETENTION_SECS` before a seq counts as too old to be
 /// served (F4): seqs are dates, possibly rounded down by the core, and
 /// clocks drift.
@@ -125,6 +126,11 @@ pub const PROOF_KEY: &str = "net_slot_proof";
 pub const COVER_READ_TIME: Duration = Duration::from_secs(20);
 /// Least time a sync must have left for a cover read.
 pub const COVER_READ_MIN_TIME: Duration = Duration::from_secs(10);
+/// Longest retry of an erase at the end of a sync (`retry_erase`), its
+/// lookup and the closing included.
+pub const ERASE_RETRY_TIME: Duration = Duration::from_secs(5);
+/// A sync with less time left does not retry an erase.
+pub const ERASE_RETRY_MIN_TIME: Duration = Duration::from_secs(2);
 
 /// Where a slot sits among the nodes: the first 16 bytes of the slot, as
 /// a mailbox (`barking_proto::slot::pow_mailbox`). Pinned by a test: any
@@ -299,30 +305,129 @@ where
     held
 }
 
-/// Sends the deletion `del` to the slot's responsibles; returns the short
-/// ids of the nodes that took it or hold nothing.
+/// What a deletion came to (`delete_slot`), as short ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Deletion {
+    /// The nodes it was sent to, reached or not.
+    pub asked: Vec<String>,
+    /// Those that took it or hold nothing.
+    pub taken: Vec<String>,
+}
+
+/// Sends the deletion `del` to the slot's responsibles, and to every other
+/// node the pending erase still waits for (`BackupStatus::nodes`): the view
+/// may have changed since they took the write.
 pub async fn delete_slot<D>(
     core: &mut Core,
     dialer: &D,
     del: &SlotDelete,
     opts: SlotOptions,
-) -> Vec<String>
+) -> Deletion
 where
     D: Dialer + Slotter + Sync,
 {
     let deadline = Instant::now() + opts.deadline;
-    let nodes = targets(
+    let left = nodes_left(core);
+    // Some not in the view: the lookup of the slot's key may find them.
+    let lookup = known(core, &left, &opts).len() < left.len();
+    let mut nodes = targets(
         core,
         dialer,
         &del.slot,
         RESPONSIBLES,
-        false,
+        lookup,
         &opts,
         deadline,
     )
     .await;
+    for (id, addrs) in known(core, &left, &opts) {
+        if !nodes.iter().any(|(n, _)| *n == id) {
+            nodes.push((id, addrs));
+        }
+    }
     // Erased: nothing left to cover-read.
     save_cover(core, None);
+    send_deletion(dialer, del, &nodes, deadline).await
+}
+
+/// Sends the deletion of a pending erase again, at the end of a sync, and
+/// records what came of it: `None` when there is none to send now
+/// (`Core::erase_due`: no erase pending, a root not at hand, a back-off).
+/// Asks only the nodes left, all at once, within `opts.deadline`; those the
+/// view does not know (a device that has just taken the root) are first
+/// looked for, for half of it. When the core does not know the nodes, the
+/// slot's responsibles are asked.
+pub async fn retry_erase<D>(core: &mut Core, dialer: &D, opts: SlotOptions) -> Option<Deletion>
+where
+    D: Dialer + Slotter + Sync,
+{
+    let now = clock(opts.now);
+    let del = core.erase_due(now).ok()??;
+    // The closing comes out of the call's own time.
+    let time = opts.deadline.saturating_sub(CLOSE_WAIT);
+    let deadline = Instant::now() + time;
+    let left = nodes_left(core);
+    let mut nodes = known(core, &left, &opts);
+    if left.is_empty() || nodes.len() < left.len() {
+        let found = targets(
+            core,
+            dialer,
+            &del.slot,
+            RESPONSIBLES,
+            !left.is_empty(),
+            &opts,
+            Instant::now() + time / 2,
+        )
+        .await;
+        nodes = if left.is_empty() {
+            found
+        } else {
+            known(core, &left, &opts)
+        };
+    }
+    let done = send_deletion(dialer, &del, &nodes, deadline).await;
+    let (asked, taken) = (done.asked.clone(), done.taken.clone());
+    if let Err(e) = core.record_erase(asked, taken, now, &mut rand::rng()) {
+        tracing::warn!("contacts backup: erase not recorded: {e}");
+    }
+    Some(done)
+}
+
+/// Short ids of the nodes the pending erase still waits for.
+fn nodes_left(core: &Core) -> Vec<String> {
+    core.backup_status()
+        .ok()
+        .filter(|s| s.erase.is_some())
+        .map(|s| s.nodes)
+        .unwrap_or_default()
+}
+
+/// The nodes of the view named in `names` (short ids), with their addresses.
+fn known(core: &mut Core, names: &[String], opts: &SlotOptions) -> Vec<(NodeId, Vec<SocketAddr>)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    match NetState::load_checked(core, clock(opts.now), opts.allow_private) {
+        Ok((state, _)) => state
+            .view
+            .entries()
+            .filter(|(id, _)| names.contains(&short_id(id)))
+            .map(|(id, e)| (*id, e.addrs()))
+            .collect(),
+        Err(e) => {
+            tracing::warn!("network state not read for a slot call: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// Sends `del` to `nodes`, all at once, until `deadline`.
+async fn send_deletion<D: Slotter + Sync>(
+    dialer: &D,
+    del: &SlotDelete,
+    nodes: &[(NodeId, Vec<SocketAddr>)],
+    deadline: Instant,
+) -> Deletion {
     let done = join_all(nodes.iter().map(|(id, addrs)| async move {
         let Some(mut conn) = connect(dialer, *id, addrs, deadline).await else {
             return false;
@@ -333,12 +438,14 @@ where
         ok
     }))
     .await;
-    nodes
+    let asked: Vec<String> = nodes.iter().map(|(id, _)| short_id(id)).collect();
+    let taken = asked
         .iter()
         .zip(done)
         .filter(|(_, ok)| *ok)
-        .map(|((id, _), _)| short_id(id))
-        .collect()
+        .map(|(name, _)| name.clone())
+        .collect();
+    Deletion { asked, taken }
 }
 
 /// Reads the slot of `owner` (`slot_of(owner)`) from its `RESTORE_NODES`

@@ -200,7 +200,8 @@ final class TransparencyModel {
     private let now: () -> Date
     private(set) var days: [LogDay] = []
     private(set) var dataRows: [DataRow] = []
-    private(set) var wakeState: NotificationsState = .off
+    /// Nil until read.
+    private(set) var wakeState: NotificationsState?
     private(set) var wakeRows: [WakeRow] = []
     /// When the last wake was handled; nil: never.
     private(set) var lastWake: Date?
@@ -210,6 +211,19 @@ final class TransparencyModel {
     private(set) var nodesFailed = false
     /// Instant notifications are on but Apple has not given a token yet.
     var waitingForToken: Bool { !prefsFailed && wakeState == .on && push.token == nil }
+    /// The state of the wake-ups and why, in words; not read, it is neither
+    /// on nor off.
+    var wakeText: String {
+        guard let wakeState, !prefsFailed else { return String(localized: "Unavailable") }
+        if waitingForToken { return String(localized: "Waiting for Apple's token") }
+        return switch wakeState {
+        case .on: String(localized: "On")
+        case .off: String(localized: "Off: instant notifications are turned off")
+        case .notAsked: String(localized: "Off: Barking has not asked to send notifications yet")
+        case .denied: String(localized: "Off: notifications are not allowed on this iPhone")
+        case .noRelay: String(localized: "Off: no wake-up relay in this build")
+        }
+    }
     private(set) var canLoadMore = false
     private(set) var loading = false
     private(set) var filter: JournalFilter = .everything
@@ -293,12 +307,13 @@ final class TransparencyModel {
     }
 
     /// Whether nodes may hold a copy of the contacts: also after it was
-    /// turned off, until the erase reached them all, which only the device
-    /// that manages it knows. Nil when the status was not read, or while a
+    /// turned off, until the erase reached them all, which the device that
+    /// manages it tells the others (an earlier version did not). Nil when the status was not read, or while a
     /// backup is still looked for.
     static func backup(_ status: BackupStatus?) -> DataMap.Backup? {
         guard let status, !status.restorePending else { return nil }
-        if status.enabled || status.erase != nil { return .held }
+        if status.enabled { return .held }
+        if status.erase != nil { return .erasing }
         return status.isAdmin ? .notHeld : .managedElsewhere
     }
 

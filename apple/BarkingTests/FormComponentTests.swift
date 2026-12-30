@@ -120,6 +120,49 @@ final class FormComponentTests: XCTestCase {
         XCTAssertLessThanOrEqual(size.width, 200.5, "tag overflows: \(size)")
     }
 
+    // MARK: List header
+
+    /// The title of a tab is one word: at the largest text size, on the
+    /// narrowest iPhone, it gets smaller rather than break or lose its end.
+    /// Its drawing keeps the proportions it has with all the room it wants:
+    /// a second line, a cut or an ellipsis would change them.
+    func testAListTitleIsShownWhole() throws {
+        for size in [DynamicTypeSize.large, .xxxLarge, .accessibility3, .accessibility5] {
+            for title: LocalizedStringKey in ["Discussions", "Contacts", "Chats"] {
+                let whole = try titleProportions(title, size, width: 1500)
+                XCTAssertEqual(try titleProportions(title, size, width: 375) / whole, 1, accuracy: 0.05,
+                               "\(title) at \(size)")
+            }
+        }
+    }
+
+    /// Width over height of the first line drawn in the header, left of its
+    /// button.
+    private func titleProportions(_ title: LocalizedStringKey, _ size: DynamicTypeSize, width: CGFloat) throws -> CGFloat {
+        let scale: CGFloat = 3
+        let renderer = ImageRenderer(content:
+            ListHeader(title: title, icon: "pencil", actionLabel: "New message", query: .constant("")) {}
+                .frame(width: width).dynamicTypeSize(size).environment(\.colorScheme, .light))
+        renderer.scale = scale
+        let picture = try XCTUnwrap(renderer.cgImage)
+        let (columns, rows) = (picture.width, picture.height)
+        let context = try XCTUnwrap(CGContext(data: nil, width: columns, height: rows, bitsPerComponent: 8,
+                                              bytesPerRow: columns, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: columns, height: rows))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: columns, height: rows))
+        let gray = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        // The button: 44 pt, and the header's margin of 20.
+        let end = columns - Int(64 * scale)
+        let ink = (0..<rows).map { row in (0..<end).filter { gray[row * columns + $0] < 128 } }
+        let top = try XCTUnwrap(ink.firstIndex { !$0.isEmpty }, "no title drawn")
+        let line = ink[top...].prefix { !$0.isEmpty }
+        let left = try XCTUnwrap(line.compactMap(\.first).min())
+        let right = try XCTUnwrap(line.compactMap(\.last).max())
+        return CGFloat(right - left + 1) / CGFloat(line.count)
+    }
+
     // MARK: PDF password
 
     /// The meter follows the gate: whatever the gate refuses reads "too

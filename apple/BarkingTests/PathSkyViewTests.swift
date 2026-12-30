@@ -381,13 +381,14 @@ final class PathSkyViewTests: XCTestCase {
 
     /// Waits for a picture; `never` is one that must not be seen meanwhile.
     private func until(_ window: UIWindow, shows answer: ScreenLook.Answer, never: ScreenLook.Answer? = nil,
-                       _ first: UIWindow, _ last: UIWindow, _ failure: String, line: UInt = #line) async throws {
+                       _ first: UIWindow, _ last: UIWindow, _ failure: String,
+                       file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(30)
         while true {
             let now = try look(window, first, last)
             if now.answer == answer { return }
-            if now.answer == never { return XCTFail("\(failure): \(now)", line: line) }
-            if Date() > deadline { return XCTFail("\(failure): \(now)", line: line) }
+            if now.answer == never { return XCTFail("\(failure): \(now)", file: file, line: line) }
+            if Date() > deadline { return XCTFail("\(failure): \(now)", file: file, line: line) }
             try await Task.sleep(for: .seconds(0.02))
         }
     }

@@ -324,7 +324,7 @@ final class UITestSeedTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("BarkingUITests")
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else {
-            throw XCTSkip("UI test sources not readable at \(root.path)")
+            throw SourcesNotRead(message: "UI test sources not readable at \(root.path)")
         }
         return try walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
             .map { ($0.lastPathComponent, try String(contentsOf: $0, encoding: .utf8)) }

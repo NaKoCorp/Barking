@@ -1,6 +1,6 @@
 import XCTest
 
-/// The "Internet relays" list (node transparency spec §7.1) on the fixed
+/// The relays of the Network page (node transparency spec §7.1) on the fixed
 /// relays of `-BarkingUITestNodes`: rows without a percentage, one
 /// VoiceOver element each, the other nodes behind a row, and "Restore the
 /// default nodes" with its confirmation.
@@ -56,12 +56,12 @@ final class NodeListUITests: XCTestCase {
         let app = openNetwork(extra: ["-BarkingUITestSlowSync"])
         let ovh = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "France, OVH SAS")).firstMatch
         XCTAssertTrue(ovh.waitForExistence(timeout: 4), "the known relays wait for the sync")
-        XCTAssertTrue(says(app, "Checking").exists, "the running sync is not shown")
-        XCTAssertFalse(says(app, "No relay yet").exists)
+        XCTAssertTrue(says(app, "Syncing…").exists, "the running sync is not shown")
+        XCTAssertFalse(app.buttons["network.add"].exists)
         let result = app.descendants(matching: .any)["network.result"]
         XCTAssertTrue(result.waitForExistence(timeout: 15), "the failed sync is not said")
-        XCTAssertTrue(result.label.contains("Still unreachable"), result.label)
-        XCTAssertTrue(says(app, "Unreachable").exists)
+        XCTAssertTrue(result.label.hasPrefix("last try"), result.label)
+        XCTAssertTrue(says(app, "No relay answers").exists)
         XCTAssertTrue(ovh.exists, "the relays stay after the sync")
     }
 
@@ -79,7 +79,7 @@ final class NodeListUITests: XCTestCase {
         let name = env["BARKING_NODE_SHOTS_NAME"] ?? "shot"
         let app = openNetwork(language: "fr", extra: size)
         let card = app.buttons["network.others"]
-        XCTAssertTrue(app.staticTexts["Relais Internet"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Relais utilisés · 4"].waitForExistence(timeout: 10))
         var n = 0
         func save() throws {
             n += 1

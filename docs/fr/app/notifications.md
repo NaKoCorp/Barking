@@ -21,7 +21,7 @@ Le détail, pour qui fait tourner un relais de push, se trouve dans [Relais de p
 
 ## Réglages › Notifications
 
-![Réglages › Notifications dans une version sans relais de push : Notifications instantanées grisé, Notifier les invitations et les trois choix d'aperçu](../../assets/screens/fr/notifications-light.png)
+![Réglages › Notifications dans une version sans relais de push : Notifications instantanées grisé, le lien Qui voit quoi, Notifier les invitations et les trois choix d'aperçu](../../assets/screens/fr/notifications-light.png)
 
 - **Notifications instantanées** : activé, un nœud demande au relais de réveiller cet iPhone quand un message arrive. Désactivé, les messages arrivent à l'ouverture de l'app ou lors d'une actualisation d'iOS.
 - **Notifier les invitations** : désactivé, une invitation arrive quand même dans votre liste, sans notification.
@@ -48,7 +48,7 @@ L'app relève les messages :
 - **Le relais de push** (**Relais de réveil** dans l'app) : qu'un nœud demande de réveiller un jeton, quel nœud, quand, et si c'est pour un message ou un accusé de réception. Il voit aussi votre jeton de push une fois qu'il l'a ouvert.
 - **Apple** : que votre iPhone reçoit un push Barking, quand, et si c'est pour un message ou un accusé de réception.
 
-Aucun ne voit l'expéditeur ni le contenu. Sous la carte, **Réveils** montre l'état des réveils, les nœuds qui gardent un abonnement, et l'heure du dernier réveil traité.
+Aucun ne voit l'expéditeur ni le contenu. Sous la carte, **Réveils** montre l'état des réveils, les nœuds qui gardent un abonnement (un nœud qui n'a pas encore confirmé son retrait reste dans la liste jusqu'à l'expiration de l'abonnement ; un nœud que vous avez bloqué n'y est plus, même s'il peut encore garder l'abonnement jusque-là), et l'heure du dernier réveil traité.
 
 > [!IMPORTANT]
 > Un nœud qui coopère avec le relais de push ou avec Apple peut relier une boîte aux lettres à votre iPhone. Désactiver **Notifications instantanées** l'en empêche une fois que les nœuds ont retiré votre abonnement. L'app le retire lors de ses synchronisations suivantes ; un nœud qu'elle ne peut pas joindre peut le garder jusqu'à 9 jours.

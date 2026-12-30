@@ -88,6 +88,20 @@ final class TransparencyModelTests: XCTestCase {
         XCTAssertEqual(c.wakeState, .noRelay)
     }
 
+    /// Nothing is said on or off before it is read, and an iPhone not asked
+    /// yet has refused nothing.
+    func testWakeStateSaysOnlyWhatIsKnown() async {
+        let m = model(FakeDevice(), push: Self.push(.notDetermined))
+        XCTAssertNil(m.wakeState)
+        XCTAssertEqual(m.wakeText, "Unavailable")
+        await m.load()
+        XCTAssertEqual(m.wakeState, .notAsked)
+        XCTAssertEqual(m.wakeText, "Off: Barking has not asked to send notifications yet")
+        let denied = model(FakeDevice(), push: Self.push(.denied))
+        await denied.load()
+        XCTAssertEqual(denied.wakeText, "Off: notifications are not allowed on this iPhone")
+    }
+
     func testWaitingForTokenWhenOnWithoutToken() async {
         let push = Self.push(.authorized)
         let m = model(FakeDevice(), push: push)
@@ -714,16 +728,19 @@ final class TransparencyModelTests: XCTestCase {
     func testABackupNotErasedStillCounts() {
         var status = FakeDevice().backup
         XCTAssertEqual(TransparencyModel.backup(status), .notHeld)
-        status.erase = EraseSummary(reached: 1, expected: 3, done: false)
-        XCTAssertEqual(TransparencyModel.backup(status), .held)
+        for admin in [true, false] {
+            status.isAdmin = admin
+            status.erase = EraseSummary(left: 2, until: 1_800_000_000)
+            XCTAssertEqual(TransparencyModel.backup(status), .erasing, "on every device")
+        }
         status.erase = nil
         status.restorePending = true
         XCTAssertNil(TransparencyModel.backup(status))
         XCTAssertNil(TransparencyModel.backup(nil))
     }
 
-    /// A linked device is told that the backup is off, never that a node
-    /// still holds a copy: it does not say the backup is gone.
+    /// A linked device whose admin runs an earlier version is not told that a
+    /// node still holds a copy: it does not say the backup is gone.
     func testALinkedDeviceDoesNotSayTheBackupIsGone() async {
         let d = FakeDevice()
         d.backup.isAdmin = false

@@ -180,7 +180,8 @@ impl Core {
     /// except the deposited ones still awaiting their verdict within the
     /// nodes' ack grace. A deposited packet is never failed here: only
     /// `confirm_expired` does that; past the grace it leaves the queue
-    /// still `OnNetwork`, without a notice.
+    /// still `OnNetwork`, without a notice. Ends an erase of the backup once
+    /// the nodes dropped the copy (`backup::expire_erase`).
     ///
     /// Does nothing on a core opened for reading (`Core::open_read`): the
     /// sync writing beside it expires them (`pending_outbox`) and reports it.
@@ -255,6 +256,7 @@ impl Core {
                 )?);
             }
             tx.outbox_purge_expired(now)?;
+            super::backup::expire_erase(tx, now)?;
             Ok(failed)
         })?;
         for f in failed {

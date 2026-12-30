@@ -297,6 +297,8 @@ struct SafetyCodeView: View {
             HStack {
                 Rectangle().fill(Color.border).frame(height: 1)
                 Text("fingerprint").font(BarkingFont.mono(.caption2, size: 11)).foregroundStyle(Color.fgSoft)
+                    // Whole at every size: the rules give way.
+                    .fixedSize()
                 Rectangle().fill(Color.border).frame(height: 1)
             }
             FingerprintText(model.contact).frame(maxWidth: .infinity)

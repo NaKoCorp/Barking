@@ -2,7 +2,7 @@
   "version": 3,
   "files": {
     "ART-LICENSE.md": "sha256:b34cffbdd8515fe8f483f01506a552f294d0aaef4e7bdfb3e7bd015a6ef5b7b1",
-    "DESIGN.md": "sha256:6d61dd8c51640d02708be38ecafa438dc957b1b0ece75e08109ab0c836c4ccb2",
+    "DESIGN.md": "sha256:41356c2636936daea959ab38394716621897a0f10e121ccded3f96eb877e852b",
     "art/scenes/contacts-back.json": "sha256:8cbcf498ae4c28781a21890973e41adb9af12510f3ff2b6dd82d5b2ce53dc845",
     "art/scenes/contacts-copy.json": "sha256:dac1f4735871c687a0e21835d41c1c01f30ebb8398c16df9b5b46e951983eaf1",
     "art/scenes/first-key.json": "sha256:b2b3e21c59bfe00024ecad050e586a5ea423705aa0ac08c3e98fb59425ade0b3",

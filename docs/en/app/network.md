@@ -3,22 +3,32 @@ title: Network
 description: The Network tab of the iPhone app, from relay reachability and Sync now to pending packets, relays that do not answer, the backup relay list, adding, sharing, removing and blocking relays.
 ---
 
-The Network tab shows how your messages travel: whether a relay is reachable, what waits to leave this iPhone, and which relays the app uses. Relays keep your sealed messages until your contacts fetch them.
+The Network tab shows how your messages travel: whether the network answers, what waits to leave this iPhone, and which relays the app uses. Relays keep your sealed messages until your contacts fetch them.
 
 > [!WARNING]
 > Barking is a prototype. It has not been externally audited. Relays can see the IP addresses of the clients that connect to them: a relay that holds a conversation's mailbox can link the address that deposits a packet to the address that fetches it. A client keeps asking for each daily mailbox for 10 days. See [Limits](../start/limits.md#what-a-relay-sees).
 
-![The Network tab: Internet unreachable, 4 packets pending, Sync now, and no relay yet with + Add a relay](../../assets/screens/en/network-light.png)
+![The Network tab: a drawing of the iPhone with what waits beside it and lit paths to four relays, The network answers with Sync now, one message waiting for Sam that expires in 5 hours, and the relays in use](../../assets/screens/en/network-light.png)
 
 ## Status and Sync now
 
-The **Internet** card says whether a relay answered at the last sync: **Reachable**, **Unreachable · nothing is lost**, **Not synced yet**, **Checking…** or **Looking for other relays…**, with the time of the last sync.
+A drawing opens the page: your iPhone, up to four of the relays it uses, and a block for each packet that waits, up to fifteen. The paths are lit when the network answered at the last sync, and dim otherwise. The shape of a relay says how reliable it has been, as in the list below. The drawing does not say which relay answered or holds a message: your iPhone does not show what it does not know.
 
-**Sync now** runs a sync at once: it deposits what waits to leave, fetches what waits for you and sends the receipts. The app also syncs on its own while it is open. The lines under the button show what the sync did.
+Under it, a sentence says how the network is, with the time of the last sync:
+
+- **The network answers**, **Not synced yet** or **Syncing…**.
+- **No relay answers**: your messages wait on this iPhone, and Barking tries again on its own while the app is open. The app may say why: see [When no relay answers](#when-no-relay-answers).
+- **Looking for other relays…**: no relay answered, and the app tries those of the [backup relay list](#backup-relay-list).
+- **Could not sync just now**: something on this iPhone stopped the sync, for example its database was busy. This says nothing about the relays. Your messages wait on this iPhone, and Barking tries again on its own while the app is open.
+- **No relay in use**: the app knows some relays, but uses none of them yet. A sync may find one it can use.
+- **No relay**: add one, or restore those that came with the app. Until then, nothing can leave.
+- **Relays unavailable**: the app could not read its list of relays. Try again.
+
+**Sync now** runs a sync at once: it deposits what waits to leave, fetches what waits for you and sends the receipts. The app also syncs on its own while it is open. **Technical details**, at the bottom of the page, has the lines of the last sync run from this page, on opening it or with **Sync now**, and the date of the moderation list.
 
 ## When no relay answers
 
-A message under the **Internet** card says where the problem seems to be. Your messages wait on this iPhone meanwhile.
+A message under **No relay answers** says where the problem seems to be. Your messages wait on this iPhone meanwhile.
 
 | Message | What it means | What to do |
 |---|---|---|
@@ -26,7 +36,7 @@ A message under the **Internet** card says where the problem seems to be. Your m
 | **Check your connection** | Neither a relay nor the site of the [backup relay list](#backup-relay-list) answered. A Wi-Fi network whose sign-in page is still waiting reads this way too. | Check the connection, then tap **Try again**. |
 | **Internet works, but no relay answers…** | The site answered, no relay did. This network may block the relays, or they are down. | Go to another network first, then tap **Sync now**. If that fails, tap **Scan a relay QR code**. |
 
-The last two come from the download of the backup relay list, and stand for 15 minutes. When the iPhone changes network, **Internet works, but no relay answers…** goes away until the next download: the relays may answer there. **Scan a relay QR code** stays. This version never shows them: it downloads no list yet. Without a recent download (the list is turned off, or its site was asked too recently), the card only says **Unreachable · nothing is lost**. The site can also be blocked while your connection works: **Check your connection** is a hint, not a proof.
+The last two come from the download of the backup relay list, and stand for 15 minutes. When the iPhone changes network, **Internet works, but no relay answers…** goes away until the next download: the relays may answer there. **Scan a relay QR code** stays. This version never shows them: it downloads no list yet. Without a recent download (the list is turned off, or its site was asked too recently), the page only says **No relay answers**. The site can also be blocked while your connection works: **Check your connection** is a hint, not a proof.
 
 ### Scan a relay's QR code
 
@@ -42,14 +52,16 @@ The app then asks that relay, syncs, and says what came of it: **This relay answ
 
 ## Pending
 
-The line above **Sync now** (**Nothing pending**, or a number of packets) opens **Pending**: everything still on this iPhone.
+The card under **Sync now** says how many messages wait, and shows the three that expire first: for whom, since when, and the time left. It never shows their text. A line under them counts the packets of the sync. Tap its title to open **Pending**: everything still on this iPhone.
 
 - **Your messages**: each message with its recipient, how long it has waited and when it expires. Swipe one, or tap **Select**, to delete it, or tap **Cancel all** for all of them. Deleting a message here cancels it: your contact will not receive it.
 - **Sync**: receipts for your contacts, copies and updates for your other devices, your card for your contacts. Barking sends them on its own, and they cannot be deleted here.
 
-## Internet relays
+![Pending: a drawing of the iPhone with what waits beside it, one message for Sam with the time it has left, the sync packets, and Cancel all](../../assets/screens/en/pending-light.png)
 
-The list shows the relays in use. Tap one to see who hosts it and how it behaves with this iPhone:
+## Relays in use
+
+The list shows the relays in use, with their reliability, country and latency. Tap one to see who hosts it and how it behaves with this iPhone:
 
 - **Reliability** and **Latency**, measured by your iPhone alone and sent to no one. A relay that fails loses your iPhone's trust and wins it back over time. Your messages are always left with several relays at once.
 - **Origin**: the host and country the relay declares, compared with the app's own list of addresses, without asking anyone.
@@ -60,7 +72,7 @@ Each **What does it mean?** link explains the value next to it.
 
 ### Add a relay
 
-Tap **+ Add a relay**, then fill in the relay's **Identifier** (52 characters) and **Address** (`ip:port`), or tap **Scan a relay QR code** or **Paste a relay link**. Then tap **Add**. The identifier is what `barking-node status` prints on the relay (see [Operate a relay](../server/operate.md)).
+Tap **+ Add a relay** (**Add a relay** when there is none), then fill in the relay's **Identifier** (52 characters) and **Address** (`ip:port`), or tap **Scan a relay QR code** or **Paste a relay link**. Then tap **Add**. The identifier is what `barking-node status` prints on the relay (see [Operate a relay](../server/operate.md)).
 
 Opening a `barking://node#…` link on the iPhone asks **Add this relay?** directly.
 
@@ -86,7 +98,7 @@ When no relay answers, the app tries the relays of a signed list. It usually has
 
 - **Only when no relay answers.** While one answers, the app does not contact the site. It does so only while it is open, and leaving the app stops the search. It downloads the list at most every 6 hours after a valid list, and every 15 minutes after a failure. **Sync now** and **Try again** follow the same delays.
 - **Who sees it.** GitHub, which hosts the site, then sees your IP address and can tell that you use Barking.
-- **The switch.** **Backup relay list**, at the bottom of the tab, is on by default. Off, the app never contacts the site, and the list comes from relays only. Turning it off stops a search under way. It applies to this iPhone, not to your other devices.
+- **The switch.** **Backup relay list**, under the relays, is on by default. Off, the app never contacts the site, and the list comes from relays only. Turning it off stops a search under way. It applies to this iPhone, not to your other devices.
 - **The count.** [Transparency](settings.md#transparency) shows, for each day, how many times the site was contacted.
 
 A relay you blocked, or a relay that came with the app and that you removed, is never contacted this way. The list helps only if a relay it names can be reached: it is of no use on a network that blocks all UDP. See [Security](../security/index.md#the-signed-relay-list).

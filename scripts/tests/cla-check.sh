@@ -88,8 +88,8 @@ run() {
 
 calls() { cat "$d/fix/calls" 2>/dev/null || true; }
 # wrote <pattern>: a write matching the extended regular expression was made.
-wrote() { calls | grep -Eq -- "$1" || { echo "no write matches: $1" >&2; calls >&2; return 1; }; }
-wrote_no() { ! calls | grep -Eq -- "$1" || { echo "unexpected write matches: $1" >&2; calls >&2; return 1; }; }
+wrote() { grep -Eq -- "$1" <<<"$(calls)" || { echo "no write matches: $1" >&2; calls >&2; return 1; }; }
+wrote_no() { ! grep -Eq -- "$1" <<<"$(calls)" || { echo "unexpected write matches: $1" >&2; calls >&2; return 1; }; }
 # The signature list of the last commit to the signature file.
 recorded() {
   calls | grep '^PUT repos/o/r/contents/signatures/cla.json ' | tail -1 \

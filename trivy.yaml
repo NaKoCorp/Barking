@@ -2,7 +2,8 @@
 # dependencies, secrets and misconfigurations; HIGH and CRITICAL fail.
 scan:
   scanners: [vuln, secret, misconfig]
-  skip-dirs: [target, graphify-out, dist, .superpowers, .claude]
+  # scripts/security-check.sh adds every directory git ignores.
+  skip-dirs: [target, dist]
 severity: [HIGH, CRITICAL]
 exit-code: 1
 ignorefile: .trivyignore.yaml

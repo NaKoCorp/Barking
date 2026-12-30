@@ -3,7 +3,6 @@
 "%@ %@: peak %@ MB, %llu ms" = "%@ %@ : pic %@ Mo, %llu ms";
 "%@'s key changed." = "La clé de %@ a changé";
 "%lld of 8 devices" = "%lld appareils sur 8";
-"%lld packets pending" = "%lld paquets en attente";
 "%lld unread" = "%lld non lus";
 "+ Add a relay" = "+ Ajouter un relais";
 "24 words. They alone let you recover your identity on a new phone." = "24 mots. Eux seuls permettent de retrouver ton identité sur un nouveau téléphone.";
@@ -49,7 +48,6 @@
 "Identity" = "Identité";
 "Import a card" = "Importer une carte";
 "Import a card from the clipboard" = "Importer une carte depuis le presse-papiers";
-"Internet relays" = "Relais Internet";
 "Language" = "Langue";
 "Later" = "Plus tard";
 "Light" = "Clair";
@@ -61,7 +59,7 @@
 "Made in France" = "Projet français";
 "Message" = "Message";
 "Messages that get through. Even when the internet doesn't." = "Des messages qui passent. Même quand Internet ne passe plus.";
-"Messages wait and leave as soon as one is." = "Les messages attendent et partent dès qu’il y en a un.";
+"Messages wait here until one answers. They expire after about 7 days." = "Les messages attendent ici qu’un relais réponde. Ils expirent au bout de 7 jours environ.";
 "My code" = "Mon code";
 "My identity" = "Mon identité";
 "NEW_MESSAGE" = "Nouveau message";
@@ -80,7 +78,6 @@
 "Paste a relay link" = "Coller un lien de relais";
 "Paste the 24 words" = "Coller les 24 mots";
 "Prepare my card" = "Préparer ma carte";
-"Reachable" = "Joignable";
 "Read the numbers aloud, in person or on a call you trust. If they match, nobody sits between you." = "Lis les chiffres à voix haute, en personne ou lors d’un appel de confiance. S’ils sont identiques, personne ne s’est glissé entre toi et ce contact.";
 "Recover with 24 words" = "Restaurer avec 24 mots";
 "Recovery phrase not confirmed" = "Phrase de récupération non confirmée";
@@ -326,8 +323,6 @@
 "Opens the 3-word check." = "Ouvre la vérification des 3 mots.";
 "Check three words while you still have your copy." = "Vérifie trois mots tant que tu as ta copie.";
 "Opens the safety code." = "Ouvre le code de sécurité";
-"Unreachable · nothing is lost" = "Injoignable · rien n’est perdu";
-"Checking…" = "Vérification…";
 "Up to date" = "À jour";
 "Still unreachable · nothing waits" = "Toujours injoignable · rien en attente";
 "%lld KB" = "%lld Ko";
@@ -440,7 +435,6 @@
 /* Lot M §6.6, §7.3, §7.4: Pending (the plurals are in the stringsdict) */
 "Select" = "Sélectionner";
 "Done" = "OK";
-"Nothing pending" = "Rien en attente";
 "None of your messages are waiting." = "Aucun de tes messages n’attend.";
 "%lld h" = "%lld h";
 "%lld min" = "%lld min";
@@ -458,7 +452,7 @@
 "Only your messages. Sync packets stay." = "Seulement tes messages. Les paquets de synchronisation restent.";
 "Select all" = "Tout sélectionner";
 "Select messages to delete." = "Sélectionne des messages à supprimer.";
-"Nothing pending. Everything has gone out." = "Rien en attente. Tout est parti.";
+"Nothing pending." = "Rien en attente.";
 
 /* Verify after adding, and the unverified warning in a conversation. */
 "%@ is not verified." = "Le contact %@ n’est pas vérifié";
@@ -492,6 +486,7 @@
 "Waiting for Apple's token" = "En attente du jeton d’Apple";
 "Off: instant notifications are turned off" = "Désactivé : les notifications instantanées sont désactivées";
 "Off: notifications are not allowed on this iPhone" = "Désactivé : les notifications ne sont pas autorisées sur cet iPhone";
+"Off: Barking has not asked to send notifications yet" = "Désactivé : Barking n’a pas encore demandé à envoyer des notifications";
 "Off: no wake-up relay in this build" = "Désactivé : aucun relais de réveil dans cette version";
 "messages" = "messages";
 "receipts" = "accusés";
@@ -646,6 +641,8 @@
 "The service that rings your iPhone when a message is waiting for you. “Reached” means this relay manages to alert it." = "Le service qui fait sonner ton iPhone quand un message t’attend. « Joint » veut dire que ce relais arrive à le prévenir.";
 "This relay checks that service by itself every few minutes and has not been able to tell yet." = "Ce relais vérifie lui-même ce service toutes les quelques minutes et n’a pas encore pu le dire.";
 "This relay will alert you as soon as a message reaches you there." = "Ce relais te préviendra dès qu’un message t’arrive chez lui.";
+"It has not confirmed yet that it dropped some older subscriptions. They stay counted here until it does, or until they expire." = "Il n’a pas encore confirmé avoir retiré d’anciens abonnements. Ils restent comptés ici jusque-là, ou jusqu’à leur expiration.";
+"Barking no longer relies on this relay to alert you. It has not confirmed yet that it dropped your subscriptions: Barking asks it again at each sync, and they expire by themselves within 9 days." = "Barking ne compte plus sur ce relais pour te prévenir. Il n’a pas encore confirmé avoir retiré tes abonnements : Barking le lui redemande à chaque synchronisation, et ils expirent d’eux-mêmes en 9 jours au plus.";
 "This node is no longer in the list." = "Ce nœud n’est plus dans la liste.";
 "Block this node?" = "Bloquer ce nœud ?";
 "Remove this node?" = "Retirer ce nœud ?";
@@ -933,7 +930,9 @@
 "If you change phones without a backup, your contacts can still reach you: their messages arrive as rescue copies. Whoever has your phrase can read these copies." = "Si tu changes de téléphone sans sauvegarde, tes contacts peuvent encore te joindre : leurs messages t’arrivent en copie de secours. Qui a ta phrase peut lire ces copies.";
 "Too large" = "Trop volumineuse";
 "Your contact list is over 1 MB and can’t be backed up." = "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.";
-"Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write." = "Désactivée. Aucun nœud n’a pu être joint : ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.";
+"Being erased" = "En cours d’effacement";
+"A node that never answers cannot confirm. It drops its copy by itself, on %@ at the latest." = "Un nœud qui ne répond jamais ne peut pas confirmer. Il supprime sa copie de lui-même, le %@ au plus tard.";
+"The app tries again by itself while it is open on the iPhone that holds your phrase." = "L’app réessaie d’elle-même quand elle est ouverte sur l’iPhone qui détient ta phrase.";
 "Retry erasing" = "Réessayer l’effacement";
 
 /* My code: the identity is sealed and its key is gone (the 24 words seal it again). */
@@ -1340,6 +1339,7 @@
 "Instant notifications are turned off." = "Les notifications instantanées sont désactivées.";
 "As long as a node keeps your subscription, it can still ask for a wake-up." = "Tant qu’un nœud garde ton abonnement, il peut encore demander un réveil.";
 "Notifications are not allowed on this iPhone." = "Les notifications ne sont pas autorisées sur cet iPhone.";
+"Barking has not asked to send notifications yet." = "Barking n’a pas encore demandé à envoyer des notifications.";
 "This build of the app has no wake-up relay." = "Cette version de l’app n’a pas de relais de réveil.";
 "This setting could not be read. If it is on, here is what applies." = "Ce réglage n’a pas pu être lu. S’il est activé, voici ce qui s’applique.";
 "Reading your settings…" = "Lecture de tes réglages…";
@@ -1374,6 +1374,8 @@
 "A sealed token, if there is one: 9 days at most after your iPhone last left it." = "Un jeton scellé, s’il y en a un : 9 jours au plus après le dernier dépôt par ton iPhone.";
 "Contacts backup: an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "The contacts backup: 90 days after the last write." = "La sauvegarde des contacts : 90 jours après la dernière écriture.";
+"Contacts backup: being erased. A node that has not confirmed may still hold it. They see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : en cours d’effacement. Un nœud qui n’a pas confirmé peut encore la garder. Ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
+"The contacts backup being erased: 90 days at most after the last write." = "La sauvegarde des contacts en cours d’effacement : 90 jours au plus après la dernière écriture.";
 "Contacts backup: its state is unavailable. If there is one, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : son état est indisponible. S’il y en a une, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "Contacts backup: managed from the device that holds your phrase. If a node keeps a copy, they see an encrypted block of rounded size, the time of each write, the IP address of whoever writes, and that the writes come from one person." = "Sauvegarde des contacts : gérée depuis l’appareil qui détient ta phrase. Si un nœud en garde une copie, ils voient un bloc chiffré de taille arrondie, l’heure de chaque écriture, l’adresse IP de qui écrit, et que les écritures viennent d’une même personne.";
 "A contacts backup, if there is one: 90 days after the last write." = "Une sauvegarde des contacts, s’il y en a une : 90 jours après la dernière écriture.";
@@ -1391,11 +1393,54 @@
 "Check your connection" = "Vérifie ta connexion";
 "Internet works, but no relay answers. This network may block them, or they are down. Try another network first." = "Internet fonctionne, mais aucun relais ne répond. Ce réseau les bloque peut-être, ou ils sont en panne. Essaie d’abord un autre réseau.";
 "Syncs again" = "Relance une synchronisation";
+"Checking…" = "Vérification…";
 "This relay answers" = "Ce relais répond";
 "This relay does not answer" = "Ce relais ne répond pas";
 "Relay added. No relay answers for now, check your connection." = "Relais ajouté. Aucun relais ne répond pour l’instant, vérifie ta connexion.";
-"No relay yet." = "Aucun relais pour l’instant.";
 
 /* Network: the signed relay list, downloaded from its site when no relay answers. */
 "Backup relay list" = "Liste de secours";
 "When no relay answers, Barking downloads a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell you use Barking. Off, the list comes from relays only." = "Quand aucun relais ne répond, Barking télécharge une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors ton adresse IP et peut en déduire que tu utilises Barking. Désactivée, la liste ne vient que des relais.";
+
+/* The network: its state, what waits, its relays. */
+"The network answers" = "Le réseau répond";
+"No relay answers" = "Aucun relais ne répond";
+"Syncing…" = "Synchronisation…";
+"No relay" = "Aucun relais";
+"No relay in use" = "Aucun relais utilisé";
+"Relays unavailable" = "Relais indisponibles";
+"last try %@" = "dernier essai %@";
+"Your messages wait here. Barking tries again on its own while the app is open." = "Tes messages attendent ici. Barking réessaie seul tant que l’app est ouverte.";
+"Could not sync just now" = "Synchro impossible pour l’instant";
+"Could not sync just now." = "Synchro impossible pour l’instant.";
+"Something on this iPhone stopped the sync. Your messages wait here. Barking tries again on its own while the app is open." = "Quelque chose sur cet iPhone a arrêté la synchro. Tes messages attendent ici. Barking réessaie seul tant que l’app est ouverte.";
+"Something on this iPhone stopped the sync. Barking tries again on its own while the app is open." = "Quelque chose sur cet iPhone a arrêté la synchro. Barking réessaie seul tant que l’app est ouverte.";
+"The last sync was stopped on this iPhone." = "La dernière synchro a été arrêtée sur cet iPhone.";
+"Barking needs at least one relay to send and receive. Until then, your messages stay on this iPhone." = "Barking a besoin d’au moins un relais pour envoyer et recevoir. D’ici là, tes messages restent sur cet iPhone.";
+"See all ›" = "Tout voir ›";
+"Opens what waits." = "Ouvre ce qui attend.";
+"Nothing waits on this iPhone" = "Rien n’attend sur cet iPhone";
+"What waits could not be read" = "Impossible de lire ce qui attend";
+"This may have changed: the last read failed." = "Cela a pu changer : la dernière lecture a échoué.";
+"Reading what waits…" = "Lecture de ce qui attend…";
+"waiting for %@" = "attend depuis %@";
+"expired" = "expiré";
+"Relays in use · %lld" = "Relais utilisés · %lld";
+"Technical details" = "Détails techniques";
+"Expanded" = "Déplié";
+"Collapsed" = "Replié";
+"waiting" = "en attente";
+"Your iPhone, without a relay." = "Ton iPhone, sans relais.";
+"Your iPhone and a relay it does not use." = "Ton iPhone et un relais qu’il n’utilise pas.";
+"This relay did not answer just now." = "Ce relais n’a pas répondu à l’instant.";
+"Your iPhone. Its relays could not be read yet." = "Ton iPhone. Ses relais n’ont pas encore pu être lus.";
+"The network answered at the last sync." = "Le réseau a répondu à la dernière synchro.";
+"The network did not answer at the last sync." = "Le réseau n’a pas répondu à la dernière synchro.";
+"Not synced yet." = "Pas encore synchronisé.";
+"A sync is running." = "Une synchro est en cours.";
+"Nothing waits." = "Rien n’attend.";
+"latency not measured yet" = "latence pas encore mesurée";
+"New relay" = "Nouveau relais";
+"Good reliability" = "Bonne fiabilité";
+"Fair reliability" = "Fiabilité moyenne";
+"Weak reliability" = "Fiabilité fragile";

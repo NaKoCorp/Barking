@@ -266,6 +266,13 @@ final class ChatsModelTests: XCTestCase {
         _ = await core.sync(reason: .pull)
         await m.reload()
         XCTAssertTrue(m.offline)
+        XCTAssertFalse(m.syncFailedHere)
+        // Stopped on this iPhone: the banner does not blame the relays.
+        d.syncError = BarkingError.Storage(detail: "locked")
+        _ = await core.sync(reason: .pull)
+        await m.reload()
+        XCTAssertFalse(m.offline)
+        XCTAssertTrue(m.syncFailedHere)
     }
 
     /// UI review U-20/U-22: the second line is the last message, else the

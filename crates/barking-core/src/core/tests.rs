@@ -14897,6 +14897,82 @@ fn deposited_then_expired_message_stays_eligible_within_the_ack_window() {
     assert_eq!(p.a.store.rescue_send(bob).unwrap(), Some((at, 1)));
 }
 
+/// Alice's text "lost" to Bob, its own packet confirmed lost, then its
+/// rescue copy deposited: the copy's packets, and the message's own expiry
+/// passed. The automatic resends are used up.
+fn deposited_rescue(p: &mut Pair) -> Vec<Packet> {
+    let sent = deposited_text(p, "lost", NOW);
+    cap_auto_resends(&p.a);
+    let at = NOW + RESCUE_AFTER_SECS;
+    assert_eq!(p.a.send_rescues(at, &mut p.rng).unwrap(), 1);
+    let copy = queued_rescues(&p.a);
+    assert_eq!(copy.len(), 3);
+    for packet in &copy {
+        p.a.record_deposit(packet.id, NODE, at + 1).unwrap();
+    }
+    let own = u64::from(sent.expires_at) + 1;
+    p.a.expire_due(own).unwrap();
+    assert!(p.a.confirm_expired(sent.id, own).unwrap());
+    let bob = p.b.fingerprint();
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    p.a.take_failed_notices();
+    copy
+}
+
+#[test]
+fn deposited_rescue_waits_for_its_verdict_past_expiry() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let copy = deposited_rescue(&mut p);
+    let after = copy.iter().map(|c| u64::from(c.expires_at)).max().unwrap() + 1;
+    // Every read and every sync expires the due packets first.
+    p.a.expire_due(after).unwrap();
+    let mut awaiting: Vec<PacketId> =
+        p.a.awaiting_verdict(after)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+    awaiting.sort_by_key(|id| id.0);
+    let mut expected: Vec<PacketId> = copy.iter().map(|c| c.id).collect();
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(awaiting, expected);
+    // Never deposited again meanwhile.
+    assert!(p.a.pending_outbox(after).unwrap().is_empty());
+    for packet in &copy {
+        assert!(p.a.confirm_expired(packet.id, after).unwrap());
+    }
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::NotDelivered);
+    let row = row_of(&p.a, &bob, "lost");
+    assert_eq!(p.a.take_failed_notices(), vec![(bob, row)]);
+    assert_eq!(
+        p.a.retry_message(row, after, NetKind::Wifi, &mut p.rng)
+            .unwrap()
+            .len(),
+        1,
+        "Retry works"
+    );
+}
+
+/// As a message whose verdict never came stays `OnNetwork`
+/// (`verdict_never_given_ends_past_the_ack_grace_on_the_network`), one
+/// whose rescue copy had none stays `Rescued`: the clock alone proves no loss.
+#[test]
+fn rescue_verdict_never_given_ends_past_the_ack_grace_rescued() {
+    let mut p = rescue_pair();
+    let bob = p.b.fingerprint();
+    let copy = deposited_rescue(&mut p);
+    let last = u64::from(copy[0].expires_at) + ACK_GRACE_SECS;
+    p.a.expire_due(last).unwrap();
+    assert_eq!(p.a.awaiting_verdict(last).unwrap().len(), 3);
+    p.a.expire_due(last + 1).unwrap();
+    assert!(p.a.awaiting_verdict(last + 1).unwrap().is_empty());
+    assert!(queued_rescues(&p.a).is_empty(), "dropped from the queue");
+    assert!(!p.a.confirm_expired(copy[2].id, last + 1).unwrap());
+    assert_eq!(status_of(&p.a, &bob, "lost"), MessageStatus::Rescued);
+    assert!(p.a.take_failed_notices().is_empty());
+}
+
 #[test]
 fn no_rescue_without_ever_acked() {
     let mut p = rescue_pair();
@@ -17543,62 +17619,6 @@ fn restore_with_backup_full_scenario() {
     assert_eq!(status_of(&w.a, &bob, "lost"), MessageStatus::Received);
 }
 
-/// R57: an erase counts as done only once every node of the last write
-/// took the deletion; until then the core remembers it (across launches)
-/// and a retry adds the nodes it reaches.
-#[test]
-fn erase_is_done_only_when_every_writer_took_it() {
-    let mut w = backup_world();
-    w.a.enable_backup(NOW, &mut w.rng).unwrap();
-    write_backup(&mut w.a, NOW, &mut w.rng);
-    assert_eq!(w.a.backup_status().unwrap().erase, None);
-    w.a.erase_backup(NOW + 1, &mut w.rng).unwrap();
-    let got =
-        w.a.record_erase(vec!["node0".into(), "node1".into(), "elsewhere".into()])
-            .unwrap();
-    assert_eq!(
-        got,
-        backup::EraseProgress {
-            reached: 2,
-            expected: 5,
-            done: false
-        }
-    );
-    assert_eq!(w.a.backup_status().unwrap().erase, Some(got));
-    // The retry sends a new deletion, to the same 5, and adds the 3 left.
-    w.a.erase_backup(NOW + 2, &mut w.rng).unwrap();
-    let got =
-        w.a.record_erase(vec!["node2".into(), "node3".into(), "node4".into()])
-            .unwrap();
-    assert_eq!(
-        got,
-        backup::EraseProgress {
-            reached: 5,
-            expected: 5,
-            done: true
-        }
-    );
-    assert_eq!(w.a.backup_status().unwrap().erase, None);
-}
-
-/// R57: a backup never written has no node to wait for: any node taking
-/// the deletion ends it. Turning the backup on again forgets a pending
-/// erase (the new write goes above the deletion).
-#[test]
-fn erase_without_a_write_and_enable_after_a_partial_erase() {
-    let mut w = backup_world();
-    w.a.enable_backup(NOW, &mut w.rng).unwrap();
-    w.a.erase_backup(NOW + 1, &mut w.rng).unwrap();
-    let got = w.a.record_erase(vec!["n".into()]).unwrap();
-    assert_eq!((got.reached, got.expected, got.done), (1, 1, true));
-    w.a.enable_backup(NOW + 2, &mut w.rng).unwrap();
-    write_backup(&mut w.a, NOW + 2, &mut w.rng);
-    w.a.erase_backup(NOW + 3, &mut w.rng).unwrap();
-    assert!(!w.a.record_erase(vec!["node0".into()]).unwrap().done);
-    w.a.enable_backup(NOW + 4, &mut w.rng).unwrap();
-    assert_eq!(w.a.backup_status().unwrap().erase, None);
-}
-
 #[test]
 fn erase_backup_returns_delete_and_syncs() {
     use ed25519_dalek::{Signature, VerifyingKey};
@@ -17618,11 +17638,12 @@ fn erase_backup_returns_delete_and_syncs() {
             &Signature::from_bytes(&del.sig),
         )
         .unwrap();
-    // Off, forgotten, logged, and told to the tablet.
+    // Off, logged, and told to the tablet, with the nodes that still hold
+    // the backup and the date of its last write.
     let status = a.backup_status().unwrap();
     assert!(!status.enabled);
-    assert_eq!(status.last_written, None);
-    assert_eq!(status.nodes, Vec::<String>::new());
+    assert_eq!(status.last_written, Some(NOW));
+    assert_eq!(status.nodes, five_nodes());
     assert_eq!(a.backup_due(NOW + 2 * BACKUP_REFRESH_SECS).unwrap(), None);
     assert!(
         a.transparency_log(100)
@@ -23181,6 +23202,8 @@ fn refused_invites_are_purged_after_the_resend_horizon() {
 mod transparency;
 
 mod attachments;
+
+mod erase;
 
 mod share_queue;
 

@@ -20,7 +20,7 @@ Barking is an open-source messenger with end-to-end encryption that does not dep
 
 - **Not audited.** No external security audit has taken place. The code is public and reviewable.
 - **Not anonymous towards relays.** A relay sees the IP address you connect from and the mailboxes you ask it for. Hiding client addresses (Tor or a mixnet) is on the roadmap, not in the code. See [Limits](limits.md).
-- **No group conversations and no attachments.** Barking handles conversations between two people.
+- **No group conversations.** Barking handles conversations between two people.
 - **No Android app.** The iPhone app has not shipped on the App Store yet: you can build it from source. See [Install](install.md#iphone-app).
 
 ## What it is made of

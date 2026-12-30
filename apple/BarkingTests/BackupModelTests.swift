@@ -85,9 +85,9 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .off)
     }
 
-    /// R48: `erase_backup` returned 0 nodes. The backup is off here, the
-    /// screen says it stays on the network, and no failure banner shows.
-    func testEraseReachingZeroNodesSaysItStaysOnTheNetwork() async {
+    /// R48: no node took the deletion. The backup is off here, the screen
+    /// says it is being erased, and no failure banner shows.
+    func testEraseReachingZeroNodesSaysItIsBeingErased() async {
         let d = FakeDevice()
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
         d.eraseNodes = 0
@@ -96,13 +96,13 @@ final class BackupModelTests: XCTestCase {
         await m.requestErase()
         await m.confirmErase()
         XCTAssertEqual(m.phase, .off)
-        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertEqual(m.pendingErase?.left, 5)
         XCTAssertFalse(m.failed)
     }
 
     /// R48: `erase_backup` threw `Network` after turning the backup off:
     /// the same state, not the failure banner.
-    func testEraseThrowingNetworkSaysItStaysOnTheNetwork() async {
+    func testEraseThrowingNetworkSaysItIsBeingErased() async {
         let d = FakeDevice()
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
         d.backupError = BarkingError.Network(detail: "no node took the deletion")
@@ -111,12 +111,12 @@ final class BackupModelTests: XCTestCase {
         await m.requestErase()
         await m.confirmErase()
         XCTAssertEqual(m.phase, .off)
-        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertEqual(m.pendingErase?.left, 5)
         XCTAssertFalse(m.failed)
     }
 
     /// R48: "Retry erasing" asks the owner (refused: nothing sent), then
-    /// sends a new deletion with no second confirmation; reaching nodes
+    /// sends the deletion again with no second confirmation; reaching nodes
     /// clears the state.
     func testRetryErasingAsksOwnerThenErasesAgain() async {
         let d = FakeDevice()
@@ -127,20 +127,19 @@ final class BackupModelTests: XCTestCase {
         await m.load()
         await m.requestErase()
         await m.confirmErase()
-        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertEqual(m.pendingErase?.left, 5)
         XCTAssertEqual(d.eraseDeadlines.count, 1)
 
         owner.allow = false
         await m.retryErase()
         XCTAssertEqual(d.eraseDeadlines.count, 1, "refused: no new deletion")
-        XCTAssertTrue(m.eraseUndelivered)
+        XCTAssertEqual(m.pendingErase?.left, 5)
 
         owner.allow = true
         d.eraseNodes = 5
         await m.retryErase()
         XCTAssertEqual(d.eraseDeadlines, [Budget.appSyncMs, Budget.appSyncMs])
         XCTAssertFalse(m.confirmingErase, "no second confirmation")
-        XCTAssertFalse(m.eraseUndelivered)
         XCTAssertNil(m.pendingErase)
         XCTAssertFalse(m.failed)
 
@@ -149,10 +148,10 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(d.eraseDeadlines.count, 2)
     }
 
-    /// R57: an erase that reached 3 of the last write's 5 nodes is not
-    /// done: "Erased on 3 of 5 nodes" with "Retry erasing", kept by the core
-    /// (a reload still shows it); the retry adds the nodes it reaches.
-    func testPartialEraseSaysHowManyNodesAndRetries() async throws {
+    /// R57: an erase that reached 3 of the last write's 5 nodes is not done:
+    /// "Being erased: 2 nodes left" with "Retry erasing", kept by the core (a
+    /// reload still shows it); the retry adds the nodes it reaches.
+    func testPartialEraseSaysHowManyNodesAreLeftAndRetries() async throws {
         let d = FakeDevice()
         d.backup = status(enabled: true, written: 1_794_990_000, nodes: 5)
         d.eraseNodes = 3
@@ -161,24 +160,60 @@ final class BackupModelTests: XCTestCase {
         await m.requestErase()
         await m.confirmErase()
         XCTAssertEqual(m.phase, .off)
-        XCTAssertFalse(m.eraseUndelivered)
-        XCTAssertEqual(m.erasePartial, EraseSummary(reached: 3, expected: 5, done: false))
+        XCTAssertEqual(m.pendingErase, EraseSummary(left: 2, until: 1_794_990_000 + 90 * 86_400))
         XCTAssertFalse(m.failed)
         // Another launch: the core still tells.
         let again = model(d, OwnerStub(allow: true))
         await again.load()
-        XCTAssertEqual(again.erasePartial?.reached, 3)
-        let bundle = try french()
-        let partial = EraseSummary(reached: 3, expected: 5, done: false)
-        XCTAssertEqual(BackupModel.erasePartialLine(partial, bundle: bundle, locale: fr), "Effacée sur 3 nœuds sur 5")
-        XCTAssertEqual(BackupModel.erasePartialLine(EraseSummary(reached: 1, expected: 5, done: false),
-                                                    bundle: bundle, locale: fr), "Effacée sur 1 nœud sur 5")
-        XCTAssertEqual(BackupModel.erasePartialLine(partial, locale: Locale(identifier: "en_US")),
-                       "Erased on 3 of 5 nodes")
+        XCTAssertEqual(again.pendingErase?.left, 2)
         d.eraseNodes = 2
         await m.retryErase()
         XCTAssertNil(m.pendingErase, "the 2 left took it: done")
         XCTAssertEqual(d.eraseDeadlines.count, 2)
+    }
+
+    /// A linked device says the same, and has nothing to press: neither "Off"
+    /// nor the date of a backup that is no longer kept.
+    func testALinkedDeviceSaysItIsBeingErased() async {
+        let d = FakeDevice()
+        d.backup = status(admin: false, written: 1_794_990_000, nodes: 3)
+        d.backup.erase = EraseSummary(left: 3, until: 1_802_766_000)
+        let owner = OwnerStub(allow: true)
+        let m = model(d, owner)
+        await m.load()
+        XCTAssertEqual(m.phase, .linked)
+        XCTAssertEqual(m.pendingErase?.left, 3)
+        await m.retryErase()
+        XCTAssertEqual(owner.asked, 0)
+        XCTAssertEqual(d.eraseDeadlines, [])
+    }
+
+    /// How many nodes are left, what becomes of one that never answers, and
+    /// the Settings row, in amber: waiting, never "Off".
+    func testTheTextsOfAnErase() throws {
+        let bundle = try french(), en = Locale(identifier: "en_US")
+        let erase = { (left: UInt32) in EraseSummary(left: left, until: 1_802_766_000) }
+        XCTAssertEqual(BackupModel.erasingLine(erase(3), locale: en), "Being erased: 3 nodes left")
+        XCTAssertEqual(BackupModel.erasingLine(erase(1), locale: en), "Being erased: 1 node left")
+        XCTAssertEqual(BackupModel.erasingLine(erase(0), locale: en), "Being erased")
+        XCTAssertEqual(BackupModel.erasingLine(erase(3), bundle: bundle, locale: fr),
+                       "En cours d’effacement\u{00A0}: il reste 3 nœuds")
+        XCTAssertEqual(BackupModel.erasingLine(erase(1), bundle: bundle, locale: fr),
+                       "En cours d’effacement\u{00A0}: il reste 1 nœud")
+        XCTAssertEqual(BackupModel.erasingLine(erase(0), bundle: bundle, locale: fr), "En cours d’effacement")
+        let day = Date(timeIntervalSince1970: 1_802_766_000)
+        XCTAssertEqual(BackupModel.erasingNote(erase(3), locale: en),
+                       "A node that never answers cannot confirm. It drops its copy by itself, on \(day.formatted(Date.FormatStyle(locale: en).day().month(.wide))) at the latest.")
+        XCTAssertEqual(BackupModel.erasingNote(erase(3), bundle: bundle, locale: fr),
+                       "Un nœud qui ne répond jamais ne peut pas confirmer. Il supprime sa copie de lui-même, le \(day.formatted(Date.FormatStyle(locale: fr).day().month(.wide))) au plus tard.")
+        for admin in [true, false] {
+            var s = status(admin: admin, written: 1_794_990_000, nodes: 3)
+            XCTAssertFalse(BackupModel.subtitleWarns(s))
+            s.erase = erase(3)
+            XCTAssertEqual(BackupModel.subtitle(s, now: now, locale: en), "Being erased")
+            XCTAssertEqual(BackupModel.subtitle(s, now: now, bundle: bundle, locale: fr), "En cours d’effacement")
+            XCTAssertTrue(BackupModel.subtitleWarns(s))
+        }
     }
 
     /// R49: too large to write. The row says so in the warn tint, never
@@ -201,8 +236,6 @@ final class BackupModelTests: XCTestCase {
         XCTAssertEqual(strings["Your contact list is over 1 MB and can’t be backed up."],
                        "Ta liste de contacts dépasse 1 Mo et ne peut pas être sauvegardée.")
         XCTAssertEqual(strings["Retry erasing"], "Réessayer l’effacement")
-        XCTAssertEqual(strings["Turned off. No node could be reached, so your backup stays on the network until it expires, 90 days after the last write."],
-                       "Désactivée. Aucun nœud n’a pu être joint\u{00A0}: ta sauvegarde reste sur le réseau jusqu’à son expiration, 90 jours après la dernière écriture.")
     }
 
     /// A status read that fails before any is known: the screen offers a retry.
