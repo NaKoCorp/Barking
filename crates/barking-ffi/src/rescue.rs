@@ -9,11 +9,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use barking_core::Core;
-use barking_net::list_fetch::{HttpsListTransport, ListTransport, SignerUrls, signer_urls};
+use barking_net::list_fetch::{HttpsListTransport, ListTransport, SignerUrls, signers_for};
 use barking_net::relay_lists::ListStore;
 use barking_net::rescue::{self, RESCUE_DEADLINE, RescueOutcome};
 use barking_net::{Dialer, QuicDialer};
-use barking_proto::relay_list::signer_keys;
 use ed25519_dalek::VerifyingKey;
 use tokio::sync::{Semaphore, watch};
 
@@ -175,13 +174,13 @@ impl Device {
         deadline_ms: u64,
     ) -> Result<RescueResult, BarkingError> {
         guard(|| {
-            let signers = signer_urls();
+            let (signers, keys) = signers_for(self.allow_private());
             let urls = signers.iter().flat_map(|s| s.urls.clone()).collect();
             self.rescue_with(
                 &QuicDialer,
                 &HttpsListTransport::new(urls),
                 &signers,
-                &signer_keys(),
+                &keys,
                 manual,
                 Duration::from_millis(deadline_ms),
             )

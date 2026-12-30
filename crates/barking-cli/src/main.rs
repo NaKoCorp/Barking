@@ -29,9 +29,8 @@ use barking_core::{
     MAX_ARCHIVE_BYTES, MAX_LINK_BUNDLE_BYTES, MAX_LINK_FILE_BYTES, ReceiveOutcome,
 };
 use barking_net::SyncReport;
-use barking_net::list_fetch::{HttpsListTransport, ListTransport, signer_urls};
+use barking_net::list_fetch::{HttpsListTransport, ListTransport, signers_for};
 use barking_proto::NodeId;
-use barking_proto::relay_list::signer_keys;
 use clap::{Parser, Subcommand};
 use zeroize::Zeroizing;
 
@@ -699,12 +698,12 @@ fn run(cli: Cli) -> CliResult<()> {
 fn sync(home: &Path, web: bool) -> CliResult<()> {
     let mut core = nodes::open(home)?;
     before_sync(&mut core, now());
-    let signers = signer_urls();
+    let (signers, keys) = signers_for(nodes::allow_private());
     let urls = signers.iter().flat_map(|s| s.urls.clone()).collect();
     let lists = rescue::Lists {
         transport: &HttpsListTransport::new(urls),
         signers: &signers,
-        keys: &signer_keys(),
+        keys: &keys,
         web,
     };
     let report = sync_rounds(&mut core, nodes::allow_private(), &lists)?;

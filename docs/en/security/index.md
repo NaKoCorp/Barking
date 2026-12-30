@@ -62,9 +62,6 @@ The relay software (`barking-node`) never writes an IP address to its logs. Some
 
 When none of the relays a client knows answers, it needs others to try. It takes them from a signed list: 1 to 32 relays, each with its identifier and its address, signed with Ed25519 by a signer whose key is built into Barking. A list is valid for 90 days at most.
 
-> [!NOTE]
-> The table of signers is still empty in this version (`SIGNERS` in `crates/barking-proto/src/relay_list.rs`): clients and relays ask for no list and contact no site for one. What follows starts with the version that carries a signer.
-
 - **Relays carry the list.** They download it, check it and serve it. After a sync, a client asks three relays at most, at random, for a newer one, about once a day. It checks the signature, the dates and the number itself: a relay cannot alter or make up a list. It can only withhold it, or serve an old one that is still valid.
 - **The site is contacted only when no relay answers.** The client first tries the relays of the list it holds. If they are silent too, it downloads the list from `www.nakocorp.com`: at most every 6 hours after a valid list, and every 15 minutes after a failure. The iPhone app does so only while it is open, and stops when you leave it; the command-line client only during `barking sync`.
 - **Who sees your IP address.** GitHub, which hosts the site, sees it and can tell that you use Barking. The request says only `Barking`, without identifier, version or cookie, and follows no redirect. Your network and your DNS resolver can see that the device looks for `www.nakocorp.com`. The relays of the list that the client tries see your IP address, as any relay does.

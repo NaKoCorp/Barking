@@ -213,6 +213,7 @@
 "That several mailboxes belong to one person." = "That several mailboxes belong to one person.";
 "That a first message waits for you, if they hold your card." = "That a first message waits for you, if they hold your card.";
 "Limit: a relay run by someone else may keep more." = "Limit: a relay run by someone else may keep more.";
+"If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address." = "If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content.";
 "Who sees what ›" = "Who sees what ›";
 

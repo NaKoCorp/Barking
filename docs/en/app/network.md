@@ -93,9 +93,6 @@ Both ask first, and warn you if few usable relays would be left. **Other known n
 
 When no relay answers, the app tries the relays of a signed list. It usually has one already: relays pass it on after a sync. If none of its relays answers, the app downloads the list from www.nakocorp.com, tries the relays it names, then syncs again if one answered.
 
-> [!NOTE]
-> This version trusts no signer yet, so it asks for no list and never contacts the site. All of this starts with the version that carries the key of a signer.
-
 - **Only when no relay answers.** While one answers, the app does not contact the site. It does so only while it is open, and leaving the app stops the search. It downloads the list at most every 6 hours after a valid list, and every 15 minutes after a failure. **Sync now** and **Try again** follow the same delays.
 - **Who sees it.** GitHub, which hosts the site, then sees your IP address and can tell that you use Barking.
 - **The switch.** **Backup relay list**, under the relays, is on by default. Off, the app never contacts the site, and the list comes from relays only. Turning it off stops a search under way. It applies to this iPhone, not to your other devices.

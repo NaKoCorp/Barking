@@ -62,9 +62,6 @@ Le logiciel relais (`barking-node`) n'écrit jamais d'adresse IP dans ses journa
 
 Quand aucun des relais qu'un client connaît ne répond, il lui en faut d'autres à essayer. Il les prend dans une liste signée : 1 à 32 relais, chacun avec son identifiant et son adresse, signée en Ed25519 par un signataire dont la clé est intégrée à Barking. Une liste est valide 90 jours au plus.
 
-> [!NOTE]
-> La table des signataires est encore vide dans cette version (`SIGNERS` dans `crates/barking-proto/src/relay_list.rs`) : clients et relais ne demandent aucune liste et ne contactent aucun site pour en obtenir une. Ce qui suit commence avec la version qui contient un signataire.
-
 - **Les relais transmettent la liste.** Ils la téléchargent, la vérifient et la servent. Après une synchronisation, un client en demande une plus récente à trois relais au plus, tirés au hasard, environ une fois par jour. Il vérifie lui-même la signature, les dates et le numéro : un relais ne peut ni modifier ni inventer une liste. Il peut seulement la taire, ou en servir une ancienne encore valide.
 - **Le site n'est contacté que si aucun relais ne répond.** Le client essaie d'abord les relais de la liste qu'il détient. S'ils se taisent aussi, il télécharge la liste sur `www.nakocorp.com` : au plus toutes les 6 heures après une liste valide, et toutes les 15 minutes après un échec. L'app iPhone ne le fait que lorsqu'elle est ouverte, et s'arrête quand vous la quittez ; le client en ligne de commande que pendant `barking sync`.
 - **Qui voit votre adresse IP.** GitHub, qui héberge le site, la voit et peut en déduire que vous utilisez Barking. La requête dit seulement `Barking`, sans identifiant, ni version, ni cookie, et ne suit aucune redirection. Votre réseau et votre résolveur DNS peuvent voir que l'appareil cherche `www.nakocorp.com`. Les relais de la liste que le client essaie voient votre adresse IP, comme tout relais.

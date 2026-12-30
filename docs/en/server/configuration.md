@@ -213,9 +213,6 @@ bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
 
 The signed relay lists: relays that a client tries when none of those it knows answers. The node downloads the lists, checks them and serves them to the clients. It does not use them itself: its own entry points stay the built-in list and `[dht] bootstrap`. See [Security](../security/index.md#the-signed-relay-list).
 
-> [!NOTE]
-> This version trusts no signer yet, so the node downloads nothing and serves no list, whatever this section says. It starts with the version that carries the key of a signer.
-
 ### `urls`
 
 Where the lists are downloaded, over HTTPS only. Default: absent, the addresses built in for each signer this version trusts.

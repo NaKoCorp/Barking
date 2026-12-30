@@ -1384,6 +1384,7 @@
 "That several mailboxes belong to one person." = "Que plusieurs boîtes aux lettres sont à une même personne.";
 "That a first message waits for you, if they hold your card." = "Qu’un premier message t’attend, s’ils ont ta carte.";
 "Limit: a relay run by someone else may keep more." = "Limite : un relais géré par quelqu’un d’autre peut garder plus.";
+"If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address." = "Si aucun relais ne répond, l’app peut télécharger la liste de secours sur www.nakocorp.com, sauf si tu l’as désactivée : GitHub, qui héberge le site, voit alors ton adresse IP.";
 "Neither the nodes, nor the wake-up relay, nor Apple sees the sender or the content." = "Ni les nœuds, ni le relais de réveil, ni Apple ne voient l’expéditeur ou le contenu.";
 "Who sees what ›" = "Qui voit quoi ›";
 

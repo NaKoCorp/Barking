@@ -68,7 +68,7 @@ L'origine du nœud (système autonome et pays) figure aussi dans son bilan `Info
 
 Un nœud transmet aussi la liste signée de relais dont les clients se servent quand aucun des relais qu'ils connaissent ne répond. Il la télécharge en HTTPS toutes les heures, vérifie sa signature et la sert telle quelle. Le client la vérifie à nouveau : un nœud ne peut pas la modifier. Le nœud lui-même ne s'en sert pas pour rejoindre le réseau. Faire tourner un nœud ne vous met pas sur la liste : c'est son signataire qui choisit les relais.
 
-Cette version ne fait encore confiance à aucun signataire : rien n'est téléchargé ni servi pour l'instant. Pour changer les adresses ou couper cette fonction, voir [Configuration](configuration.md#relay_lists).
+Pour changer les adresses ou couper cette fonction, voir [Configuration](configuration.md#relay_lists).
 
 ## Ports et pare-feu
 

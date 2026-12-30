@@ -93,9 +93,6 @@ Les deux actions demandent confirmation, et vous préviennent s'il resterait peu
 
 Quand aucun relais ne répond, l'app essaie les relais d'une liste signée. En général elle en a déjà une : les relais la transmettent après une synchronisation. Si aucun des relais de cette liste ne répond, l'app télécharge la liste sur www.nakocorp.com, essaie les relais qu'elle nomme, puis se synchronise à nouveau si l'un d'eux a répondu.
 
-> [!NOTE]
-> Cette version ne fait encore confiance à aucun signataire : elle ne demande pas de liste et ne contacte jamais le site. Tout ceci commence avec la version qui contient la clé d'un signataire.
-
 - **Seulement quand aucun relais ne répond.** Tant qu'un relais répond, l'app ne contacte pas le site. Elle ne le fait que lorsqu'elle est ouverte, et quitter l'app arrête la recherche. Elle télécharge la liste au plus toutes les 6 heures après une liste valide et toutes les 15 minutes après un échec. **Synchroniser** et **Réessayer** suivent les mêmes délais.
 - **Qui le voit.** GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking.
 - **L'interrupteur.** **Liste de secours**, sous les relais, est activé par défaut. Désactivé, l'app ne contacte jamais le site, et la liste ne vient que des relais. Le désactiver arrête une recherche en cours. Il vaut pour cet iPhone, pas pour vos autres appareils.

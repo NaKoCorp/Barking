@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use barking_proto::bulletin::key_id;
-use barking_proto::relay_list::{MAX_LIST_BYTES, SIGNERS, Signer, SignerId};
+use barking_proto::relay_list::{MAX_LIST_BYTES, SIGNERS, Signer, SignerId, signer_keys};
 use ed25519_dalek::VerifyingKey;
 use rand::seq::SliceRandom;
 use url::Url;
@@ -66,6 +66,18 @@ pub struct SignerUrls {
 /// what a rescue is given.
 pub fn signer_urls() -> Vec<SignerUrls> {
     urls_of(SIGNERS)
+}
+
+/// What a client gives a rescue: [`signer_urls`] and `signer_keys`, or
+/// nothing for one that accepts private addresses (tests, a local network),
+/// as for `barking_dht::builtin_bootstrap_for`. Without it, a test would
+/// contact the real site and the public relays of its list.
+pub fn signers_for(allow_private: bool) -> (Vec<SignerUrls>, Vec<VerifyingKey>) {
+    if allow_private {
+        (Vec::new(), Vec::new())
+    } else {
+        (signer_urls(), signer_keys())
+    }
 }
 
 /// A key or a URL that does not parse is left out.

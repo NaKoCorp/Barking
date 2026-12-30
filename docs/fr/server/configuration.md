@@ -213,9 +213,6 @@ bulletin_url = "https://www.nakocorp.com/moderation/bulletin.json"
 
 Les listes de relais signées : des relais qu'un client essaie quand aucun de ceux qu'il connaît ne répond. Le nœud télécharge les listes, les vérifie et les sert aux clients. Il ne s'en sert pas lui-même : ses points d'entrée restent la liste intégrée et `[dht] bootstrap`. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
 
-> [!NOTE]
-> Cette version ne fait encore confiance à aucun signataire : le nœud ne télécharge rien et ne sert aucune liste, quoi que dise cette section. Cela commence avec la version qui contient la clé d'un signataire.
-
 ### `urls`
 
 Les adresses où télécharger les listes, en HTTPS seulement. Par défaut : absent, les adresses intégrées pour chaque signataire auquel cette version fait confiance.

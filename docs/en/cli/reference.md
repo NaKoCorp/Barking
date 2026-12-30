@@ -237,7 +237,7 @@ Renews this device's keys when due (every 7 days) and destroys retired ones, the
 |---|---|
 | `--no-web-list` | For this run, does not download the signed list from its website when no relay answers. A list already received is still used. |
 
-The host of the site, GitHub, sees your IP address when the list is downloaded: only when no relay answers, at most every 6 hours after a valid list and every 15 minutes after a failure. This version trusts no signer yet: it skips this step and contacts no site. See [Security](../security/index.md#the-signed-relay-list).
+The host of the site, GitHub, sees your IP address when the list is downloaded: only when no relay answers, at most every 6 hours after a valid list and every 15 minutes after a failure. See [Security](../security/index.md#the-signed-relay-list).
 
 ### barking log
 

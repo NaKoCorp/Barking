@@ -49,9 +49,18 @@ pub struct Signer {
     pub urls: &'static [&'static str],
 }
 
-/// The signers a client trusts. Empty until the real key exists: an empty
-/// table makes every client path a no-op, and a test key never belongs here.
-pub const SIGNERS: &[Signer] = &[];
+/// The signers a client trusts. A test key never belongs here: a version that
+/// is out keeps its signers for ever.
+pub const SIGNERS: &[Signer] = &[Signer {
+    name: "NakoCorp",
+    // Key identifier 2dcec682b77b38f3.
+    key: [
+        0x5e, 0x86, 0x60, 0x83, 0x4b, 0xda, 0xaf, 0x54, 0x4f, 0x61, 0xbd, 0xe2, 0x1f, 0xe2, 0x07,
+        0xa6, 0xa4, 0xab, 0xa5, 0x89, 0x44, 0xe0, 0xb0, 0x5f, 0xc5, 0x01, 0x0e, 0x8d, 0x69, 0x43,
+        0xfb, 0xb2,
+    ],
+    urls: &["https://www.nakocorp.com/relays/list.json"],
+}];
 
 /// The keys of [`SIGNERS`], those a list is checked against.
 pub fn signer_keys() -> Vec<VerifyingKey> {

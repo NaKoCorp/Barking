@@ -40,7 +40,7 @@ L'app fonctionne sans notifications : elle récupère alors les messages quand e
 
 ## Ce que voit GitHub, quand aucun relais ne répond
 
-Quand aucun relais ne répond, un client peut télécharger une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking. Vous pouvez désactiver ce téléchargement. Cette version ne le fait pas encore : elle ne fait confiance à aucun signataire. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
+Quand aucun relais ne répond, un client peut télécharger une liste signée de relais sur www.nakocorp.com. GitHub, qui héberge le site, voit alors votre adresse IP et peut en déduire que vous utilisez Barking. Vous pouvez désactiver ce téléchargement. Voir [Sécurité](../security/index.md#la-liste-de-relais-signée).
 
 ## Ce que voit Klipy, si vous activez les médias
 

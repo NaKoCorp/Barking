@@ -96,7 +96,7 @@ The CLI asks for a passphrase and stores its data in `~/.barking` (use `--home <
 > [!NOTE]
 > The client finds its first relays in the built-in [bootstrap list](crates/barking-dht/bootstrap.toml): the public relays run by the maintainer. You can also add a relay with `barking node add`, or get one from a contact card that carries valid node records.
 >
-> Once a version trusts a signer (this one does not yet), a client that no relay answers also tries the relays of a [signed list](docs/en/security/index.md#the-signed-relay-list), which it gets from relays, or from www.nakocorp.com as a last resort.
+> A client that no relay answers also tries the relays of a [signed list](docs/en/security/index.md#the-signed-relay-list), which it gets from relays, or from www.nakocorp.com as a last resort.
 
 ## 🖧 Run a relay
 

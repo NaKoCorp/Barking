@@ -40,7 +40,7 @@ The app works without notifications: it then fetches messages while it is open, 
 
 ## What GitHub sees, when no relay answers
 
-When no relay answers, a client can download a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell that you use Barking. You can turn this off. This version does not do it yet: it trusts no signer. See [Security](../security/index.md#the-signed-relay-list).
+When no relay answers, a client can download a signed list of relays from www.nakocorp.com. GitHub, which hosts the site, then sees your IP address and can tell that you use Barking. You can turn this off. See [Security](../security/index.md#the-signed-relay-list).
 
 ## What Klipy sees, if you turn media on
 

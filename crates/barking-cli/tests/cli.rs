@@ -1575,7 +1575,7 @@ mod node {
             .stdout(predicate::str::contains("seq=7"))
             .stdout(predicate::str::contains("signer="))
             .stdout(predicate::str::contains("expires_at="));
-        // Without --key the built-in signers are trusted: there are none yet.
+        // Without --key the built-in signers are trusted: not this test's.
         relay_list(&["verify"])
             .arg(&out)
             .assert()
@@ -1583,14 +1583,10 @@ mod node {
             .stderr(predicate::str::contains("unknown key"));
     }
 
-    /// The weekly watch: with no built-in signer it succeeds and says so;
-    /// a source and `--pinned` do not go together.
+    /// The weekly watch checks the built-in signers: a source, or none at
+    /// all, does not go with it. The watch itself contacts the real site.
     #[test]
-    fn relay_list_verify_pinned_with_an_empty_table() {
-        relay_list(&["verify", "--pinned"])
-            .assert()
-            .success()
-            .stdout("signers=0\n");
+    fn relay_list_verify_takes_a_source_or_pinned() {
         relay_list(&["verify", "--pinned", "list.json"])
             .assert()
             .failure();

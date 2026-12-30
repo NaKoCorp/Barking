@@ -220,7 +220,8 @@ struct DataMap: Equatable {
         return Card(sees: sees, not: [t("The text of your messages, your name.")],
                     canWorkOut: [t("That two IP addresses are in contact."), t("That several mailboxes belong to one person."),
                                  t("That a first message waits for you, if they hold your card.")],
-                    keeps: keeps, limit: t("Limit: a relay run by someone else may keep more."))
+                    keeps: keeps, limit: t("Limit: a relay run by someone else may keep more.") + "\n"
+                        + t("If no relay answers, the app may download the backup relay list from www.nakocorp.com, unless you turned it off: GitHub, which hosts the site, then sees your IP address."))
     }
 
     // MARK: Its lines, as read

@@ -381,3 +381,12 @@ fn signer_urls_are_those_of_the_table() {
     );
     assert_eq!(signer_urls().len(), SIGNERS.len());
 }
+
+/// A client that accepts private addresses never contacts a real site.
+#[test]
+fn a_private_client_uses_no_signer() {
+    let (urls, keys) = signers_for(true);
+    assert!(urls.is_empty() && keys.is_empty());
+    let (urls, keys) = signers_for(false);
+    assert_eq!((urls.len(), keys.len()), (SIGNERS.len(), SIGNERS.len()));
+}

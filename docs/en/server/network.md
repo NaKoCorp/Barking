@@ -68,7 +68,7 @@ The node's origin (autonomous system and country) also appears in its `Info` rep
 
 A node also passes on the signed list of relays that clients fall back on when none of the relays they know answers. It downloads the list over HTTPS every hour, checks its signature and serves it, unchanged. A client checks the list again: a node cannot alter it. The node itself does not use the list to join the network. Being a node does not put you on the list: its signer chooses the relays.
 
-This version trusts no signer yet, so nothing is downloaded or served for now. To change the addresses or turn it off, see [Configuration](configuration.md#relay_lists).
+To change the addresses or turn it off, see [Configuration](configuration.md#relay_lists).
 
 ## Ports and firewall
 

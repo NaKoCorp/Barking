@@ -21,7 +21,7 @@ Once one relay answers, lookups in the hash table bring the records of others. T
 
 So even a fresh identity with no contacts finds relays. If none of them answers, `barking sync` stops with `no known node: add a contact or a node`. Adding a contact whose card carries relays, or adding a node by hand, solves it.
 
-Before it stops there, `barking sync` also tries the relays of the [signed relay list](../security/index.md#the-signed-relay-list), once the version trusts a signer (this one does not yet).
+Before it stops there, `barking sync` also tries the relays of the [signed relay list](../security/index.md#the-signed-relay-list).
 
 Your own card carries up to three relays too, drawn at random among those that work well for you, and never among the relays responsible for your own mailboxes.
 

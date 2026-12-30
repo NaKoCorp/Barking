@@ -153,7 +153,7 @@ A development build gets sandbox APNs tokens. The public push relays serve produ
 
 A client that no relay answers tries the relays of a list signed with the relay list key. The key is offline and signs by hand. The code is `crates/barking-proto/src/relay_list.rs` (table `SIGNERS`) and `barking relay-list`. The list is a fallback: the built-in `crates/barking-dht/bootstrap.toml` stays the first way in. Neither one protects against censorship or an outage.
 
-Until `SIGNERS` holds a signer, this version trusts nobody: no client and no relay asks for a list. `relay-list.yml` then ends green with a notice.
+The only signer today is NakoCorp, key identifier `2dcec682b77b38f3`. A client that accepts private addresses (tests, a local network) uses no signer, as for the built-in list.
 
 ### Create the key (once)
 
@@ -189,13 +189,8 @@ In a pull request here, add to `SIGNERS` in `crates/barking-proto/src/relay_list
 
 In the same pull request:
 
-- Remove the notes that say this version trusts no signer yet, in English and French. Find them with:
-
-        grep -rniE "trusts no signer|signer yet|still empty|aucun signataire|encore vide|does not yet|none yet" docs README.md
-
-  They are in `docs/{en,fr}/app/{network,recover}.md`, `security/index.md`, `start/limits.md`, `server/{configuration,network,machine}.md`, `cli/{reference,messages,nodes}.md`, `docs/deploy/barking-node.toml` and `README.md`. Reread each hit: some lines only mention a limit and stay.
 - Update the published privacy policy and the App Store privacy answers. From that version on, GitHub, which hosts the site, sees the IP address of a client that no relay answered. Do not release before both are updated.
-- Add that site to "Who sees what" in the app (`apple/Barking/Features/Settings/DataMap.swift`), and to its description in `docs/{en,fr}/app/settings.md`.
+- For another site, add it to "Who sees what" in the app (`apple/Barking/Features/Settings/DataMap.swift`), and to its description in `docs/{en,fr}/app/settings.md`.
 
 ### Update the relays first
 
