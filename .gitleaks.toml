@@ -8,5 +8,5 @@ regex = '''-----BEGIN (AGE ENCRYPTED FILE|PGP MESSAGE)-----|ENC\[AES256_GCM,|\$A
 
 [[rules]]
 id = "barking-private-key"
-description = "Barking moderation, bulletin or reserve private key"
-regex = '''barking-(moderation|bulletin|reserve)-key:[0-9A-Za-z+/=_-]{32,}'''
+description = "Barking moderation, bulletin, reserve or relay list private key"
+regex = '''barking-(moderation|bulletin|reserve|relay-list)-key:[0-9A-Za-z+/=_-]{32,}'''
