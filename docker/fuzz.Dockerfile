@@ -1,7 +1,7 @@
 # Fuzzing image for barking-core: dated nightly + pinned cargo-fuzz.
 # Approved glibc exception: Rust AddressSanitizer does not support musl targets.
 # Base pinned by digest (multi-architecture index, rust 1.99.1, Debian bookworm).
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd
+FROM rust:1.101.0-slim-bookworm@sha256:caa025454039d15b7ee1b7b546feda744fd691614fb9a9299c92b33459e0d7de
 
 # Packages come from a dated Debian snapshot: same versions on every build.
 # Match perl-base to the snapshot when the base image carries a newer version.
